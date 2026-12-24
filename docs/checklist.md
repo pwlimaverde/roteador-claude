@@ -102,16 +102,20 @@ de `adaptadores`/`portas` em `nucleo` (grep); instalação em diretório tempor�
 Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binário musl
 < 6 MB; `roteador hook` sem Jev com p50 < 10 ms.
 
-- [ ] Documentação das bibliotecas (`docs/libs/ureq.md`, `docs/libs/clap.md`, `docs/libs/serde.md`) com versão conferida na Context7
-- [ ] M5.1 Crate `nucleo`: tipos, `mascarar`, `interno`, `politica::decidir`, máquinas de estado, sem E/S; testes reproduzem `test_decidir_roteador.py`
-- [ ] M5.2 Crate `cli`: clap 4, ureq 3 + rustls sem tokio, `File::lock`, gravação atômica; subcomandos `hook`, `tarefa`, `execucao`, `verificar`, `instalar`, `status-linha`, `modo`
-- [ ] M5.3 Paridade Python × Rust no corpus (script + job de CI)
-- [ ] M5.4 Matriz de build (`x86_64-unknown-linux-musl`, `x86_64-pc-windows-msvc`) no CI; medição de partida e tamanho
-- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (com limites de memória, se seguro)
-- [ ] Revisão `code-review` e correção dos achados
+- [x] Documentação das bibliotecas (`docs/libs/ureq.md`, `docs/libs/clap.md`, `docs/libs/serde.md`) com versão conferida na Context7 (4c28ece)
+- [x] M5.1 Crate `nucleo`: tipos, `mascarar`, `interno`, `politica::decidir`, máquinas de estado, configuração v2, sem E/S; 16 testes de unidade (3a63f3d, c2f18bc)
+- [~] M5.2 Crate `cli`: clap 4.6, `File::try_lock`, gravação atômica (com retentativa no Windows); subcomandos `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `versao` em Rust (304a614, 41df0c8)
+  - [ ] **Pendente:** porte do `hook` (roteador + continuidade) com `ureq` 3 + rustls; até lá `hook`, `execucao`, `verificar`, `instalar` e `config` são delegados ao motor Python pelo mesmo binário (D34, D35)
+- [x] M5.3 Paridade Python × Rust: corpus 100/100 (38 de política em Rust puro, 62 de gancho pela delegação) e `ferramentas/paridade_cli.py` 21/21; jobs `paridade` no CI (096435a, 40b88c4)
+- [x] M5.4 Matriz de build (`x86_64-unknown-linux-musl`, `x86_64-pc-windows-msvc`) no CI com teste de tamanho < 6 MB e `ferramentas/medir_partida.py` (096435a)
+  - [x] Medido aqui (linux-gnu, release): binário 2,3 MB; `politica` p50 2,3 ms / p95 3,0 ms; `status-linha` p50 1,9 ms (Python: 41,6 e 63,1 ms)
+  - [ ] **Pendente de remoto/CI:** build musl e Windows (alvos não instalados nesta máquina; só no CI)
+  - [ ] **Pendente:** aceite `hook` p50 < 10 ms, depende do porte do `hook` (D41)
+- [x] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (16 ok), build release com `systemd-run MemoryMax=2G CPUQuota=100%`, pico 393 MB (41df0c8)
+- [x] Revisão `code-review` (10 achados: 5 importantes, 5 menores) e correção de todos (c2f18bc, 41df0c8, 80cdd7f, 40b88c4)
 - [ ] Merge na `dev`
 - [ ] M5.5 Troca dos ganchos no VPS — **pendente de aprovação do dono** (script reversível pronto)
-- [ ] M5.6 Aposentadoria do Python — **pendente** (depende de M5.5 + 2 semanas + segundo projeto)
+- [ ] M5.6 Aposentadoria do Python — **pendente** (depende do porte do `hook`, de M5.5 + 2 semanas + segundo projeto)
 
 ## Fase 6 — segundo projeto (simulado)
 
