@@ -1,0 +1,143 @@
+# Check-list do desenvolvimento (plano 49)
+
+Fonte: `docs/planejamento/49-plano-roteador-modular.md`. Cada caixa fecha com o SHA
+do commit que a entrega (`- [x] ... (abc1234)`). Decisões tomadas onde o plano é
+omisso ou está errado: `docs/decisoes.md`.
+
+Convenção: branch `feature/<fase>` a partir da `dev`, merge `--no-ff` local, revisão
+(skill `code-review`) antes do merge, sem remoto, sem tag, sem push.
+
+Linha de base (antes da fase 1): `python3 -I -m unittest discover -s hooks` = 108
+testes, 10 falhas e 9 erros, todos por acoplamento de caminhos ao monorepo.
+
+## Fase 0 — preparação
+
+- [ ] Ler o plano 49 inteiro, o README e o histórico do repositório
+- [ ] `docs/checklist.md` (este arquivo) e `docs/decisoes.md`
+- [ ] Revisar `hooks/avaliar_casos.json` para dado pessoal (pendência da verificação anterior)
+- [ ] Revisar `corpus/exemplos.jsonl` para dado pessoal (caminho, ID de modelo, horário, máquina)
+
+## Fase 1 — desacoplamento e remendos (Python)
+
+Aceite: testes novos do plano (seção 7, fase 1) passando; toda a suíte roda dentro deste
+repositório sem depender do monorepo; nenhum formato de arquivo ou saída quebrado.
+
+- [ ] 1.0 Caminhos configuráveis: `ROTEADOR_HOME`, `ROTEADOR_ESTADO`, `ROTEADOR_CATALOGO`, `ROTEADOR_RAIZ` (e `ROTEADOR_CONFIG`, `ROTEADOR_RAIZ_REPOSITORIO`), valor atual como padrão
+- [ ] 1.0 Testes rodam neste repositório (catálogo sintético de teste, sem `.context` real)
+- [ ] 1.1 (defeito 2) Retorno interno testado antes do `s.update`: não zera situação, tentativas nem limite
+- [ ] 1.2 (defeito 1) `PostToolUse(Agent|Task)` grava `ultimo_despacho`; `StopFailure` copia para `limite.despacho`; retomada prefere o despacho
+- [ ] 1.3 (N1) Forma com guarda para o gancho do roteador (documentada; settings global NÃO é alterado nesta etapa)
+- [ ] 1.4 (defeito 5) Modo gancho só com stdin não-TTY e `hook_event_name == UserPromptSubmit`; senão uso, sem registrar
+- [ ] 1.5 (defeito 8) `stub-skill` só no comentário ancorado no início do prompt
+- [ ] 1.6 (N2/15) `acordada` gravada ao emitir o despertar (`despertar_em`, `despertar_ids`); `StopFailure` decide por `despertar_em` < 30 min
+- [ ] 1.7 (defeito 16) Relatório `entregue_pendente`, confirmado no `Stop`, devolvido no `StopFailure` ou após 30 min
+- [ ] Eventos de log novos: `despacho_registrado`, `despertar_confirmado`, `relatorio_devolvido`, `retorno_interno_ignorado`
+- [ ] Testes do aceite: notificação em sessão `limite` mantém estado; `StopFailure` pós-despertar não chama `registrar_limite`; `stub-skill:x` no meio é roteado; chamada sem stdin não grava; retomada com despacho usa o especialista do despacho
+- [ ] Suíte completa verde (registro da execução)
+- [ ] Revisão `code-review` e correção dos achados
+- [ ] Merge na `dev`
+
+## Fase 2 — política, regras, estado por sessão, verificador paralelo (Python)
+
+Aceite: executor falso prova 2 retomadas em paralelo e a 3ª esperando; avaliação offline
+mostra opus ≤ 45% no corpus registrado sem rebaixar `dificil` conhecido; contexto do modo
+`on` < 1.200 caracteres; duas sessões com status diferentes.
+
+- [ ] 2.1 (defeito 3) Verificador seleciona e lança `--retomar <sid>` destacado, trava por sessão, máximo 2 em paralelo, timeout próprio, PID gravado e recuperação de PID morto; sinais em toda passada
+- [ ] 2.2 (defeito 4) Política v2: escalada por confiança só `simples → rotina`; continuação herda nível, mas desce com `simples` ≥ 0,8 e risco < 0,3; atrás de `politica.versao`
+- [ ] 2.2 Avaliação offline (`avaliar_roteador.py --gravado`) sobre o corpus registrado, sem Jev
+- [ ] 2.3 (defeito 6) Regras do dono no `SessionStart` (todas as `source`), lembrete de uma linha por mensagem; `REGRA_COORDENADOR` segue por mensagem no `on`; atrás de `regras.no_inicio`
+- [ ] 2.4 (10, 12, N4, N6) `sessoes/<sid>.json` com última decisão com nível perguntado; modo `skills` não grava `nivel_final`; `--cli status-linha` por sessão; `decisoes.jsonl` só auditoria com rotação sob trava (N8)
+- [ ] 2.5 (defeito 11) Caminho único dos ganchos: documentado e preparado no script de troca (aplicação pendente de aprovação)
+- [ ] 2.6 (defeito 9) `skills_manuais` → `skills_com_stub` + `skills_fora_do_classificador`; validador acusa a chave antiga
+- [ ] 2.7 (N7) `intervalo_min` lido do `config.json` local; modelo com 5 (VPS) e 15 (Windows)
+- [ ] Testes do aceite (executor falso paralelo, tamanho do contexto, status por sessão, distribuição de níveis)
+- [ ] Suíte completa verde
+- [ ] Revisão `code-review` e correção dos achados
+- [ ] Merge na `dev`
+
+## Fase 3 — identidade de tarefa (Python)
+
+Aceite: caso de 22/12 simulado (duas tarefas, limite na B, retomada instrui especialista e
+`agent_id` de B); "ok", "pode seguir", "commita" ficam na tarefa aberta; pedido sem relação
+cria tarefa nova.
+
+- [ ] 3.1 `tarefas.py`: criar, ler, listar, transicionar; índice com contador diário sob trava (`T-AAAAMMDD-NNNN`)
+- [ ] 3.2 Pergunta `tarefa` (choice entre até 5 abertas + `nova`, limiar 0,6), atalho `@T-…`, `tarefa_corrente` na sessão, linha `tarefa: T-…` no contexto; `>>` e `/comando` não zeram a tarefa (defeito 7)
+- [ ] 3.3 `PostToolUse(Agent|Task)` liga `agentId` à tarefa corrente; `SubagentStop` atualiza estado e guarda 500 caracteres
+- [ ] 3.4 `StopFailure` → `tarefa_no_limite`; instrução de retomada cita `T-…`, decisão e `agent_id`
+- [ ] 3.5 `execucao.py iniciar --tarefa T-…` (opcional); `execucao_slug` volta para a tarefa
+- [ ] 3.6 Comando `/tarefas` e `--cli tarefas listar|mostrar|fechar`
+- [ ] 3.7 Migração: execuções em aberto sem tarefa ganham `T-migr-<slug>`
+- [ ] Tarefa `em_andamento` sem atividade há 7 dias volta a `aberta`
+- [ ] Teste de concorrência do contador (`multiprocessing`)
+- [ ] Testes do aceite (caso 22/12, continuações curtas, pedido novo)
+- [ ] Suíte completa verde
+- [ ] Revisão `code-review` e correção dos achados
+- [ ] Merge na `dev`
+
+## Fase 4 — modularização e plugin (Python)
+
+Aceite: `claude plugin validate` passa; corpus pelo ponto de entrada confere; nenhum import
+de `adaptadores`/`portas` em `nucleo` (grep); instalação em diretório temporário testada.
+
+- [ ] 4.1 Pacote `python/roteador/` com `nucleo/`, `portas/`, `adaptadores/`, `extensoes/` (+ `aplicacao/`), regra de dependência
+- [ ] 4.1 Cascas de compatibilidade com os caminhos e CLIs atuais
+- [ ] 4.2 Ponto de entrada único `entrada.py hook` (despacha por `hook_event_name`; N9)
+- [ ] 4.3 Configuração v2 + migração v1→v2 com backup `.v1.bak`; `regras.md`; extensões `prevc`, `execucao`, `entrega_continua`, `regras_projeto`
+- [ ] 4.4 `.claude-plugin/plugin.json` (`userConfig` sensível), `marketplace.json`, `hooks/hooks.json` com `${CLAUDE_PLUGIN_ROOT}`
+- [ ] 4.4 `commands/roteador.md`, `commands/tarefas.md`, `skills/roteador-uso/SKILL.md`
+- [ ] 4.5 `corpus/`: 60 a 100 casos sintéticos (evento + estado antes + respostas falsas → saída + estado depois), revisados para dado pessoal
+- [ ] 4.6 `roteador instalar` (projeto + agendador) testado em diretório temporário
+- [ ] 4.8 Agendador grava caminhos resolvidos (estado e executável) na unit/cron/schtasks
+- [ ] Verificação de camadas por script (`ferramentas/checar_camadas.py`)
+- [ ] `claude plugin validate` (se disponível sem tocar sessões)
+- [ ] Workflow de CI pronto (`.github/workflows/ci.yml`), pendente de remoto
+- [ ] Suíte completa verde
+- [ ] Revisão `code-review` e correção dos achados
+- [ ] Merge na `dev`
+
+## Fase 5 — motor em Rust
+
+Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binário musl
+< 6 MB; `roteador hook` sem Jev com p50 < 10 ms.
+
+- [ ] Documentação das bibliotecas (`docs/libs/ureq.md`, `docs/libs/clap.md`, `docs/libs/serde.md`) com versão conferida na Context7
+- [ ] M5.1 Crate `nucleo`: tipos, `mascarar`, `interno`, `politica::decidir`, máquinas de estado, sem E/S; testes reproduzem `test_decidir_roteador.py`
+- [ ] M5.2 Crate `cli`: clap 4, ureq 3 + rustls sem tokio, `File::lock`, gravação atômica; subcomandos `hook`, `tarefa`, `execucao`, `verificar`, `instalar`, `status-linha`, `modo`
+- [ ] M5.3 Paridade Python × Rust no corpus (script + job de CI)
+- [ ] M5.4 Matriz de build (`x86_64-unknown-linux-musl`, `x86_64-pc-windows-msvc`) no CI; medição de partida e tamanho
+- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (com limites de memória, se seguro)
+- [ ] Revisão `code-review` e correção dos achados
+- [ ] Merge na `dev`
+- [ ] M5.5 Troca dos ganchos no VPS — **pendente de aprovação do dono** (script reversível pronto)
+- [ ] M5.6 Aposentadoria do Python — **pendente** (depende de M5.5 + 2 semanas + segundo projeto)
+
+## Fase 6 — segundo projeto (simulado)
+
+Aceite: instalação do zero num diretório temporário fora do repositório, com o comando de
+instalação, e uma tarefa roteada e retomada (simulada, sem Jev).
+
+- [ ] Simulação em `mktemp -d` (projeto sem dotcontext, `catalogo_claude`)
+- [ ] Registro do resultado em `docs/simulacao-segundo-projeto.md`
+- [ ] Revisão e merge na `dev`
+
+## Migração do VPS (M5.5 / 4.7) — preparada, NÃO executada
+
+Motivo: a troca mexe nos ganchos que atendem as sessões reais do dono; nesta etapa os
+ganchos ativos e o settings global não podem mudar.
+
+- [ ] Script de troca reversível (`instalar/trocar-ganchos-vps.sh`) com backup do settings, kill switch e modo seco
+- [ ] Checklist de validação pós-troca (`docs/migracao-vps.md`)
+- [ ] **Execução da troca — pendente de aprovação do dono**
+
+## Fechamento
+
+- [ ] Plano 49 atualizado com o status de implementação (cópia deste repositório)
+- [ ] Plano 49 na cópia do monorepo — **pendente** (o monorepo não pode ser alterado nesta etapa)
+- [ ] README atualizado (layout, instalação, desenvolvimento)
+- [ ] CHANGELOG
+- [ ] LICENSE — **pendente de decisão do dono** (licença não escolhida)
+- [ ] Revisão final do repositório inteiro (`code-review`)
+- [ ] Varredura de segredos e dados (`git ls-files`, `git grep` de padrões de chave, `git check-ignore`)
+- [ ] Remoto e CI — **pendente** (sem remoto nesta etapa; `gh repo create` sugerido no relatório)
