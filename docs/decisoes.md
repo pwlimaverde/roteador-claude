@@ -25,8 +25,8 @@ omisso ou deixou de valer com a extração para repositório próprio.
 | D18 | 2 | Recalibração offline com o corpus registrado (`corpus/exemplos.jsonl`, 30 decisões reais mascaradas), reconstruindo as respostas do Jev e usando como anterior a decisão anterior da mesma sessão | O plano pede 30 casos reais mascarados; o corpus já é isso e não exige Jev nem dado novo da máquina |
 | D19 | 2 | O orçamento de relatórios do `SessionStart` encolhe pelo tamanho das regras (mínimo 2.000) | Regras + relatórios + avisos podiam passar do teto de 10.000 caracteres do `additionalContext` |
 | D20 | 2 | `status-linha` imprime a linha da sessão e, embaixo, a da continuidade | Substitui os dois `cat` do `statusLine` atual por um comando só |
-- Fase 3: a pergunta `tarefa` substitui a `continuacao` no modo padrão (`tarefas.modo: "escolha"`); o modo antigo fica em `"continuacao"` para reverter sem código. Motivo: o plano 4.3 troca o sim/não pela escolha entre tarefas abertas.
-- Fase 3: a escolha de tarefa entra na política como continuação com a confiança da escolha (não 1,0). Motivo: manter o rebaixamento por continuação proporcional à certeza.
-- Fase 3: o ID usa a data UTC e a poda dos contadores guarda 2 dias. Motivo: evitar ID repetido na virada do dia sob espera da trava.
-- Fase 3: `StopFailure` não reabre tarefa final (`concluida`/`abandonada`). Motivo: limite não é pedido do dono.
-- Fase 3: falha do classificador mantém a tarefa corrente em vez de criar uma nova. Motivo: não poluir o índice com uma tarefa por timeout.
+| D21 | 3 | a pergunta `tarefa` substitui a `continuacao` no modo padrão (`tarefas.modo: "escolha"`); o modo antigo fica em `"continuacao"` para reverter sem código | o plano 4.3 troca o sim/não pela escolha entre tarefas abertas |
+| D22 | 3 | a escolha de tarefa entra na política como continuação com a confiança da escolha (não 1,0) | manter o rebaixamento por continuação proporcional à certeza |
+| D23 | 3 | o ID usa a data UTC e a poda dos contadores guarda 2 dias | evitar ID repetido na virada do dia sob espera da trava |
+| D24 | 3 | `StopFailure` não reabre tarefa final (`concluida`/`abandonada`) | limite não é pedido do dono |
+| D25 | 3 | falha do classificador mantém a tarefa corrente em vez de criar uma nova | não poluir o índice com uma tarefa por timeout |

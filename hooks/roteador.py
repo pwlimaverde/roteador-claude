@@ -35,6 +35,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import armazem  # noqa: E402 - mesmo diretório; só biblioteca padrão
 import caminhos  # noqa: E402
 import tarefas  # noqa: E402 - identidade de tarefa (fase 3)
+from roteador_motor import VERSAO_MOTOR  # noqa: E402
+from roteador_motor.adaptadores.classificador_jev import ClassificadorJev  # noqa: E402
+from roteador_motor.adaptadores.classificador_regras import ClassificadorRegras  # noqa: E402
+from roteador_motor.extensoes.entrega_continua import EntregaContinua  # noqa: E402
+from roteador_motor.extensoes.execucao import Execucao  # noqa: E402
+from roteador_motor.extensoes.prevc import fase_ativa as _prevc_fase_ativa  # noqa: E402
+from roteador_motor.extensoes.regras_projeto import RegrasProjeto  # noqa: E402
+from roteador_motor.nucleo import config as nucleo_config  # noqa: E402
+from roteador_motor.nucleo import tarefas as nucleo_tarefas  # noqa: E402
+from roteador_motor.portas import FalhaClassificador  # noqa: E402
 
 # Caminhos resolvidos a partir do script (ou do ambiente), nunca do CWD.
 # Variáveis e padrões em `caminhos.py`.
@@ -66,7 +76,29 @@ _ROTULO_MAQUINA = f"[{MACHINE_PREFIX.upper()}]".ljust(8)
 
 # ------------------------------------------------------------ utilidades
 def carregar_config() -> dict:
-    return json.loads(ARQ_CONFIG.read_text(encoding="utf-8"))
+    """Configuração na visão interna (v1 ou v2, ver `roteador_motor.nucleo.config`).
+
+    No layout do plugin (`<estado>/config.json`) uma v1 é migrada no próprio
+    arquivo na primeira leitura, com backup `.v1.bak`. O `roteador.config.json`
+    do layout antigo nunca é reescrito: a cópia dos ganchos antigos ainda o lê.
+    """
+    dados = json.loads(ARQ_CONFIG.read_text(encoding="utf-8"))
+    if nucleo_config.versao(dados) < nucleo_config.VERSAO_ATUAL and ARQ_CONFIG.name == "config.json":
+        dados = migrar_config_no_arquivo(ARQ_CONFIG, dados)
+    return nucleo_config.normalizar(dados)
+
+
+def migrar_config_no_arquivo(caminho: Path, dados: dict) -> dict:
+    """Grava a v2 no lugar da v1, guardando a v1 em `<arquivo>.v1.bak` (só a primeira)."""
+    v2 = nucleo_config.migrar_v1_para_v2(dados)
+    try:
+        backup = caminho.with_name(caminho.name + ".v1.bak")
+        if not backup.exists():
+            backup.write_text(json.dumps(dados, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        armazem.gravar_json(caminho, v2, indent=2)
+    except (OSError, TypeError):
+        pass  # sem permissão de escrita: segue com a v2 só em memória
+    return v2
 
 
 def ler_modo(config: dict) -> str:
@@ -77,81 +109,33 @@ def ler_modo(config: dict) -> str:
     return modo if modo in MODOS else config.get("modo_padrao", "skills")
 
 
-_PADROES_SEGREDO = [
-    (re.compile(r"-----BEGIN[\s\S]*?-----END[^-]*-----"), "<chave-pem>"),
-    (
-        re.compile(r"\b(?:postgres(?:ql)?|redis|rediss|mysql|mongodb(?:\+srv)?|amqp)://\S+", re.I),
-        "<url-banco>",
-    ),
-    (re.compile(r"\bhttps?://[^\s/@]+:[^\s/@]+@\S+", re.I), "<url-com-credencial>"),
-    (
-        re.compile(r"\b(?:sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|AKIA)[A-Za-z0-9_\-]{10,}"),
-        "<token>",
-    ),
-    # Só `chave=valor`/`chave: valor`: "trocar a senha do usuário" fica intacto.
-    (
-        re.compile(r"(?i)\b(api[_-]?key|token|secret|senha|password|passwd)\s*[:=]\s*\S+"),
-        r"\1=<segredo>",
-    ),
-    (re.compile(r"(?i)\bbearer\s+\S+"), "Bearer <segredo>"),
-    (re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"), "<usuario@host>"),
-    (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "<ip>"),
-    (re.compile(r"\b[A-Za-z0-9_\-]{40,}\b"), "<valor-longo>"),
-]
+# A máscara é pura e mora no núcleo; os nomes ficam aqui para os chamadores.
+from roteador_motor.nucleo.mascarar import PADROES_SEGREDO as _PADROES_SEGREDO  # noqa: E402,F401
+from roteador_motor.nucleo.mascarar import mascarar  # noqa: E402
 
 
-def mascarar(texto: str) -> str:
-    """Remove o que parece segredo antes de sair da máquina ou ir para o log."""
-    for padrao, troca in _PADROES_SEGREDO:
-        texto = padrao.sub(troca, texto)
-    return texto
+from roteador_motor.adaptadores.catalogo_arquivos import CatalogoArquivos  # noqa: E402
+from roteador_motor.adaptadores.catalogo_arquivos import frontmatter as _frontmatter  # noqa: E402,F401
 
 
-def _frontmatter(caminho: Path) -> dict:
-    """Lê `chave: valor` do frontmatter YAML simples (sem dependências)."""
-    try:
-        texto = caminho.read_text(encoding="utf-8")
-    except OSError:
-        return {}
-    if not texto.startswith("---"):
-        return {}
-    fim = texto.find("\n---", 3)
-    if fim < 0:
-        return {}
-    dados: dict = {}
-    for linha in texto[3:fim].splitlines():
-        if ":" not in linha or linha.startswith((" ", "\t", "#")):
-            continue
-        chave, valor = linha.split(":", 1)
-        dados[chave.strip()] = valor.strip().strip('"').strip("'")
-    return dados
+def fontes_catalogo(config: dict | None) -> list[str]:
+    """`catalogo.fontes` da configuração (v1 sem a chave: só o dotcontext, como antes)."""
+    fontes = ((config or {}).get("catalogo") or {}).get("fontes")
+    return list(fontes) if isinstance(fontes, list) and fontes else ["dotcontext"]
 
 
-def catalogo() -> dict:
-    """Skills e especialistas, com cache invalidado pelo mtime das pastas."""
-    arquivos = sorted(DIR_SKILLS.glob("*/SKILL.md")) + sorted(DIR_AGENTES.glob("*.md"))
-    assinatura = max((p.stat().st_mtime for p in arquivos), default=0.0)
-    assinatura = max(assinatura, DIR_SKILLS.stat().st_mtime if DIR_SKILLS.exists() else 0.0)
+def catalogo(config: dict | None = None) -> dict:
+    """Skills e especialistas, com cache invalidado pelo mtime dos arquivos e pastas."""
+    fonte = CatalogoArquivos(fontes_catalogo(config), DIR_CATALOGO, RAIZ)
+    assinatura = fonte.assinatura()
     try:
         cache = json.loads(ARQ_CATALOGO.read_text(encoding="utf-8"))
-        if cache.get("assinatura") == assinatura:
+        if cache.get("assinatura") == assinatura and cache.get("fontes", ["dotcontext"]) == fonte.fontes:
             return cache
     except (OSError, ValueError):
         pass
-    skills = {}
-    for caminho in sorted(DIR_SKILLS.glob("*/SKILL.md")):
-        meta = _frontmatter(caminho)
-        if meta.get("description"):
-            skills[caminho.parent.name] = meta["description"]
-    especialistas = {}
-    for caminho in sorted(DIR_AGENTES.glob("*.md")):
-        meta = _frontmatter(caminho)
-        if meta.get("type") == "agent" and meta.get("name"):
-            especialistas[meta["name"]] = meta.get("description", "")
-    especialistas["general-purpose"] = (
-        "Generic agent for research and multi-step tasks that fit no specialist"
-    )
-    dados = {"assinatura": assinatura, "skills": skills, "especialistas": especialistas}
+    dados = {"assinatura": assinatura, "fontes": fonte.fontes, "skills": fonte.skills(),
+             "especialistas": fonte.especialistas()}
     try:
         DIR_ESTADO.mkdir(parents=True, exist_ok=True)
         ARQ_CATALOGO.write_text(json.dumps(dados, ensure_ascii=False), encoding="utf-8")
@@ -161,20 +145,8 @@ def catalogo() -> dict:
 
 
 def fase_ativa() -> str | None:
-    """Fase PREVC em andamento, lida do status.yaml do dotcontext."""
-    try:
-        texto = ARQ_WORKFLOW.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    m = re.search(r"^\s*current_phase:\s*([PREVC])\b", texto, re.M)
-    if not m:
-        return None
-    fase = m.group(1)
-    bloco = re.search(rf"^\s{{2}}{fase}:\s*\n((?:\s{{4}}.*\n?)+)", texto, re.M)
-    status = re.search(r"status:\s*([\w-]+)", bloco.group(1)) if bloco else None
-    if status and status.group(1).startswith(("completed", "filled", "skipped")):
-        return None
-    return fase
+    """Fase PREVC em andamento (extensão `prevc`), lida do status.yaml do dotcontext."""
+    return _prevc_fase_ativa(ARQ_WORKFLOW)
 
 
 # ------------------------------------------------------- estado por sessão
@@ -518,235 +490,41 @@ def montar_perguntas(
     return perguntas
 
 
-class FalhaJev(Exception):
-    def __init__(self, motivo: str) -> None:
-        super().__init__(motivo)
-        self.motivo = motivo
+# Falha do classificador: código curto, nunca o corpo (nome antigo mantido).
+FalhaJev = FalhaClassificador
+
+
+def classificador(config: dict):
+    """Adaptador do classificador pedido em `classificador.tipo` (`jev` ou `regras`)."""
+    if os.environ.get("ROTEADOR_CLASSIFICADOR") == "gravado":
+        # Corpus e paridade: respostas de arquivo, sem rede (só pelo ambiente).
+        from roteador_motor.adaptadores.classificador_gravado import ClassificadorGravado
+
+        return ClassificadorGravado()
+    tipo = (config.get("classificador") or {}).get("tipo", "jev")
+    return ClassificadorRegras(config) if tipo == "regras" else ClassificadorJev(config)
 
 
 def consultar_jev(config: dict, state: dict, perguntas: dict) -> tuple[dict, int]:
-    """Uma requisição HTTP ao Jev. Imports de rede só aqui (partida rápida)."""
-    import urllib.error
-    import urllib.request
-
-    chave = (os.environ.get("TYPESAFE_API_KEY") or "").strip()
-    if not chave:
-        raise FalhaJev("chave_ausente")
-    corpo = json.dumps(
-        {"model": config["jev"]["modelo"], "state": state, "questions": perguntas},
-        ensure_ascii=False,
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        config["jev"]["url"],
-        data=corpo,
-        headers={"Authorization": f"Bearer {chave}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    inicio = time.perf_counter()
-    try:
-        with urllib.request.urlopen(req, timeout=config["jev"]["timeout_s"]) as resp:
-            dados = json.load(resp)
-    except urllib.error.HTTPError as exc:
-        # Só o status: o corpo pode ecoar a mensagem.
-        raise FalhaJev(f"http_{exc.code}") from None
-    except TimeoutError:
-        raise FalhaJev("timeout") from None
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise FalhaJev(f"rede_{type(exc).__name__}") from None
-    return dados.get("answers", {}), int((time.perf_counter() - inicio) * 1000)
+    """Uma consulta ao classificador configurado (nome antigo; os testes trocam esta função)."""
+    return classificador(config).classificar(state, perguntas)
 
 
 # --------------------------------------------------------------- decisão
-_ORDEM = ["simples", "rotina", "dificil"]
-# Confiança mínima do Jev em OUTRO especialista para trocar o herdado numa
-# continuação (`limiares.troca_especialista_continuacao` sobrepõe).
-TROCA_ESPECIALISTA_CONTINUACAO = 0.8
-
-
-def versao_politica(config: dict) -> int:
-    """`politica.versao` da configuração (1 = comportamento anterior ao plano 49)."""
-    try:
-        return int((config.get("politica") or {}).get("versao", 1))
-    except (TypeError, ValueError):
-        return 1
-
-
-def _subir(nivel: str) -> str:
-    return _ORDEM[min(_ORDEM.index(nivel) + 1, len(_ORDEM) - 1)]
-
-
-def _resolver_par(config: dict, probs: dict, texto: str) -> tuple[str | None, bool]:
-    """Desempate entre skills parecidas. Devolve (skill, aplicou_regra)."""
-    ordenadas = sorted(
-        ((k, v) for k, v in probs.items() if k != "nenhuma"), key=lambda kv: -kv[1]
-    )
-    if len(ordenadas) < 2:
-        return None, False
-    (a, pa), (b, pb) = ordenadas[0], ordenadas[1]
-    lim = config["limiares"]["soma_par_concorrente_min"]
-    for regra in config["pares_concorrentes"]:
-        if {a, b} == set(regra["par"]) and pa + pb > lim:
-            if tem_gatilho(texto, regra["gatilhos"]):
-                return regra["especializada"], True
-            return a, True
-    return None, False
-
-
-# Gatilho de até 3 letras (ex.: "pr") só casa como palavra inteira; os demais
-# casam no início de uma palavra (prefixos como "refator", "vulnerab"). Antes o
-# casamento era por substring e "pr" casava com "prod" e "problema".
-TAMANHO_GATILHO_CURTO = 3
-
-
-def tem_gatilho(texto: str, gatilhos: list[str]) -> bool:
-    baixo = texto.lower()
-    for gatilho in gatilhos:
-        g = gatilho.strip().lower()
-        if not g:
-            continue
-        fim = r"(?!\w)" if len(g) <= TAMANHO_GATILHO_CURTO else ""
-        if re.search(rf"(?<!\w){re.escape(g)}{fim}", baixo):
-            return True
-    return False
-
-
-def decidir(
-    config: dict,
-    respostas: dict,
-    *,
-    texto: str,
-    anterior: dict | None,
-    nivel_forcado: str | None = None,
-    skill_forcada: str | None = None,
-    fase_skill: str | None = None,
-) -> dict:
-    """Política explícita: respostas do Jev → nível, modelo, especialista, skill."""
-    lim = config["limiares"]
-    d: dict = {}
-
-    # Continuação herda a tarefa anterior.
-    cont = respostas.get("continuacao", {}).get("noul")
-    d["continuacao"] = cont
-    herda = anterior is not None and isinstance(cont, (int, float)) and cont > lim["continuacao_herda"]
-    d["retomar"] = bool(herda)
-
-    # Nível.
-    r_nivel = respostas.get("nivel", {})
-    d["nivel_jev"] = r_nivel.get("choice")
-    d["nivel_confianca"] = r_nivel.get("confidence")
-    d["risco"] = respostas.get("risco", {}).get("noul")
-    escalada = None
-    if nivel_forcado:
-        nivel = nivel_forcado
-        escalada = "manual"
-    else:
-        nivel = r_nivel.get("choice") if r_nivel.get("choice") in _ORDEM else "rotina"
-        risco = d["risco"] or 0.0
-        conf = r_nivel.get("confidence")
-        v2 = versao_politica(config) >= 2
-        # Sobe no máximo um nível; só registra a escalada se mudou algo.
-        motivo_sobe = None
-        if risco > lim["risco_sobe_nivel"]:
-            motivo_sobe = "risco"
-        elif (
-            isinstance(conf, (int, float))
-            and conf < lim["confianca_nivel_min"]
-            # v2: a confiança baixa só leva `simples` a `rotina`. O sinal nunca foi
-            # validado contra uma linha de base de dificuldade (defeito 4).
-            and (not v2 or nivel == "simples")
-        ):
-            motivo_sobe = "confianca"
-        if motivo_sobe and _subir(nivel) != nivel:
-            nivel, escalada = _subir(nivel), motivo_sobe
-        # v2: confirmação curta e segura ("pode commitar") desce mesmo na continuação.
-        desce = (
-            v2
-            and r_nivel.get("choice") == "simples"
-            and isinstance(conf, (int, float))
-            and conf >= lim.get("desce_continuacao_confianca", 0.8)
-            and risco < lim.get("desce_continuacao_risco", 0.3)
-        )
-        if herda and anterior.get("nivel_final") in _ORDEM and not desce:
-            if _ORDEM.index(anterior["nivel_final"]) > _ORDEM.index(nivel):
-                nivel, escalada = anterior["nivel_final"], "continuacao"
-    d["nivel_final"] = nivel
-    d["escalada"] = escalada
-    d["modelo"] = config["niveis"][nivel]["modelo"]
-
-    # Skill.
-    r_skill = respostas.get("skill", {})
-    probs = r_skill.get("probabilities") or {}
-    ordenadas = sorted(probs.items(), key=lambda kv: -kv[1])
-    d["skill_candidata"] = r_skill.get("choice")
-    d["skill_chance"] = probs.get(r_skill.get("choice")) if r_skill else None
-    d["skill_confianca"] = r_skill.get("confidence")
-    if len(ordenadas) > 1:
-        d["skill_segunda"], d["skill_segunda_chance"] = ordenadas[1]
-    skill, motivo = None, None
-    if skill_forcada:
-        skill, motivo = skill_forcada, "manual"
-    elif fase_skill:
-        skill, motivo = fase_skill, "fase"
-    else:
-        # Skill nova aceita pelo Jev vence a herdada (ex.: "pode commitar" no
-        # meio de uma investigação → commit-message); sem ela, herda.
-        escolha = r_skill.get("choice")
-        chance = d["skill_chance"] or 0.0
-        conf = r_skill.get("confidence") or 0.0
-        if (
-            escolha
-            and escolha != "nenhuma"
-            and chance > lim["chance_skill_min"]
-            and conf >= lim["confianca_skill_min"]
-        ):
-            skill, motivo = escolha, "jev"
-        else:
-            par, aplicou = _resolver_par(config, probs, texto)
-            if aplicou:
-                skill, motivo = par, "par"
-            elif herda and anterior.get("skill"):
-                skill, motivo = anterior["skill"], "continuacao"
-    d["skill"] = skill
-    d["skill_motivo"] = motivo
-
-    # Especialista.
-    r_esp = respostas.get("especialista", {})
-    d["especialista_jev"] = r_esp.get("choice")
-    d["especialista_confianca"] = r_esp.get("confidence")
-    escolha_esp = r_esp.get("choice")
-    conf_esp = r_esp.get("confidence") or 0.0
-    troca_min = lim.get("troca_especialista_continuacao", TROCA_ESPECIALISTA_CONTINUACAO)
-    if (
-        herda
-        and anterior.get("especialista")
-        and not (escolha_esp and escolha_esp != anterior["especialista"] and conf_esp >= troca_min)
-    ):
-        # Continuação herda o especialista, salvo pedido claro de troca (Jev confiante em outro).
-        esp, motivo_esp = anterior["especialista"], "continuacao"
-    elif escolha_esp and conf_esp >= lim["confianca_especialista_min"]:
-        esp, motivo_esp = escolha_esp, "jev"
-    else:
-        esp, motivo_esp = "general-purpose", "fallback"
-    # A skill escolhida leva o especialista dela quando o Jev não indicou um específico.
-    if esp == "general-purpose" and skill and skill in config["skill_para_especialista"]:
-        esp, motivo_esp = config["skill_para_especialista"][skill], "skill"
-    d["especialista"] = esp
-    d["especialista_motivo"] = motivo_esp
-    return d
-
-
-def decisao_de_falha(config: dict, motivo: str, skill_forcada: str | None, fase_skill: str | None) -> dict:
-    nivel = config.get("nivel_em_falha", "rotina")
-    skill = skill_forcada or fase_skill
-    return {
-        "falha": motivo,
-        "nivel_final": nivel,
-        "modelo": config["niveis"][nivel]["modelo"],
-        "especialista": "general-purpose",
-        "skill": skill,
-        "skill_motivo": ("manual" if skill_forcada else "fase") if skill else "falha",
-        "retomar": False,
-    }
+# A política é pura e mora no núcleo (`roteador_motor.nucleo.politica`); os nomes
+# ficam aqui para os chamadores e os testes de sempre.
+from roteador_motor.nucleo.politica import (  # noqa: E402,F401 - reexportação
+    ORDEM as _ORDEM,
+    TAMANHO_GATILHO_CURTO,
+    TROCA_ESPECIALISTA_CONTINUACAO,
+    decidir,
+    decisao_de_falha,
+    nivel_do_modelo as _nivel_do_modelo,
+    resolver_par as _resolver_par,
+    subir as _subir,
+    tem_gatilho,
+    versao_politica,
+)
 
 
 # ------------------------------------------------------------- contexto
@@ -809,23 +587,18 @@ def regras_no_inicio(config: dict) -> bool:
 
 
 def texto_regras(config: dict) -> str:
-    """Regra do dono: o arquivo `regras.arquivo` (relativo à configuração), senão a padrão."""
-    nome = (config.get("regras") or {}).get("arquivo")
-    if nome:
-        try:
-            texto = (ARQ_CONFIG.parent / nome).read_text(encoding="utf-8").strip()
-            if texto:
-                return texto
-        except OSError:
-            pass
-    return REGRA_AUTONOMIA
+    """Regra do dono (extensão `regras_projeto`): `regras.arquivo` relativo à configuração, senão a padrão."""
+    return RegrasProjeto().texto(config, ARQ_CONFIG.parent, REGRA_AUTONOMIA)
 
 
 def regras_de_inicio(config: dict, modo: str) -> str:
     """Bloco injetado no início da sessão (e depois de compactar), conforme o modo."""
     if modo == "off":
         return ""
-    partes = ["[regras do projeto — início da sessão; valem para todas as mensagens]", texto_regras(config)]
+    partes = ["[regras do projeto — início da sessão; valem para todas as mensagens]"]
+    texto = texto_regras(config)
+    if texto:
+        partes.append(texto)
     if modo == "on":
         partes.append(REGRA_DELEGACAO)
     partes.append(REGRA_ENTREGA_INICIO)
@@ -929,19 +702,8 @@ def contexto_para_claude(modo: str, d: dict, ja_indicada: bool, config: dict | N
 
 
 # ------------------------------------------------------------- retomada
-# Prefixo da instrução que o `continuidade.py` manda ao retomar uma sessão parada
-# por limite de uso (mesmo valor de `continuidade.MARCA`).
-MARCA_CONTINUIDADE = "[continuidade]"
-
-# Início do "prompt" que o Claude Code entrega sem ser pedido do usuário: retorno de
-# subagente, notificação de tarefa e mensagem de outra sessão (o relatório de uma
-# retomada em fork chega à sessão original assim). Usado também pelo `continuidade.py`.
-PREFIXOS_RETORNO_INTERNO = (
-    "<agent-message",
-    "<task-notification",
-    "[Subagent hand-back]",
-    "<cross-session-message",
-)
+# Marca da retomada e prefixos do retorno interno: no núcleo (N3, um lugar só).
+from roteador_motor.nucleo.interno import MARCA_CONTINUIDADE, PREFIXOS_RETORNO_INTERNO  # noqa: E402
 
 INSTRUCAO_RETOMADA = (
     "[retomada] Esta mensagem é a retomada automática depois de um limite de uso, não um "
@@ -952,14 +714,6 @@ INSTRUCAO_RETOMADA = (
     "`python3 .claude/hooks/execucao.py verificar <slug>` (a partir de `smart-agent-config/`) e "
     "continue do próximo passo, sem refazer push, merge ou espera de deploy já concluídos."
 )
-
-
-def _nivel_do_modelo(config: dict, modelo: str | None) -> str | None:
-    """Nível cujo modelo é `modelo` (ex.: "sonnet" → "rotina"); None se nenhum."""
-    for nivel in _ORDEM:
-        if modelo and config["niveis"].get(nivel, {}).get("modelo") == modelo:
-            return nivel
-    return None
 
 
 def decisao_de_continuidade(
@@ -1098,35 +852,33 @@ def contexto_de_continuidade(modo: str, d: dict, config: dict | None = None) -> 
 # fora do Jev (prefixo `entrega-`): o roteador anexa o caminho dela quando o
 # entregável é código (modo `on`) ou quando já há execução em andamento.
 SKILL_ENTREGA = "entrega-continua"
-LINHA_ENTREGA_CURTA = (
-    f"[entrega contínua] Código: siga também `.context/skills/{SKILL_ENTREGA}/SKILL.md` "
-    "(no modo `on`, repasse ao subagente)."
-)
-LINHA_ENTREGA_CONTINUA = (
-    f"[entrega contínua] Mudança de código: quem executa (no modo `on`, o subagente: repasse esta "
-    f"linha) segue também `.context/skills/{SKILL_ENTREGA}/SKILL.md` "
-    "(pipeline até o merge na dev e o relatório de aprovação para prod, sem paradas manuais; "
-    "estado de cada passo em `python3 .claude/hooks/execucao.py`)."
-)
+# Textos da linha de entrega: na extensão `entrega_continua` (nomes antigos mantidos).
+from roteador_motor.extensoes.entrega_continua import linha_completa, linha_curta  # noqa: E402
+
+LINHA_ENTREGA_CURTA = linha_curta(SKILL_ENTREGA)
+LINHA_ENTREGA_CONTINUA = linha_completa(SKILL_ENTREGA)
 
 
-def execucao_em_andamento() -> bool:
-    try:
-        import execucao  # mesmo diretório; só biblioteca padrão
-
-        return bool(execucao.ativas())
-    except Exception:  # noqa: BLE001 - o gancho não pode falhar por causa disso
-        return False
+def execucao_em_andamento(config: dict | None = None) -> bool:
+    """Execução ponta a ponta ativa (extensão `execucao`)."""
+    return Execucao().em_andamento(config or {})
 
 
 def anexar_entrega_continua(contexto: str, d: dict, registro: dict, config: dict | None = None) -> str:
-    if not (DIR_SKILLS / SKILL_ENTREGA / "SKILL.md").exists():
+    """Linha da skill de entrega (extensão `entrega_continua`) quando o entregável é código."""
+    ext = EntregaContinua()
+    cfg = config or {}
+    if not ext.ativa(cfg) or not (DIR_SKILLS / ext.skill(cfg) / "SKILL.md").exists():
         return contexto
-    if d.get("entregavel_texto") is False or execucao_em_andamento():
-        registro["entrega_continua"] = True
-        linha = LINHA_ENTREGA_CURTA if config is not None and regras_no_inicio(config) else LINHA_ENTREGA_CONTINUA
-        return f"{contexto}\n{linha}" if contexto else linha
-    return contexto
+    em_execucao = d.get("entregavel_texto") is not False and execucao_em_andamento(cfg)
+    linha = ext.linha(
+        cfg, entregavel_texto=d.get("entregavel_texto"), em_execucao=em_execucao,
+        regras_no_inicio=config is not None and regras_no_inicio(config), skill_existe=True,
+    )
+    if linha is None:
+        return contexto
+    registro["entrega_continua"] = True
+    return f"{contexto}\n{linha}" if contexto else linha
 
 
 # Stub de skill expandido (`gerar_stubs_skills.py`): o marcador só vale como
@@ -1190,7 +942,7 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
             tarefas.tocar(tarefa["id"], session_id, evento="retomada")
         contexto = anexar_entrega_continua(contexto_de_continuidade(modo, d, config), d, registro, config)
         return registro, _com_regras_se_faltam(config, modo, session_id, registro, contexto)
-    cat = catalogo()
+    cat = catalogo(config)
     marcador = RE_STUB_SKILL.match(texto)
     if texto.startswith("/") or marcador:
         nome = marcador.group(1) if marcador else texto[1:].split(maxsplit=1)[0] if len(texto) > 1 else ""
@@ -1202,8 +954,8 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
     texto, nivel_forcado, skill_forcada = ler_atalhos(texto, config, cat["skills"])
     atalho = "manual" if (nivel_forcado or skill_forcada or tarefa_forcada) else None
 
-    fase = fase_ativa()
-    fase_skill = config["fase_para_skill"].get(fase) if fase else None
+    fase = fase_ativa() if nucleo_config.extensao_ativa(config, "prevc") else None
+    fase_skill = (config.get("fase_para_skill") or {}).get(fase) if fase else None
 
     por_escolha = modo_tarefas(config) == "escolha"
     abertas = tarefas.abertas(session_id) if por_escolha and not tarefa_forcada else []
@@ -1331,22 +1083,20 @@ def escolher_tarefa(config: dict, respostas: dict, abertas: list[dict], forcada:
     com confiança ≥ `limiares.tarefa_min` (0,6); abaixo disso, nova. Se o
     classificador falhou, fica a tarefa corrente da sessão (não cria uma por falha).
     """
-    if forcada:
-        return {"tarefa": tarefas.ler(forcada), "motivo": "atalho", "confianca": 1.0}
+    corrente = None
     if em_falha:
         tarefa = tarefas.ler(em_falha)
         if tarefa is not None and tarefa.get("estado") not in tarefas.FINAIS:
-            return {"tarefa": tarefa, "motivo": "falha", "confianca": None}
-    r_tarefa = respostas.get("tarefa") or {}
-    escolhida = r_tarefa.get("choice")
-    conf = r_tarefa.get("confidence")
-    minimo = config["limiares"].get("tarefa_min", 0.6)
-    ids = {a["id"] for a in abertas}
-    if escolhida in ids and isinstance(conf, (int, float)) and conf >= minimo:
-        tarefa = tarefas.ler(escolhida)
-        if tarefa is not None:
-            return {"tarefa": tarefa, "motivo": "escolha", "confianca": conf}
-    return {"tarefa": None, "motivo": "nova", "confianca": conf if escolhida == "nova" else None}
+            corrente = em_falha
+    tid, motivo, conf = nucleo_tarefas.escolher(
+        [a["id"] for a in abertas], respostas.get("tarefa"),
+        limiar=config["limiares"].get("tarefa_min", nucleo_tarefas.LIMIAR_ESCOLHA),
+        forcada=forcada, corrente_em_falha=corrente,
+    )
+    tarefa = tarefas.ler(tid) if tid else None
+    if tid and tarefa is None:
+        motivo, conf = "nova", None  # sumiu do disco entre a lista e a escolha
+    return {"tarefa": tarefa, "motivo": motivo, "confianca": conf}
 
 
 def anterior_da_tarefa(tarefa: dict) -> dict:
@@ -1523,20 +1273,20 @@ def _entrada_do_gancho() -> dict | None:
     return entrada
 
 
-def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] == "--cli":
-        return cli(sys.argv[2:])
-    # O gancho nunca pode travar a mensagem: qualquer erro sai em silêncio.
+def gancho(entrada: dict, inicio: float | None = None) -> dict | None:
+    """Trata um `UserPromptSubmit` já lido; devolve a saída do evento (ou None).
+
+    Usado pelo `main` (casca antiga) e pelo ponto de entrada único. Qualquer erro
+    vira status de erro e saída vazia: o gancho nunca trava a mensagem.
+    """
     try:
-        entrada = _entrada_do_gancho()
-        if entrada is None:
-            # stderr: no stdout de um gancho o texto viraria contexto.
-            sys.stderr.write(USO + "\n")
-            return 0
         config = carregar_config()
         registro, contexto = processar(entrada, config)
-        registro["gancho_ms"] = int((time.perf_counter() - _INICIO) * 1000)
+        registro["gancho_ms"] = int((time.perf_counter() - (inicio or _INICIO)) * 1000)
         registro["maquina"] = MACHINE_PREFIX
+        registro["versao_motor"] = VERSAO_MOTOR
+        if os.environ.get("ROTEADOR_VERSAO_PLUGIN"):
+            registro["versao_plugin"] = os.environ["ROTEADOR_VERSAO_PLUGIN"]
         registrar(config, registro)
         # Retorno de subagente/notificação não é decisão: a linha de status
         # continua mostrando a última decisão de verdade (antes virava "? → None").
@@ -1545,20 +1295,33 @@ def main() -> int:
             gravar_status(status)
             registrar_sessao(registro, status)
         if contexto:
-            saida = {
-                "hookSpecificOutput": {
-                    "hookEventName": "UserPromptSubmit",
-                    "additionalContext": contexto,
-                }
-            }
-            sys.stdout.buffer.write(json.dumps(saida, ensure_ascii=False).encode("utf-8"))
+            return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": contexto}}
     except Exception as exc:  # noqa: BLE001 - o gancho não pode derrubar a sessão
         try:
             gravar_status(f"roteador: erro interno ({type(exc).__name__})")
         except Exception:  # noqa: BLE001
             pass
-    return 0
+    return None
 
+
+def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--cli":
+        return cli(sys.argv[2:])
+    try:
+        entrada = _entrada_do_gancho()
+    except Exception:  # noqa: BLE001
+        entrada = None
+    if entrada is None:
+        # stderr: no stdout de um gancho o texto viraria contexto.
+        sys.stderr.write(USO + "\n")
+        return 0
+    saida = gancho(entrada)
+    if saida:
+        try:
+            sys.stdout.buffer.write(json.dumps(saida, ensure_ascii=False).encode("utf-8"))
+        except Exception:  # noqa: BLE001
+            pass
+    return 0
 
 if __name__ == "__main__":
     sys.exit(main())

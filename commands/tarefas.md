@@ -5,6 +5,6 @@ argument-hint: listar [--todas] | mostrar T-AAAAMMDD-NNNN | fechar T-AAAAMMDD-NN
 allowed-tools: Bash(command -v py:*), Bash(py -3:*), Bash(python3:*)
 ---
 
-!`if command -v py >/dev/null 2>&1; then py -3 "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/roteador.py" --cli tarefas $ARGUMENTS; else python3 "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/roteador.py" --cli tarefas $ARGUMENTS; fi`
+!`if command -v py >/dev/null 2>&1; then py -3 "${CLAUDE_PLUGIN_ROOT}/python/entrada.py" tarefa $ARGUMENTS; else python3 "${CLAUDE_PLUGIN_ROOT}/python/entrada.py" tarefa $ARGUMENTS; fi`
 
 Mostre ao usuário a saída acima, sem comentar nem executar mais nada.

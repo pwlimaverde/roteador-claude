@@ -17,7 +17,6 @@ o título passam por `mascarar`. Só biblioteca padrão.
 from __future__ import annotations
 
 import os
-import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,24 +24,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import armazem  # noqa: E402
 import caminhos  # noqa: E402
+from roteador_motor.nucleo import tarefas as _nucleo  # noqa: E402
+from roteador_motor.nucleo.mascarar import mascarar as _mascarar  # noqa: E402
+from roteador_motor.nucleo.tarefas import (  # noqa: E402,F401 - nomes públicos de sempre
+    DIAS_PARA_ABRIR,
+    ESTADOS,
+    FINAIS,
+    LIMITE_TITULO,
+    RE_ID,
+    titulo_de,
+    valido,
+)
 
 DIR_TAREFAS = Path(os.getenv("ROTEADOR_TAREFAS_DIR") or (caminhos.estado() / "tarefas"))
-ESTADOS = ("aberta", "em_andamento", "aguardando_dono", "pausada_limite", "concluida", "abandonada")
-FINAIS = ("concluida", "abandonada")
-RE_ID = re.compile(r"T-(?:\d{8}-\d{4,}|migr-[a-z0-9][a-z0-9-]{0,79})")
-# Tarefa em andamento sem atividade por este tempo volta a `aberta` (não some).
-DIAS_PARA_ABRIR = 7
 LIMITE_PEDIDO = 2000
-LIMITE_TITULO = 80
 LIMITE_RESUMO_SUBAGENTE = 500
-
-
-def _mascarar(texto: str) -> str:
-    try:
-        from roteador import mascarar
-    except Exception:  # noqa: BLE001 - sem o roteador, máscara mínima
-        return re.sub(r"\b[A-Za-z0-9_\-]{32,}\b", "<valor-longo>", texto)
-    return mascarar(texto)
 
 
 def agora() -> datetime:
@@ -59,10 +55,6 @@ def de_iso(texto) -> datetime | None:
     except (TypeError, ValueError):
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-
-def valido(tarefa_id: str | None) -> bool:
-    return bool(tarefa_id) and bool(RE_ID.fullmatch(str(tarefa_id)))
 
 
 def _arquivo(tarefa_id: str) -> Path:
@@ -105,13 +97,6 @@ def _resumo(tarefa: dict) -> dict:
 def _gravar(indice: dict, tarefa: dict) -> None:
     armazem.gravar_json(_arquivo(tarefa["id"]), tarefa)
     indice["tarefas"][tarefa["id"]] = _resumo(tarefa)
-
-
-def titulo_de(pedido: str) -> str:
-    """Primeira linha do pedido mascarado, cortada em 80 caracteres."""
-    linha = next((x.strip() for x in _mascarar(pedido or "").splitlines() if x.strip()), "")
-    linha = re.sub(r"\s+", " ", linha)
-    return linha if len(linha) <= LIMITE_TITULO else linha[: LIMITE_TITULO - 1] + "…"
 
 
 def ler(tarefa_id: str) -> dict | None:
@@ -175,10 +160,13 @@ def atualizar(tarefa_id: str, mudar) -> dict | None:
 
 
 def transicionar(tarefa_id: str, estado: str, evento: str | None = None) -> dict | None:
+    """Muda o estado; `ValueError` se o estado não existe ou a transição não vale."""
     if estado not in ESTADOS:
         raise ValueError(f"estado de tarefa desconhecido: {estado}")
 
     def mudar(t: dict) -> None:
+        if not _nucleo.pode_transicionar(t.get("estado"), estado):
+            raise ValueError(f"transição inválida: {t.get('estado')} → {estado}")
         if t.get("estado") != estado:
             _evento(t, evento or estado, de=t.get("estado"))
         t["estado"] = estado
@@ -203,11 +191,7 @@ def tocar(tarefa_id: str, sessao: str | None, decisao: dict | None = None, event
 
 
 def _efetivo(resumo: dict, momento: datetime) -> str:
-    estado = resumo.get("estado") or "aberta"
-    quando = de_iso(resumo.get("atualizada_em"))
-    if estado == "em_andamento" and quando and momento - quando > timedelta(days=DIAS_PARA_ABRIR):
-        return "aberta"
-    return estado
+    return _nucleo.estado_efetivo(resumo.get("estado"), de_iso(resumo.get("atualizada_em")), momento)
 
 
 def listar(*, sessao: str | None = None, incluir_finais: bool = False) -> list[dict]:
