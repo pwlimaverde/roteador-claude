@@ -374,7 +374,19 @@ def limpar_cli(texto: str, base: Path, motor: list[str]) -> str:
     if motor != corpus.MOTOR_PYTHON:
         texto = texto.replace(str(Path(motor[0]).resolve().parent.parent), "<plugin>")
     texto = texto.replace(str(REPO), "<plugin>")
-    return limpar(texto, base).replace("entrada.py", "roteador")
+    return _sem_aspas_escolha(limpar(texto, base).replace("entrada.py", "roteador"))
+
+
+RE_ESCOLHA = re.compile(r"\(choose from ([^)]*)\)")
+
+
+def _sem_aspas_escolha(texto: str) -> str:
+    """Tira as aspas das opções em `(choose from ...)`.
+
+    O argparse mudou o estilo entre versões do Python (3.12.3 cita com aspas, as mais
+    novas não); o binário segue uma forma fixa. O texto das opções continua comparado.
+    """
+    return RE_ESCOLHA.sub(lambda m: "(choose from " + m.group(1).replace("'", "") + ")", texto)
 
 
 def rodar_cli(caso: dict, motor: list[str]) -> tuple:
