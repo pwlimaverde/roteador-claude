@@ -13,7 +13,11 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
   classificador `gravado`, `regras` e HTTP por `ureq` 3 + rustls/`ring`) e continuidade
   (todos os outros eventos), com o mesmo JSON, os mesmos arquivos e a mesma trava do
   Python; `hook UserPromptSubmit` com p50 de 5,9 ms (Python: 72 ms). `execucao` e
-  `config migrar` também nativos; `verificar` e `instalar` seguem delegados ao Python.
+  `config migrar` também nativos.
+- `verificar` (agendador da continuidade, `claude -p` com prazo, trabalhador destacado,
+  travas global e por sessão) e `instalar` (projeto, systemd, cron e schtasks) em Rust;
+  nenhum comando delega mais ao Python. Ganchos do plugin pelo `bin/roteador`, com sonda
+  `versao` e recuo para o Python.
 - `ferramentas/paridade_arquivos.py`: compara byte a byte os arquivos gravados pelo
   `hook` nos dois motores e testa a concorrência Python × Rust na mesma trava.
 - Paridade Python × Rust: `ferramentas/paridade_cli.py` e o corpus pelo binário; CI com
@@ -22,7 +26,8 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
 - Kill switch no gancho e no verificador (`ROTEADOR_DESLIGADO=1` ou
   `~/.claude/roteador-desligado`).
 - `instalar/trocar-ganchos-vps.sh`: troca reversível dos ganchos do VPS para o plugin
-  (seco por padrão, backup com sha256, `--reverter`, `--status`); não executada.
+  (seco por padrão, backup com sha256, `--reverter`, `--status`); aplicada no VPS em
+  2026-12-24 com `--sem-timer`.
 - Comando `mascarar` no ponto de entrada Python.
 - Documentação: migração do VPS, plano de porte do `hook`, simulação do segundo projeto,
   notas de clap, serde e ureq.

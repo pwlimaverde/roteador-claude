@@ -180,7 +180,7 @@ Aprovada pelo dono em 2026-12-24 (troca dos ganchos e commit no monorepo).
 ## Estado em 2026-12-24 (fim da etapa)
 
 - [x] `feature/migracao-vps` revisada (duas passadas) e mesclada na `dev`; troca NÃO executada
-- [x] Porte do `hook` para Rust: todos os eventos sem o Python, paridade 100/100 no corpus, 79/79 em arquivos e 43/43 na CLI; `verificar` e `instalar` seguem delegados (`docs/plano-porte-hook-rust.md`)
+- [x] Porte do `hook` para Rust: todos os eventos sem o Python, paridade 100/100 no corpus, 79/79 em arquivos e 43/43 na CLI; `verificar` e `instalar` seguiam delegados nesse momento (concluídos depois; ver a seção seguinte)
 - [x] README, CHANGELOG e plano 49 deste repositório atualizados (8553180, merge 447eb39)
 - [x] Confiança da pasta aceita e `claude-rc-roteador` reiniciada (D-RC3)
 
