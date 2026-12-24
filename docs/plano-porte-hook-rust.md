@@ -74,9 +74,22 @@ Nenhum comando delega mais ao Python: o `Delegado` saiu do `main.rs` (D55 a D59)
   relatório, execução não encaminhada, carência de sessão interativa, kill switch) e
   `instalar` (11, sem `--aplicar`), concorrência 12/12; `paridade_cli.py` 43/43;
   simulação do segundo projeto com o binário; `hook UserPromptSubmit` p50 6,5 ms.
-- Ganchos do plugin: `bin/roteador hook` quando o binário existe, Python como recuo (D60).
-  O timer segue em `entrada.py verificar` na observação; trocar para
-  `<plugin>/bin/roteador verificar` é um passo do M5.6.
+- Ganchos do plugin: `bin/roteador hook` quando o binário existe e responde a `versao`,
+  Python como recuo (D60, D63). O timer segue no Python durante a observação; trocar
+  para `<plugin>/bin/roteador verificar` é um passo do M5.6.
+- Revisão `code-review` do H7: falha de escrita no `instalar` interrompe com código 1,
+  sonda do binário no gancho, raiz do plugin com `bin/roteador` como link e sonda do
+  script de troca com tratamento de erro (D63); `setsid` e abreviações do `argparse`
+  ficam como diferenças conhecidas (D64). Merge 2c3da28.
+
+## Estado final (2026-12-24)
+
+- Porte concluído na `dev` publicada; nenhum comando delega ao Python.
+- M5.5 aplicado no VPS: os ganchos das sessões da pasta `smart-agent-config` vêm do
+  plugin (`bin/roteador hook`); os ganchos manuais saíram do settings global e o
+  monorepo tirou `CwdChanged`/`FileChanged` do `settings.json` rastreado (79bfe6e2).
+  Timer da continuidade inalterado (`--sem-timer`).
+- Começa a contar a observação de 2 semanas do M5.6 (não aprovado; depende do dono).
 
 ## Critérios do fim do porte e próximos marcos
 
@@ -94,9 +107,9 @@ processo no runner. O critério de 10 ms foi definido e medido no Linux e não f
 Se o PC Windows passar de 10 ms, a causa provável é a criação do processo, e não o
 motor.
 
-Depois disso, o `hooks/hooks.json` troca para `${CLAUDE_PLUGIN_ROOT}/bin/roteador hook`
-(M5.5, segunda etapa, com aprovação do dono) e começa a contar o prazo do M5.6. O
-`verificar` pode seguir no Python durante a semana de observação.
+O `hooks/hooks.json` já usa `${CLAUDE_PLUGIN_ROOT}/bin/roteador hook` e o M5.5 foi
+aplicado em 2026-12-24; o prazo do M5.6 conta a partir daí. O `verificar` do timer segue
+no Python durante a observação.
 
 ## Riscos e cuidados
 

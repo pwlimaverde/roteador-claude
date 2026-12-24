@@ -104,7 +104,7 @@ Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binár
 
 - [x] Documentação das bibliotecas (`docs/libs/ureq.md`, `docs/libs/clap.md`, `docs/libs/serde.md`) com versão conferida na Context7 (4c28ece)
 - [x] M5.1 Crate `nucleo`: tipos, `mascarar`, `interno`, `politica::decidir`, máquinas de estado, configuração v2, sem E/S; 16 testes de unidade (3a63f3d, c2f18bc)
-- [~] M5.2 Crate `cli`: clap 4.6, `File::try_lock`, gravação atômica (com retentativa no Windows); subcomandos `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `versao` em Rust (304a614, 41df0c8)
+- [x] M5.2 Crate `cli`: clap 4.6, `File::try_lock`, gravação atômica (com retentativa no Windows); subcomandos `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `versao` em Rust (304a614, 41df0c8)
   - [x] `hook` nativo para kill switch, evento sem nome e evento fora da lista (p50 2,1 ms contra 45,7 ms; 2 casos de corpus provados sem o Python no CI, com motor falso); código 2 só no `FileChanged`; revisão `code-review` (9 achados) corrigida (8b850ea, ver merge)
   - [x] H1 estado da continuidade, trava e log (e10bd67, 7075e92)
   - [x] H2 `CwdChanged`, `FileChanged` (código 2), `Stop`, `StopFailure`, `Notification` (7075e92)
@@ -113,7 +113,8 @@ Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binár
   - [x] H5 classificador `gravado`, `regras` e HTTP (`ureq` 3.6 + rustls 0.23/`ring`), testado só contra servidor local falso (6659663)
   - [x] H6 `UserPromptSubmit` inteiro (c0a4f50)
   - [x] H7 `hook` inteiro sem delegar, `execucao` e `config migrar` nativos; pânico vira registro e código 0 (2cf034e); provas no CI: corpus no Rust com motor Python falso, `paridade_arquivos.py` byte a byte e concorrência, CLI 43/43 (fe19934)
-  - [ ] **Pendente:** `verificar` e `instalar` em Rust (delegados ao Python, fora do caminho do gancho); passos exatos em `docs/plano-porte-hook-rust.md` (D52)
+  - [x] `verificar` e `instalar` em Rust, `Delegado` removido do `main.rs`: nenhum comando chama o Python (a9887d7, merge 5456dbe); paridade 79/79 + 29/29 de `verificar`/`instalar` com `claude` falso, concorrência 12/12, CLI 43/43, `cargo test` 41 (D55 a D59)
+  - [x] Revisão `code-review` do H7 (6 achados: 4 importantes, 2 menores): 4 corrigidos e 2 mantidos com motivo (D63, D64; merge 2c3da28); ajuste da paridade ao estilo de aspas do `argparse` de cada versão do Python (be9823f)
 - [x] M5.3 Paridade Python × Rust: corpus 100/100 (38 de política em Rust puro, 62 de gancho pela delegação) e `ferramentas/paridade_cli.py` 21/21; jobs `paridade` no CI (096435a, 40b88c4)
 - [x] M5.4 Matriz de build (`x86_64-unknown-linux-musl`, `x86_64-pc-windows-msvc`) no CI com teste de tamanho < 6 MB e `ferramentas/medir_partida.py` (096435a)
   - [x] Medido aqui (linux-gnu, release): binário 2,3 MB; `politica` p50 2,3 ms / p95 3,0 ms; `status-linha` p50 1,9 ms (Python: 41,6 e 63,1 ms)
@@ -122,8 +123,8 @@ Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binár
 - [x] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (16 ok), build release com `systemd-run MemoryMax=2G CPUQuota=100%`, pico 393 MB (41df0c8)
 - [x] Revisão `code-review` (10 achados: 5 importantes, 5 menores) e correção de todos (c2f18bc, 41df0c8, 80cdd7f, 40b88c4)
 - [x] Merge na `dev` (88bc8e9)
-- [ ] M5.5 Troca dos ganchos no VPS — **pendente de aprovação do dono** (script reversível pronto)
-- [ ] M5.6 Aposentadoria do Python — **pendente** (depende do porte do `hook`, de M5.5 + 2 semanas + segundo projeto)
+- [x] M5.5 Troca dos ganchos no VPS — aplicada em 2026-12-24 por aprovação do dono (ver "Migração do VPS")
+- [ ] M5.6 Aposentadoria do Python — **pendente, não aprovado** (o porte e o M5.5 estão feitos; faltam as 2 semanas de observação a partir de 2026-12-24, a troca do timer para `bin/roteador verificar` e a aprovação do dono)
 
 ## Fase 6 — segundo projeto (simulado)
 
@@ -136,30 +137,33 @@ instalação, e uma tarefa roteada e retomada (simulada, sem Jev).
 - [x] Revisão `code-review` (7 achados: 3 importantes, 4 menores) e correção de todos (5c344d4)
 - [x] Merge na `dev` (d17c4b4)
 
-## Migração do VPS (M5.5 / 4.7) — preparada, NÃO executada
+## Migração do VPS (M5.5 / 4.7) — executada em 2026-12-24
 
-Motivo: a troca mexe nos ganchos que atendem as sessões reais do dono; nesta etapa os
-ganchos ativos e o settings global não podem mudar.
+Aprovada pelo dono em 2026-12-24 (troca dos ganchos e commit no monorepo).
 
 - [x] Kill switch no gancho e no verificador (`ROTEADOR_DESLIGADO=1` ou `~/.claude/roteador-desligado`) (403f9f5)
 - [x] Script de troca reversível (`instalar/trocar-ganchos-vps.sh`): modo seco por padrão, backup com sha256 antes e depois, kill switch durante a troca, timer parado, restauração automática em erro, `--reverter` (settings local por chave, resto byte a byte) e `--status` (3c75320, 552e021, 274b5ae)
 - [x] Testes: `hooks/test_migracao.py` (26) e conferência com cópias dos arquivos reais num `CLAUDE_CONFIG_DIR` temporário, sem `systemctl` (274b5ae)
 - [x] Checklist de validação pós-troca e de reversão (`docs/migracao-vps.md`) (a9bd6f1, 274b5ae)
 - [x] Revisão `code-review` em duas passadas (10 + 9 achados) e correção de todos (552e021, 274b5ae)
-- [ ] **Pendente do dono:** commit no monorepo tirando `CwdChanged`/`FileChanged` de `smart-agent-config/.claude/settings.json` (o script recusa editar arquivo rastreado; o monorepo não pode mudar nesta etapa)
-- [ ] **Execução da troca — pendente de aprovação do dono**
+- [x] Commit no monorepo tirando `CwdChanged`/`FileChanged` de `smart-agent-config/.claude/settings.json` (só esse arquivo, 29 linhas), `feature/roteador-hook-rust` mesclada `--no-ff` na `dev` do monorepo (merge 79bfe6e2; o push disparou só o deploy de DEV)
+- [x] Binário release gerado no VPS com o wrapper de memória e copiado para `bin/roteador` (fora do git, D61); o script confere `bin/roteador versao` antes de trocar
+- [x] Simulação (modo seco) conferida e troca aplicada com `--aplicar --sem-timer`: 6 ganchos manuais saíram do `/root/.claude/settings.json`, plugin habilitado no `settings.local.json` da pasta; backup em `~/.claude/roteador-troca-backups/20261224T215715838056Z-1240963`
+- [x] Validação: `--status` (0 gancho manual nos três settings, plugin habilitado, binário presente, confiança da pasta sim, kill switch desligado); `SessionStart`, `Stop` e `UserPromptSubmit` pelo comando exato do `hooks/hooks.json`, com estado isolado e classificador gravado (sem Jev), código 0 e arquivos de estado gravados
+- [x] Timer da continuidade **não** trocado (`--sem-timer`): segue no `continuidade.py --verificar` do monorepo, porque esta etapa não podia tocar nos timers da continuidade; a troca dele é passo do M5.6
+- Reverter: `instalar/trocar-ganchos-vps.sh --reverter` (restaura do último backup) ou o kill switch `touch ~/.claude/roteador-desligado`
 
 ## Fechamento
 
 - [x] Plano 49 atualizado com o status de implementação (cópia deste repositório) (8553180)
-- [ ] Plano 49 na cópia do monorepo — **pendente** (o monorepo não pode ser alterado nesta etapa)
+- [ ] Plano 49 na cópia do monorepo — **pendente** (o commit aprovado no monorepo foi só o do `settings.json`)
 - [x] README atualizado (layout, Rust, verificação, kill switch, estado) (8553180)
 - [x] CHANGELOG (8553180)
-- [ ] LICENSE — **pendente de decisão do dono** (licença não escolhida)
+- [x] LICENSE — sem licença enquanto o repositório for privado, por decisão do dono (D62)
 - [~] Revisão: `code-review` em cada fase e na migração, com todos os achados corrigidos antes do merge; **pendente:** uma passada única sobre o repositório inteiro (recomendada antes da primeira tag)
 - [x] Varredura de segredos e dados em `dev` 8f67cf6 (2026-12-24): `git grep` de padrões de chave vazio; `git ls-files` só com código e o corpus sintético mascarado (`corpus/exemplos.jsonl`)
 - [x] Varredura repetida no fechamento (136 arquivos): sem chave real (a única "chave privada" é o caso sintético `MIIabc` do teste de máscara), sem `.env`, `settings.local.json` nem estado de execução; nome da máquina tirado de um comentário herdado (`hooks/roteador.py:68`)
-- [~] Remoto e CI — remoto `origin` publicado (`main` e `dev`, privado); **pendente de CI:** primeira execução do `.github/workflows/ci.yml` no GitHub (musl, Windows, paridade)
+- [x] Remoto e CI — remoto `origin` publicado (`main` e `dev`, privado); CI roda a cada push na `dev` (rust, python 3.10/3.12, paridade, plugin, binários musl e Windows como artefato)
 
 ## Remote Control do repositório
 
@@ -176,6 +180,15 @@ ganchos ativos e o settings global não podem mudar.
 ## Estado em 2026-12-24 (fim da etapa)
 
 - [x] `feature/migracao-vps` revisada (duas passadas) e mesclada na `dev`; troca NÃO executada
-- [x] Porte do `hook` para Rust: todos os eventos sem o Python, paridade 100/100 no corpus, 79/79 em arquivos e 43/43 na CLI; `verificar` e `instalar` seguem delegados (`docs/plano-porte-hook-rust.md`)
+- [x] Porte do `hook` para Rust: todos os eventos sem o Python, paridade 100/100 no corpus, 79/79 em arquivos e 43/43 na CLI; `verificar` e `instalar` seguiam delegados nesse momento (concluídos depois; ver a seção seguinte)
 - [x] README, CHANGELOG e plano 49 deste repositório atualizados (8553180, merge 447eb39)
 - [x] Confiança da pasta aceita e `claude-rc-roteador` reiniciada (D-RC3)
+
+## Estado em 2026-12-24 (porte concluído e troca aplicada)
+
+- [x] Pasta principal do roteador sincronizada (`git pull --ff-only`, sem reset); `claude-rc-roteador` ativa durante todo o trabalho
+- [x] Porte para Rust concluído: todos os comandos no binário, nenhum delegado; `dev` publicada (merges 5456dbe, be9823f, 2c3da28)
+- [x] Ganchos do plugin pelo `bin/roteador`, com sonda `versao` e recuo para o Python se o binário não rodar (D60, D63)
+- [x] Troca dos ganchos no VPS aplicada e validada; timer da continuidade inalterado
+- [x] Clone de conferência da `dev` em diretório temporário: árvore limpa, SHA igual ao `origin/dev`, `docs/CLONAR-E-CONTINUAR.md` presente, busca de chaves vazia; diretório apagado
+- [ ] Pendentes: M5.6 (não aprovado), plano 49 no monorepo, passada única de revisão antes da primeira tag, `paridade_arquivos.py --concorrencia 12` no PC Windows antes de usar o binário lá

@@ -56,7 +56,7 @@ cargo build --release
 
 A paridade entre os motores e a medição de partida estão na seção "Verificação" do
 `README.md`. O CI (`.github/workflows/ci.yml`) roda o mesmo conjunto, mais os builds
-musl e Windows, mas ainda não teve a primeira execução no GitHub.
+musl e Windows (artefatos `roteador` e `roteador.exe`) a cada push na `dev`.
 
 ## 4. Remote Control no VPS (`claude-rc-roteador`)
 
@@ -71,32 +71,35 @@ Regras para usar as duas cópias sem perder trabalho:
 - Antes de começar no PC, confira que a cópia do VPS não tem alteração pendente e que
   a `dev` dela está publicada. Ao terminar no PC, publique a `dev` e, no VPS, rode
   `git pull --ff-only` antes de voltar a usar a sessão remota.
-- A troca dos ganchos do VPS (`instalar/trocar-ganchos-vps.sh`) não foi executada e
-  depende de aprovação do dono (`docs/migracao-vps.md`).
+- A troca dos ganchos do VPS foi aplicada em 2026-12-24 (`docs/migracao-vps.md`): as
+  sessões da pasta `smart-agent-config` usam este plugin, com o binário em
+  `/opt/smartcore/ops/roteador-claude/bin/roteador`. Um `git pull` aqui muda os ganchos
+  ativos na próxima sessão; depois de mudar código Rust, gere o binário de novo e
+  troque-o de forma atômica (cópia + `mv`). Reverter: `instalar/trocar-ganchos-vps.sh
+  --reverter`; desligar na hora: `touch ~/.claude/roteador-desligado`.
 
 ## 5. O que falta
 
 Os itens abertos ficam em `docs/checklist.md` (caixas `[ ]` e `[~]`). Hoje, em resumo:
 
-- `verificar` e `instalar` em Rust (os únicos comandos ainda delegados ao Python; o
-  `hook` inteiro já é Rust). Passos exatos em `docs/plano-porte-hook-rust.md`, seção
-  "O que falta do H7". Para conferir o estado no PC:
+- O porte para Rust está concluído (nenhum comando delega ao Python). Para conferir no
+  PC, o binário precisa estar em `bin/` do plugin (o `instalar` acha `modelos/` por lá):
   ```bash
   cargo build --release --manifest-path rust/Cargo.toml
-  B=rust/target/release/roteador
-  python3 ferramentas/corpus.py conferir --motor "$B"          # 100/100
-  python3 ferramentas/paridade_arquivos.py "$B" --concorrencia 12  # 79/79
-  python3 ferramentas/paridade_cli.py "$B"                     # 43/43
-  python3 ferramentas/medir_partida.py "$B" --python           # hook p50 < 10 ms
+  mkdir -p bin && cp rust/target/release/roteador bin/roteador
+  B=bin/roteador
+  python3 ferramentas/corpus.py conferir --motor "$B"              # 100/100
+  python3 ferramentas/paridade_arquivos.py "$B" --concorrencia 12  # 79/79 e 29/29
+  python3 ferramentas/paridade_cli.py "$PWD/$B"                    # 43/43
+  python3 ferramentas/medir_partida.py "$B" --python               # hook p50 < 10 ms
   ```
   No Windows, a trava do Python é `msvcrt.locking` sobre o byte 0 e a do Rust é o
   `File::try_lock` (`LockFileEx` sobre o arquivo inteiro); as faixas se sobrepõem, então
   devem se excluir, mas isso só foi provado no Linux: rodar o
-  `paridade_arquivos.py --concorrencia 12` no PC antes da troca dos ganchos lá;
-- primeira execução do CI no GitHub (builds musl e Windows, paridade);
-- troca dos ganchos no VPS e o commit no monorepo que tira `CwdChanged`/`FileChanged`
-  do `settings.json` rastreado (pendentes de aprovação do dono);
-- aposentadoria do motor Python (depende do porte e da troca);
-- LICENSE (licença ainda não escolhida pelo dono);
+  `paridade_arquivos.py --concorrencia 12` no PC antes de usar o binário lá;
+- M5.6, aposentadoria do motor Python: não aprovado; depende de 2 semanas de observação
+  a partir de 2026-12-24, da troca do timer para `bin/roteador verificar` e do dono;
 - plano 49 atualizado na cópia do monorepo;
 - uma revisão única sobre o repositório inteiro antes da primeira tag.
+
+Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).

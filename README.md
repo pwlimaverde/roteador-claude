@@ -26,8 +26,8 @@ limite de uso, a continuidade retoma a sessão no ponto certo.
 | `config/roteador.config.json` | Configuração v1 do projeto de origem (referência e testes) |
 | `corpus/casos.json` | 100 casos sintéticos de contrato (política e ganchos), com a saída esperada |
 | `corpus/catalogo/` | Biblioteca sintética de skills e agentes para os testes |
-| `rust/` | Motor em Rust: crate `nucleo` (puro: política, máscara, tarefas, configuração v2) e crate `cli` (binário `roteador`: `hook` inteiro, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `config migrar` e `versao` em Rust; só `verificar` e `instalar` delegados ao Python) |
-| `instalar/trocar-ganchos-vps.sh` | Troca reversível dos ganchos do VPS para o plugin (seco por padrão; **não executada**) |
+| `rust/` | Motor em Rust: crate `nucleo` (puro: política, máscara, tarefas, configuração v2) e crate `cli` (binário `roteador`: `hook` inteiro, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `config migrar`, `versao`, `verificar` e `instalar` em Rust; nenhum comando delega ao Python) |
+| `instalar/trocar-ganchos-vps.sh` | Troca reversível dos ganchos do VPS para o plugin (seco por padrão; aplicada no VPS em 2026-12-24) |
 | `ferramentas/` | `corpus.py` (executor e paridade), `paridade_cli.py` (Python × Rust na CLI), `paridade_arquivos.py` (arquivos gravados pelo `hook`, byte a byte, e concorrência na mesma trava), `medir_partida.py`, `simular_segundo_projeto.sh`, `checar_camadas.py` |
 | `docs/` | Plano 49, checklist, decisões, migração do VPS, plano de porte do `hook`, simulação do segundo projeto, notas das bibliotecas Rust |
 
@@ -76,12 +76,13 @@ mudanças em `CHANGELOG.md`.
 - Fases 1 a 4 do plano 49 em Python: feitas.
 - Fase 5 (Rust): o `hook` inteiro roda em Rust, sem o Python (corpus 100/100, arquivos
   79/79, CLI 43/43); `hook UserPromptSubmit` com p50 de 5,9 ms contra 72 ms do Python.
-  Só `verificar` e `instalar` ainda delegam ao Python (`docs/plano-porte-hook-rust.md`).
+  `verificar` e `instalar` também em Rust: nenhum comando delega ao Python
+  (`docs/plano-porte-hook-rust.md`).
 - Fase 6: segundo projeto simulado (`docs/simulacao-segundo-projeto.md`).
-- Os ganchos que rodam de verdade no VPS continuam sendo os do monorepo. A troca está
-  pronta e é reversível (`docs/migracao-vps.md`), mas aguarda a aprovação do dono e um
-  commit no monorepo.
-- Licença: decisão do dono, pendente.
+- VPS: troca dos ganchos aplicada em 2026-12-24 (`docs/migracao-vps.md`); as sessões da
+  pasta `smart-agent-config` usam o plugin pelo `bin/roteador`, e o timer da
+  continuidade segue no Python até o M5.6 (não aprovado; 2 semanas de observação).
+- Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).
 
 ## Fluxo de trabalho
 
