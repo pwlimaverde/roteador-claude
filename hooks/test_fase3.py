@@ -271,6 +271,26 @@ class Caso2212(_Estado):
         self.assertNotIn("segredo123", sub["resumo"])
 
 
+class LimiteNaoReabreTarefaFechada(_Estado):
+    def test_tarefa_concluida_fica_concluida(self):
+        b, _, _ = self.mensagem("implementa o handler", self.resp())
+        tarefas.transicionar(b["tarefa_id"], "concluida")
+        c.ao_evento({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": CWD, "prompt": "x"})
+        c.ao_evento({"hook_event_name": "StopFailure", "session_id": "s1", "cwd": CWD, "error": "rate_limit"})
+        self.assertEqual(tarefas.ler(b["tarefa_id"])["estado"], "concluida")
+        limite = json.loads(c.ARQ_ESTADO.read_text(encoding="utf-8"))["sessoes"]["s1"]["limite"]
+        self.assertNotIn("tarefa_id", limite)
+
+    def test_contador_da_vespera_sobrevive_a_virada(self):
+        ontem = tarefas.agora() - timedelta(days=1)
+        with mock.patch.object(tarefas, "agora", return_value=ontem):
+            primeira = tarefas.criar("a", "s1")
+        tarefas.criar("b", "s1")  # hoje: poda não pode apagar o contador de ontem
+        with mock.patch.object(tarefas, "agora", return_value=ontem):
+            segunda = tarefas.criar("c", "s1")
+        self.assertNotEqual(primeira["id"], segunda["id"])
+
+
 class ExecucaoComTarefa(_Estado):
     def test_iniciar_com_tarefa_liga_os_dois(self):
         t = tarefas.criar("implementa a fila", "s1")

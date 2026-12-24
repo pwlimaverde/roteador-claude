@@ -84,9 +84,10 @@ def _ler_indice() -> dict:
 
 
 def _gravar_indice(indice: dict) -> None:
-    # Contadores de dias antigos não servem mais para nada.
-    hoje = agora().strftime("%Y%m%d")
-    indice["contadores"] = {k: v for k, v in indice["contadores"].items() if k >= hoje}
+    # Contadores de dias antigos não servem mais; guarda dois dias de folga para que
+    # uma criação que esperou a trava na virada do dia não reuse um número.
+    corte = (agora() - timedelta(days=2)).strftime("%Y%m%d")
+    indice["contadores"] = {k: v for k, v in indice["contadores"].items() if k >= corte}
     armazem.gravar_json(DIR_TAREFAS / "indice.json", indice)
 
 
@@ -128,8 +129,8 @@ def _evento(tarefa: dict, evento: str, **dados) -> None:
 def criar(pedido: str, sessao: str | None, decisao: dict | None = None, *, tarefa_id: str | None = None,
           estado: str = "em_andamento", execucao_slug: str | None = None) -> dict:
     """Cria a tarefa com o próximo ID do dia (ou `tarefa_id`, na migração)."""
-    momento = agora()
     with _trava():
+        momento = agora()  # dentro da trava: o dia do ID é o da gravação
         indice = _ler_indice()
         if tarefa_id is None:
             dia = momento.strftime("%Y%m%d")
@@ -274,7 +275,7 @@ def parar_subagente(tarefa_id: str, agent_id: str, resumo: str | None) -> bool:
 
 
 def tarefa_do_subagente(agent_id: str, sessao: str | None) -> str | None:
-    """Tarefa da sessão que tem este subagente (busca nas não finais, recentes primeiro)."""
+    """Tarefa da sessão que tem este subagente (as 20 mais recentes, finais incluídas)."""
     for resumo in listar(sessao=sessao, incluir_finais=True)[:20]:
         tarefa = ler(resumo["id"]) or {}
         if any(s.get("agent_id") == agent_id for s in tarefa.get("subagentes") or []):

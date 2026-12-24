@@ -1254,8 +1254,10 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
     escolha = escolher_tarefa(config, respostas, abertas, tarefa_forcada, corrente if falha else None)
     if escolha["tarefa"] is not None and por_escolha:
         anterior = anterior_da_tarefa(escolha["tarefa"])
-        # A escolha já passou do limiar: para a política, é continuação.
-        respostas = dict(respostas, continuacao={"noul": 1.0})
+        # A escolha já passou do limiar: para a política, é continuação com a
+        # confiança da escolha (o atalho conta como certeza).
+        if isinstance(escolha.get("confianca"), (int, float)):
+            respostas = dict(respostas, continuacao={"noul": float(escolha["confianca"])})
 
     if falha:
         d = decisao_de_falha(config, falha, skill_forcada, fase_skill)

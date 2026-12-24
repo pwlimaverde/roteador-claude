@@ -1126,7 +1126,8 @@ def subagente_parou(s: dict, entrada: dict) -> None:
 def pausar_tarefa(s: dict) -> str | None:
     """`StopFailure` por limite: a tarefa corrente vira `tarefa_no_limite` e `pausada_limite`."""
     tid = tarefa_corrente_do_roteador(s)
-    if not tid:
+    if not tid or (tarefas.ler(tid) or {}).get("estado") in (None, *tarefas.FINAIS):
+        # Tarefa fechada (ou sumida) não volta a abrir por causa de um limite.
         return None
     s["tarefa_corrente"] = tid
     s["tarefa_no_limite"] = tid
