@@ -43,18 +43,18 @@ Aceite: executor falso prova 2 retomadas em paralelo e a 3ª esperando; avaliaç
 mostra opus ≤ 45% no corpus registrado sem rebaixar `dificil` conhecido; contexto do modo
 `on` < 1.200 caracteres; duas sessões com status diferentes.
 
-- [ ] 2.1 (defeito 3) Verificador seleciona e lança `--retomar <sid>` destacado, trava por sessão, máximo 2 em paralelo, timeout próprio, PID gravado e recuperação de PID morto; sinais em toda passada
-- [ ] 2.2 (defeito 4) Política v2: escalada por confiança só `simples → rotina`; continuação herda nível, mas desce com `simples` ≥ 0,8 e risco < 0,3; atrás de `politica.versao`
-- [ ] 2.2 Avaliação offline (`avaliar_roteador.py --gravado`) sobre o corpus registrado, sem Jev
-- [ ] 2.3 (defeito 6) Regras do dono no `SessionStart` (todas as `source`), lembrete de uma linha por mensagem; `REGRA_COORDENADOR` segue por mensagem no `on`; atrás de `regras.no_inicio`
-- [ ] 2.4 (10, 12, N4, N6) `sessoes/<sid>.json` com última decisão com nível perguntado; modo `skills` não grava `nivel_final`; `--cli status-linha` por sessão; `decisoes.jsonl` só auditoria com rotação sob trava (N8)
-- [ ] 2.5 (defeito 11) Caminho único dos ganchos: documentado e preparado no script de troca (aplicação pendente de aprovação)
-- [ ] 2.6 (defeito 9) `skills_manuais` → `skills_com_stub` + `skills_fora_do_classificador`; validador acusa a chave antiga
-- [ ] 2.7 (N7) `intervalo_min` lido do `config.json` local; modelo com 5 (VPS) e 15 (Windows)
-- [ ] Testes do aceite (executor falso paralelo, tamanho do contexto, status por sessão, distribuição de níveis)
-- [ ] Suíte completa verde
-- [ ] Revisão `code-review` e correção dos achados
-- [ ] Merge na `dev`
+- [x] 2.1 (defeito 3) Verificador seleciona e lança `--retomar <sid>` destacado, trava por sessão, máximo 2 em paralelo, timeout próprio, PID gravado e recuperação de PID morto; sinais em toda passada (d8cc1f9)
+- [x] 2.2 (defeito 4) Política v2: escalada por confiança só `simples → rotina`; continuação herda nível, mas desce com `simples` ≥ 0,8 e risco < 0,3; atrás de `politica.versao` (d8cc1f9)
+- [x] 2.2 Avaliação offline (`avaliar_roteador.py --gravado`) sobre o corpus registrado, sem Jev (d8cc1f9)
+- [x] 2.3 (defeito 6) Regras do dono no `SessionStart` (todas as `source`), lembrete de uma linha por mensagem; `REGRA_COORDENADOR` segue por mensagem no `on`; atrás de `regras.no_inicio` (d8cc1f9)
+- [x] 2.4 (10, 12, N4, N6) `sessoes/<sid>.json` com última decisão com nível perguntado; modo `skills` não grava `nivel_final`; `--cli status-linha` por sessão; `decisoes.jsonl` só auditoria com rotação sob trava (N8) (d8cc1f9)
+- [x] 2.5 (defeito 11) Caminho único dos ganchos: documentado e preparado no script de troca (aplicação pendente de aprovação) (documentado em docs/ganchos-registrados.md; script na migração)
+- [x] 2.6 (defeito 9) `skills_manuais` → `skills_com_stub` + `skills_fora_do_classificador`; validador acusa a chave antiga (d8cc1f9)
+- [x] 2.7 (N7) `intervalo_min` lido do `config.json` local; modelo com 5 (VPS) e 15 (Windows) (d8cc1f9; aplicação no VPS na migração)
+- [x] Testes do aceite (executor falso paralelo, tamanho do contexto, status por sessão, distribuição de níveis) (hooks/test_fase2.py, d8cc1f9)
+- [x] Suíte completa verde (196 testes OK, d8cc1f9)
+- [x] Revisão `code-review` e correção dos achados (2 achados corrigidos: PID velho e teto do SessionStart; d8cc1f9)
+- [x] Merge na `dev` (2b4ac71)
 
 ## Fase 3 — identidade de tarefa (Python)
 
