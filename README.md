@@ -29,8 +29,9 @@ grave o valor em arquivo deste repositório.
 
 ## Estado atual
 
-- **Cópia fiel** do monorepo na `dev` em `73f9037c` (2026-12-24). Nenhuma linha de
-  código foi alterada.
+- **Cópia fiel** do monorepo na `dev` em `73f9037c` (2026-12-24); o plano 49 veio da
+  cópia de trabalho, onde ainda não estava versionado. Nenhuma linha de código foi
+  alterada.
 - Os ganchos que rodam de verdade continuam sendo os do monorepo
   (`smart-agent-config/.claude/hooks/`). Este repositório ainda **não** está ligado a
   nenhum Claude Code.
