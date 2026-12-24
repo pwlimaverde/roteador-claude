@@ -169,5 +169,5 @@ ganchos ativos e o settings global não podem mudar.
 
 - [x] `feature/migracao-vps` revisada (duas passadas) e mesclada na `dev`; troca NÃO executada
 - [~] Porte do `hook` para Rust: fatia sem efeito colateral feita (8b850ea); o resto pendente com plano H1 a H7 em `docs/plano-porte-hook-rust.md` (D47)
-- [ ] **Pendente:** README, CHANGELOG e plano 49 deste repositório, a atualizar depois da migração e do porte
+- [x] README, CHANGELOG e plano 49 deste repositório atualizados (8553180, merge 447eb39)
 - [ ] **Pendente do dono:** aceitar a confiança da pasta e reiniciar `claude-rc-roteador` (ver `docs/remote-control.md`)
