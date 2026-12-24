@@ -1,12 +1,12 @@
 {
-  "description": "Roteador: decisão por mensagem, tarefas e continuidade após limite de uso (ponto de entrada único).",
+  "description": "Roteador: decisão por mensagem, tarefas e continuidade após limite de uso (ponto de entrada único; motor Rust em bin/roteador, Python como recuo).",
   "hooks": {
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 12
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 10
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 10
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 10
           }
         ]
@@ -63,7 +63,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 10
           }
         ]
@@ -75,7 +75,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 10
           }
         ]
@@ -86,7 +86,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 10
           }
         ]
@@ -97,7 +97,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 15,
             "asyncRewake": true
           }
@@ -109,7 +109,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; if [ -x \"$r\" ]; then exec \"$r\" hook; elif [ -x \"$r.exe\" ]; then exec \"$r.exe\" hook; elif command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
             "timeout": 15
           }
         ]

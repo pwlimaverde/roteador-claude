@@ -13,6 +13,13 @@ são trocáveis durante a convivência.
 `--concorrencia N` roda também N ganchos em paralelo, metade em cada motor, sobre o mesmo
 estado da continuidade, e confere que nenhuma gravação se perdeu (mesma trava `flock`).
 Sem rede e sem classificador (respostas gravadas).
+
+Também compara os comandos fora do gancho (casos `CLI` abaixo): `verificar` (agendador da
+continuidade, com um `claude` falso que grava os argumentos e devolve uma resposta pronta,
+inclusive o trabalhador destacado) e `instalar` (projeto e os três agendadores num destino
+temporário, nunca com `--aplicar`). No `instalar`, a única diferença aceita é a intencional:
+o agendador do Rust chama o próprio binário (`<binário> verificar`) e não grava
+`ROTEADOR_PYTHON`; as duas formas viram `<exe>` antes da comparação.
 """
 
 from __future__ import annotations
@@ -21,10 +28,12 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -38,6 +47,8 @@ RE_MS = re.compile(r'"(gancho_ms|jev_ms|assinatura)": [0-9.e+-]+')
 RE_VER = re.compile(r', "(versao_motor|versao_plugin)": "[^"]*"')
 RE_TAREFA = re.compile(r"T-\d{8}-")
 RE_HORA = re.compile(r"\d{2}/\d{2} \d{2}:\d{2}")
+RE_PID = re.compile(r'("(?:pid|retomada_pid)": |trabalhador )\d+')
+RE_REL_ID = re.compile(r"-\d{14}-")
 
 AGORA = datetime.now(timezone.utc)
 def iso(delta_min=0):
@@ -153,7 +164,7 @@ def montar(base: Path, caso: dict) -> dict:
 
 def limpar(texto: str, base: Path) -> str:
     for r, s in ((RE_ISO, "<iso>"), (RE_MS, r'"\1": <n>'), (RE_VER, ""), (RE_TAREFA, "T-<dia>-"),
-                 (RE_HORA, "<hora>")):
+                 (RE_HORA, "<hora>"), (RE_PID, r"\1<pid>"), (RE_REL_ID, "-<carimbo>-")):
         texto = r.sub(s, texto)
     return texto.replace(str(base), "<base>")
 
@@ -173,6 +184,214 @@ def rodar(caso: dict, motor: list[str]) -> tuple:
         saida = limpar(feito.stdout.decode("utf-8", "replace"), base)
         # O texto de uso cita o programa (`entrada.py` x `roteador`).
         erro = limpar(feito.stderr.decode("utf-8", "replace"), base).replace("entrada.py hook", "roteador hook")
+        return feito.returncode, saida, erro, arquivos
+
+
+# ------------------------------------------------------------------ comandos fora do gancho
+# `claude` falso da retomada: grava argumentos, pasta e variáveis da retomada e devolve a
+# resposta de `claude-resposta.json` (saída JSON, stderr e código).
+CLAUDE_FALSO = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+base = Path(os.environ["CLAUDE_FALSO_BASE"])
+n = len(list(base.glob("claude-chamada-*.json")))
+(base / f"claude-chamada-{n}.json").write_text(json.dumps({
+    "argv": sys.argv[1:], "cwd": os.getcwd(),
+    "origem": os.environ.get("ROTEADOR_CONTINUIDADE_ORIGEM"),
+    "espera": os.environ.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS")}, ensure_ascii=False, indent=1),
+    encoding="utf-8")
+resp = json.loads((base / "claude-resposta.json").read_text(encoding="utf-8"))
+sys.stderr.write(resp.get("stderr", ""))
+if resp.get("saida") is not None:
+    print("linha que não é JSON")
+    print(json.dumps(resp["saida"], ensure_ascii=False))
+sys.exit(resp.get("codigo", 0))
+"""
+
+
+def _pid_morto() -> int:
+    p = subprocess.Popen(["true"])
+    p.wait()
+    return p.pid
+
+
+PID_MORTO = _pid_morto()
+PID_VIVO = os.getpid()
+
+
+def sessao(sid: str = "s1", **extra) -> dict:
+    s = {"sid": sid, "situacao": "limite", "tentativas": 0, "historico": [], "cwd": "<proj>",
+         "pedido": "corrige o bug do worker", "primeira_deteccao": iso(-30),
+         "limite": {"erro": "rate_limit", "detectado_em": iso(-30)}, "proxima_verificacao": iso(-1),
+         "atualizado_em": iso(-1)}
+    s.update(extra)
+    return s
+
+
+OK = {"codigo": 0, "saida": {"type": "result", "subtype": "success", "is_error": False,
+                             "result": "Resultado da retomada automática: tudo feito.\nlinha 2", "session_id": "s1"}}
+CFG = {"retomada_destacada": False}
+
+CLI = [
+    {"nome": "v-seco", "args": ["verificar", "--seco"], "resposta": OK, "continuidade": {"sessoes": {
+        "s1": sessao(), "s2": sessao("s2", proxima_verificacao=iso(30)),
+        "s3": sessao("s3", situacao="retomando", retomada_pid=PID_MORTO, retomada_iniciada_em=iso(-10))}}},
+    {"nome": "v-ok", "args": ["verificar"], "resposta": OK, "continuidade": {"sessoes": {"s1": sessao()}}},
+    {"nome": "v-ok-com-tarefa", "args": ["verificar"], "resposta": OK, "config_cont": {"permissao": "bypassPermissions"},
+     "continuidade": {"sessoes": {"s1": sessao(limite={"erro": "rate_limit", "detectado_em": iso(-30),
+                                                       "tarefa_id": "T-20261224-0001"})}},
+     "estado_antes": {"tarefas": [{"id": "T-20261224-0001", "pedido": "investiga o worker",
+                                   "decisao": {"especialista": "Bug Fixer", "modelo": "opus", "skill": "bug-investigation"},
+                                   "subagentes": [{"agent_id": "ag1", "agent_type": "Bug Fixer", "modelo": "opus",
+                                                   "estado": "parado"}]}]}},
+    {"nome": "v-limite-de-novo", "args": ["verificar"], "continuidade": {"sessoes": {"s1": sessao(tentativas=1)}},
+     "resposta": {"codigo": 1, "saida": {"type": "result", "is_error": True,
+                                         "result": "You've hit your limit · resets 3:45pm (America/Sao_Paulo)"}}},
+    {"nome": "v-falha-definitiva", "args": ["verificar"], "continuidade": {"sessoes": {"s1": sessao()}},
+     "resposta": {"codigo": 1, "saida": None, "stderr": "Error: No conversation found with session ID: s1\n"}},
+    {"nome": "v-sem-claude", "args": ["verificar"], "sem_claude": True, "resposta": OK,
+     "continuidade": {"sessoes": {"s1": sessao()}}},
+    {"nome": "v-recupera-pid-morto", "args": ["verificar"], "resposta": OK, "continuidade": {"sessoes": {
+        "s1": sessao(situacao="retomando", tentativas=1, retomada_pid=PID_MORTO, retomada_iniciada_em=iso(-10))}}},
+    {"nome": "v-vagas-esgotadas", "args": ["verificar"], "resposta": OK, "config_cont": {"max_retomadas_paralelas": 1},
+     "continuidade": {"sessoes": {"s1": sessao(), "s2": sessao(
+         "s2", situacao="retomando", retomada_pid=PID_VIVO, retomada_iniciada_em=iso(-5))}}},
+    {"nome": "v-abandona-tentativas", "args": ["verificar"], "resposta": OK,
+     "continuidade": {"sessoes": {"s1": sessao(tentativas=6)}}},
+    {"nome": "v-abandona-diretorio", "args": ["verificar"], "resposta": OK,
+     "continuidade": {"sessoes": {"s1": sessao(cwd="/nao/existe/mais")}}},
+    {"nome": "v-fork-relatorio", "args": ["verificar"], "viva": {"entrypoint": "sdk-cli", "name": "minha sessão"},
+     "resposta": {"codigo": 0, "saida": dict(OK["saida"], session_id="s9")},
+     "continuidade": {"sessoes": {"s1": sessao(transcript="<base>/t/s1.jsonl")}}},
+    {"nome": "v-interativa-carencia", "args": ["verificar"], "viva": {"entrypoint": "cli"}, "resposta": OK,
+     "continuidade": {"sessoes": {"s1": sessao()}}},
+    {"nome": "v-execucao-nao-encaminhada", "args": ["verificar"], "resposta": OK,
+     "continuidade": {"sessoes": {"s1": sessao()}},
+     "execucoes": {"minha-tarefa": {"slug": "minha-tarefa", "situacao": "em_andamento", "session_id": "s1",
+                                    "passo_concluido": "push", "proximo_passo": "ci_branch", "branch": "feature/x",
+                                    "pedido": "corrige o worker", "grupo": {"slug": "plano-x", "especialista": "Bug Fixer",
+                                                                            "modelo": "opus"},
+                                    "atualizado_em": iso(-40)}}},
+    {"nome": "v-relatorio-devolvido", "args": ["verificar"], "resposta": OK, "continuidade": {"sessoes": {},
+        "relatorios": [dict(REL, entregue_pendente_em=iso(-40), entregue_a="s1")]}},
+    {"nome": "v-kill-switch", "args": ["verificar"], "desligado": True, "resposta": OK,
+     "continuidade": {"sessoes": {"s1": sessao()}}},
+    {"nome": "v-sessao-uso", "args": ["verificar", "--sessao"], "resposta": OK,
+     "continuidade": {"sessoes": {"s1": sessao()}}},
+    {"nome": "v-trabalhador-sessao", "args": ["verificar", "--sessao", "s1"], "resposta": OK,
+     "continuidade": {"sessoes": {"s1": sessao()}}},
+    {"nome": "v-trabalhador-destacado", "args": ["verificar"], "resposta": OK, "esperar": "s1",
+     "config_cont": {"retomada_destacada": True}, "continuidade": {"sessoes": {"s1": sessao()}}},
+    {"nome": "i-projeto", "args": ["instalar", "--projeto", "<base>/novo"], "novo": True},
+    {"nome": "i-projeto-dotcontext", "args": ["instalar", "--projeto", "<base>/novo"], "novo": "dotcontext"},
+    {"nome": "i-projeto-mantido", "args": ["instalar", "--projeto", "<base>/projeto"]},
+    {"nome": "i-systemd", "args": ["instalar", "--projeto", "<base>/novo", "--agendador", "systemd", "--usuario",
+                                   "--destino-agendador", "<base>/ag", "--intervalo-min", "7"], "novo": True},
+    {"nome": "i-cron", "args": ["instalar", "--agendador=cron", "--destino-agendador", "<base>/ag"]},
+    {"nome": "i-schtasks", "args": ["instalar", "--agendador", "schtasks", "--destino-agendador", "<base>/ag"]},
+    {"nome": "i-remover", "args": ["instalar", "--remover-agendador", "cron", "--destino-agendador", "<base>/ag"],
+     "arquivos": {"ag/roteador-continuidade.cron": "linha antiga\n"}},
+    {"nome": "i-sem-argumento", "args": ["instalar"]},
+    {"nome": "i-intervalo", "args": ["instalar", "--projeto", "<base>/projeto", "--intervalo-min", "0"]},
+    {"nome": "i-escolha", "args": ["instalar", "--agendador", "upstart"]},
+    {"nome": "i-projeto-inexistente", "args": ["instalar", "--projeto", "<base>/nada"]},
+]
+
+
+def _ler(p: Path) -> str:
+    dados = p.read_bytes()
+    if dados.startswith(b"\xff\xfe"):
+        return "utf-16: " + dados.decode("utf-16")
+    return dados.decode("utf-8", "replace")
+
+
+def montar_cli(base: Path, caso: dict) -> dict:
+    amb = montar(base, caso)
+    projeto = Path(amb["CLAUDE_PROJECT_DIR"])
+    cont = base / "continuidade"
+    if "continuidade" in caso:
+        dados = {"versao": 1, "avisos": [], "relatorios": [], **caso["continuidade"]}
+        texto = json.dumps(dados, ensure_ascii=False).replace("<proj>", str(projeto)).replace("<base>", str(base))
+        (cont / "estado.json").write_text(texto, encoding="utf-8")
+        (cont / "config.json").write_text(json.dumps({**CFG, **(caso.get("config_cont") or {})}), encoding="utf-8")
+    falso = base / "claude-falso"
+    falso.write_text(CLAUDE_FALSO, encoding="utf-8")
+    falso.chmod(0o755)
+    amb["ROTEADOR_CONTINUIDADE_CLAUDE"] = str(base / "nao-existe" if caso.get("sem_claude") else falso)
+    amb["CLAUDE_FALSO_BASE"] = str(base)
+    (base / "claude-resposta.json").write_text(json.dumps(caso.get("resposta") or {}), encoding="utf-8")
+    if caso.get("viva"):
+        (base / "claude" / "sessions").mkdir(parents=True, exist_ok=True)
+        (base / "claude" / "sessions" / "1.json").write_text(
+            json.dumps({"sessionId": "s1", "pid": PID_VIVO, **caso["viva"]}), encoding="utf-8")
+    if caso.get("desligado"):
+        (base / "claude" / "roteador-desligado").write_text("", encoding="utf-8")
+    if caso.get("novo"):
+        (base / "novo").mkdir()
+        if caso["novo"] == "dotcontext":
+            (base / "novo" / ".context" / "skills").mkdir(parents=True)
+            (base / "novo" / ".context" / "workflow").mkdir(parents=True)
+    for nome, texto in (caso.get("arquivos") or {}).items():
+        (base / nome).parent.mkdir(parents=True, exist_ok=True)
+        (base / nome).write_text(texto, encoding="utf-8")
+    return amb
+
+
+def _esperar_trabalhador(base: Path, sid: str) -> None:
+    """O trabalhador destacado roda depois que o verificador sai: espera ele soltar a sessão."""
+    arq = base / "continuidade" / "estado.json"
+    limite = time.monotonic() + 60
+    while time.monotonic() < limite:
+        try:
+            s = json.loads(arq.read_text(encoding="utf-8"))["sessoes"].get(sid) or {}
+        except (OSError, ValueError):
+            s = {}
+        if s.get("situacao") not in ("limite", "retomando") and "retomada_pid" not in s:
+            time.sleep(0.5)
+            return
+        time.sleep(0.2)
+
+
+def _exe(motor: list[str]) -> list[str]:
+    """Como cada motor se grava no agendador (a diferença intencional do porte)."""
+    if motor == corpus.MOTOR_PYTHON:
+        entrada = str(REPO / "python" / "entrada.py")
+        return [f"{shlex.quote(sys.executable)} {shlex.quote(entrada)}", f"{sys.executable} {entrada}"]
+    return [shlex.quote(str(Path(motor[0]).resolve())), str(Path(motor[0]).resolve())]
+
+
+RE_ENV_PYTHON = (re.compile(r'\nEnvironment="ROTEADOR_PYTHON=[^"\n]*"'), re.compile(r" ROTEADOR_PYTHON=\S+"),
+                 re.compile(r' &amp;&amp; set "ROTEADOR_PYTHON=[^"]*"'))
+
+
+def limpar_cli(texto: str, base: Path, motor: list[str]) -> str:
+    for exe in _exe(motor):
+        texto = texto.replace(exe, "<exe>")
+    for r in RE_ENV_PYTHON:
+        texto = r.sub("", texto)
+    # A raiz do plugin de cada motor (o `execucao.py` citado na instrução); a do binário
+    # primeiro, porque no CI ela fica dentro do repositório.
+    if motor != corpus.MOTOR_PYTHON:
+        texto = texto.replace(str(Path(motor[0]).resolve().parent.parent), "<plugin>")
+    texto = texto.replace(str(REPO), "<plugin>")
+    return limpar(texto, base).replace("entrada.py", "roteador")
+
+
+def rodar_cli(caso: dict, motor: list[str]) -> tuple:
+    with tempfile.TemporaryDirectory(prefix="roteador-cli-") as tmp:
+        base = Path(tmp)
+        amb = montar_cli(base, caso)
+        args = [a.replace("<base>", str(base)) for a in caso["args"]]
+        feito = subprocess.run(motor + args, input=b"", capture_output=True, timeout=120, env=amb,
+                               cwd=amb["CLAUDE_PROJECT_DIR"], check=False)
+        if caso.get("esperar"):
+            _esperar_trabalhador(base, caso["esperar"])
+        arquivos = {}
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and not p.name.endswith(".lock") and p.name not in ("claude-falso", "claude-resposta.json"):
+                arquivos[str(p.relative_to(base))] = (oct(p.stat().st_mode & 0o777), limpar_cli(_ler(p), base, motor))
+        saida = limpar_cli(feito.stdout.decode("utf-8", "replace"), base, motor)
+        erro = limpar_cli(feito.stderr.decode("utf-8", "replace"), base, motor)
         return feito.returncode, saida, erro, arquivos
 
 
@@ -208,11 +427,15 @@ def main() -> int:
     p = argparse.ArgumentParser(description="paridade de arquivos do hook (Python x Rust)")
     p.add_argument("binario")
     p.add_argument("--concorrencia", type=int, default=0)
+    p.add_argument("--so", choices=("gancho", "cli"), help="só os casos de gancho ou só os da CLI")
     a = p.parse_args()
+    a.binario = str(Path(a.binario).resolve())
     casos = [c for c in corpus.carregar_casos() if c["tipo"] == "gancho"]
     for extra in EXTRAS:
         extra["tipo"] = "gancho"
     casos += EXTRAS
+    if a.so == "cli":
+        casos = []
     diferentes = 0
     for caso in casos:
         py, rs = rodar(caso, corpus.MOTOR_PYTHON), rodar(caso, [a.binario])
@@ -226,7 +449,21 @@ def main() -> int:
             if py[3].get(nome) != rs[3].get(nome):
                 print(f"  {nome}:\n    python: {py[3].get(nome)!r:.800}\n    rust:   {rs[3].get(nome)!r:.800}")
     print(f"{len(casos) - diferentes}/{len(casos)} casos com arquivos idênticos")
-    ok = diferentes == 0
+    dif_cli = 0
+    for caso in ([] if a.so == "gancho" else CLI):
+        py, rs = rodar_cli(caso, corpus.MOTOR_PYTHON), rodar_cli(caso, [a.binario])
+        if py == rs:
+            continue
+        dif_cli += 1
+        print(f"DIFERENTE {caso['nome']}")
+        if py[:3] != rs[:3]:
+            print(f"  saída:\n    python: {py[:3]!r:.1500}\n    rust:   {rs[:3]!r:.1500}")
+        for nome in sorted(set(py[3]) | set(rs[3])):
+            if py[3].get(nome) != rs[3].get(nome):
+                print(f"  {nome}:\n    python: {py[3].get(nome)!r:.1500}\n    rust:   {rs[3].get(nome)!r:.1500}")
+    total_cli = 0 if a.so == "gancho" else len(CLI)
+    print(f"{total_cli - dif_cli}/{total_cli} casos de verificar/instalar com saída e arquivos idênticos")
+    ok = diferentes == 0 and dif_cli == 0
     if a.concorrencia:
         ok = concorrencia(a.binario, a.concorrencia) and ok
     return 0 if ok else 1

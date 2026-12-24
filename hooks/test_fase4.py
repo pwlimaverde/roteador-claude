@@ -291,6 +291,9 @@ class Plugin(unittest.TestCase):
         for evento, grupos in hooks.items():
             for grupo in grupos:
                 for gancho in grupo["hooks"]:
+                    # Motor Rust do plugin quando o binário existe; senão, o Python.
+                    self.assertIn('r="${CLAUDE_PLUGIN_ROOT}/bin/roteador"', gancho["command"])
+                    self.assertIn('exec "$r" hook', gancho["command"])
                     self.assertIn("${CLAUDE_PLUGIN_ROOT}/python/entrada.py", gancho["command"])
                     self.assertTrue(gancho["command"].rstrip().endswith("fi"))
         self.assertEqual(hooks["PostToolUse"][0]["matcher"], "Agent|Task")

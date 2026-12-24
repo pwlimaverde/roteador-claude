@@ -29,3 +29,6 @@ target/
 
 # Exceção: corpus anonimizado de exemplo (não é dado de execução)
 !corpus/exemplos.jsonl
+
+# Binário do motor Rust no plugin (gerado pelo build; nunca versionar)
+/bin/
