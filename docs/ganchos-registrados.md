@@ -140,3 +140,20 @@ foi omitido porque os guardrails ficaram no monorepo.
 ```
 
 Defeitos ligados a este registro: N1 e 11 do plano 49 (seção 2).
+
+## Forma recomendada a partir da fase 1 (N1 e defeito 1 do plano 49)
+
+Não aplicada no VPS nesta etapa (o settings global e os ganchos ativos não mudam sem
+aprovação do dono; ver `docs/migracao-vps.md`). Quando aplicada:
+
+- **N1:** o `UserPromptSubmit` global passa a ter guarda, para não bloquear o prompt em
+  projeto sem o roteador (o `python3` de um arquivo ausente sai com 2, e 2 bloqueia):
+
+  ```json
+  {"type": "command",
+   "command": "test -f \"$CLAUDE_PROJECT_DIR/.claude/hooks/roteador.py\" && python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/roteador.py\" || true",
+   "timeout": 8}
+  ```
+
+- **Defeito 1:** a continuidade ganha os eventos `PreToolUse` e `PostToolUse` com `"matcher": "Agent|Task"`
+  (o `--registrar-hooks` já o inclui), para gravar o último subagente despachado.

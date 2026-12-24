@@ -12,6 +12,7 @@ Sem variável, vale o layout do monorepo de origem (os ganchos em
 | `ROTEADOR_CATALOGO` | `RAIZ/.context` | biblioteca de skills (`skills/`) e agentes (`agents/`) |
 | `ROTEADOR_RAIZ_REPOSITORIO` | pai da `RAIZ` | só sessões abertas dentro dela recebem as execuções ponta a ponta |
 | `ROTEADOR_COMANDOS` | `RAIZ/.claude/commands` | destino dos stubs de comandos das skills |
+| `ROTEADOR_CONTINUIDADE_DIR` | `CLAUDE_CONFIG_DIR/roteador-continuidade` (ou `~/.claude/...`) | estado da continuidade, por usuário |
 
 Cada função lê o ambiente na hora: um teste pode trocar a variável e importar o
 módulo de novo, sem estado escondido. Só biblioteca padrão.
@@ -65,3 +66,11 @@ def raiz_repositorio() -> Path:
 
 def comandos() -> Path:
     return _env("ROTEADOR_COMANDOS") or raiz() / ".claude" / "commands"
+
+
+def claude_usuario() -> Path:
+    return _env("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+
+
+def continuidade() -> Path:
+    return _env("ROTEADOR_CONTINUIDADE_DIR") or claude_usuario() / "roteador-continuidade"

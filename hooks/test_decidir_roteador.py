@@ -271,5 +271,66 @@ class EntregaContinua(ComEstadoTemporario):
         self.assertTrue(registro["entrega_continua"])
 
 
+class Fase1StubEGancho(ComEstadoTemporario):
+    """Defeitos 8 e 5 do plano 49."""
+
+    RESPOSTAS = {"skill": {"choice": "nenhuma", "confidence": 0.9, "probabilities": {"nenhuma": 0.9}}}
+
+    def test_stub_citado_no_meio_e_roteado(self):
+        self.modo("skills")
+        with mock.patch.object(r, "consultar_jev", return_value=(self.RESPOSTAS, 10)) as jev:
+            registro, _ = r.processar(
+                {"prompt": "o arquivo tem o marcador stub-skill:code-review, por que?", "session_id": "s1"},
+                CONFIG,
+            )
+        jev.assert_called_once()
+        self.assertNotEqual(registro.get("atalho"), "comando")
+
+    def test_stub_no_inicio_vira_comando(self):
+        self.modo("skills")
+        prompt = (
+            "<!-- gerado por .claude/hooks/gerar_stubs_skills.py; não editar -->\n"
+            "<!-- stub-skill:code-review -->\n\nLeia e siga a skill..."
+        )
+        with mock.patch.object(r, "consultar_jev", side_effect=AssertionError("não pode chamar o Jev")):
+            registro, contexto = r.processar({"prompt": prompt, "session_id": "s1"}, CONFIG)
+        self.assertEqual(registro["atalho"], "comando")
+        self.assertEqual(registro["skill"], "code-review")
+        self.assertEqual(contexto, "")
+
+    def _rodar_gancho(self, entrada: bytes | None):
+        import subprocess
+
+        return subprocess.run(
+            [sys.executable, "-I", str(Path(r.__file__))],
+            input=entrada,
+            stdin=subprocess.DEVNULL if entrada is None else None,
+            capture_output=True,
+            env=dict(os.environ, ROTEADOR_ESTADO=str(r.DIR_ESTADO), TYPESAFE_API_KEY=""),
+            timeout=30,
+            check=False,
+        )
+
+    def test_chamada_sem_stdin_nao_grava(self):
+        proc = self._rodar_gancho(None)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, b"")
+        self.assertIn(b"uso:", proc.stderr)
+        self.assertFalse(r.ARQ_LOG.exists())
+
+    def test_outro_evento_nao_grava(self):
+        proc = self._rodar_gancho(json.dumps({"hook_event_name": "Stop", "session_id": "s1"}).encode())
+        self.assertEqual((proc.returncode, proc.stdout), (0, b""))
+        self.assertFalse(r.ARQ_LOG.exists())
+
+    def test_evento_user_prompt_submit_grava(self):
+        self.modo("off")
+        entrada = {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "oi"}
+        proc = self._rodar_gancho(json.dumps(entrada).encode())
+        self.assertEqual(proc.returncode, 0)
+        linha = json.loads(r.ARQ_LOG.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual((linha["atalho"], linha["session_id"]), ("off", "s1"))
+
+
 if __name__ == "__main__":
     unittest.main()
