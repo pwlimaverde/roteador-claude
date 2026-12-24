@@ -145,11 +145,16 @@ ganchos ativos e o settings global não podem mudar.
 - [ ] CHANGELOG
 - [ ] LICENSE — **pendente de decisão do dono** (licença não escolhida)
 - [ ] Revisão final do repositório inteiro (`code-review`)
-- [ ] Varredura de segredos e dados (`git ls-files`, `git grep` de padrões de chave, `git check-ignore`)
-- [ ] Remoto e CI — **pendente** (sem remoto nesta etapa; `gh repo create` sugerido no relatório)
+- [x] Varredura de segredos e dados em `dev` 8f67cf6 (2026-12-24): `git grep` de padrões de chave vazio; `git ls-files` só com código e o corpus sintético mascarado (`corpus/exemplos.jsonl`)
+- [~] Remoto e CI — remoto `origin` publicado (`main` e `dev`, privado); **pendente de CI:** primeira execução do `.github/workflows/ci.yml` no GitHub (musl, Windows, paridade)
 
 ## Remote Control do repositório
 
 - [x] Unit separada `/etc/systemd/system/claude-rc-roteador.service` criada e habilitada; cópia em `ops/claude-rc-roteador.service.example`; guia em `docs/remote-control.md` (D-RC1)
 - [x] `claude-rc.service` do monorepo conferido ativo e com a unit inalterada (sha256 igual antes e depois)
 - [ ] **Pendente do dono:** aceitar o diálogo de confiança da pasta (`claude` em `/opt/smartcore/ops/roteador-claude`) e `systemctl restart claude-rc-roteador` — o comando recusou iniciar com "Workspace not trusted"
+
+## Publicação (2026-12-24)
+
+- [x] Fases 5 e 6 e o Remote Control mesclados na `dev` e publicados em `origin/dev` (base conferida: 8f67cf6 + este commit)
+- [ ] **Em andamento, não publicado:** `feature/migracao-vps` (script reversível e checklist pós-troca), fora desta publicação
