@@ -1,0 +1,91 @@
+{
+  "versao": 2,
+  "modo_padrao": "skills",
+  "classificador": {
+    "tipo": "jev",
+    "url": "https://api.typesafe.ai/v1/systemone",
+    "modelo_env": "ROTEADOR_JEV_MODELO",
+    "timeout_s": 4.0,
+    "chave_env": "TYPESAFE_API_KEY"
+  },
+  "projeto": "<descrição curta do projeto para o classificador: stack, domínio e onde fica o quê>",
+  "niveis": {
+    "simples": {
+      "modelo": "haiku",
+      "rotulo": "Haiku",
+      "atalho": "rapido"
+    },
+    "rotina": {
+      "modelo": "sonnet",
+      "rotulo": "Sonnet",
+      "atalho": "padrao"
+    },
+    "dificil": {
+      "modelo": "opus",
+      "rotulo": "Opus",
+      "atalho": "profundo"
+    }
+  },
+  "nivel_em_falha": "rotina",
+  "limiares": {
+    "risco_sobe_nivel": 0.7,
+    "confianca_nivel_min": 0.6,
+    "continuacao_herda": 0.55,
+    "confianca_especialista_min": 0.5,
+    "chance_skill_min": 0.5,
+    "confianca_skill_min": 0.65,
+    "soma_par_concorrente_min": 0.6,
+    "desce_continuacao_confianca": 0.8,
+    "desce_continuacao_risco": 0.3,
+    "tarefa_min": 0.6
+  },
+  "politica": {
+    "versao": 2
+  },
+  "tarefas": {
+    "modo": "escolha"
+  },
+  "janela_tarefa_anterior_min": 120,
+  "log_max_bytes": 5242880,
+  "catalogo": {
+    "fontes": [
+      "claude"
+    ],
+    "fora_do_classificador": [],
+    "fora_do_classificador_prefixos": [
+      "prevc-",
+      "dotcontext-",
+      "entrega-"
+    ],
+    "com_stub": []
+  },
+  "regras": {
+    "arquivo": "regras.md",
+    "no_inicio": true,
+    "lembrete_por_mensagem": true
+  },
+  "skill_para_especialista": {},
+  "pares_concorrentes": [],
+  "extensoes": {
+    "prevc": {
+      "ativa": false,
+      "fase_para_skill": {
+        "P": "prevc-planning",
+        "R": "prevc-review",
+        "E": "prevc-execution",
+        "V": "prevc-validation",
+        "C": "prevc-confirmation"
+      }
+    },
+    "execucao": {
+      "ativa": false
+    },
+    "entrega_continua": {
+      "ativa": false,
+      "skill": "entrega-continua"
+    },
+    "regras_projeto": {
+      "ativa": true
+    }
+  }
+}
