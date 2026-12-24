@@ -144,13 +144,14 @@ ganchos ativos e o settings global não podem mudar.
 
 ## Fechamento
 
-- [ ] Plano 49 atualizado com o status de implementação (cópia deste repositório)
+- [x] Plano 49 atualizado com o status de implementação (cópia deste repositório) (8553180)
 - [ ] Plano 49 na cópia do monorepo — **pendente** (o monorepo não pode ser alterado nesta etapa)
-- [ ] README atualizado (layout, instalação, desenvolvimento)
-- [ ] CHANGELOG
+- [x] README atualizado (layout, Rust, verificação, kill switch, estado) (8553180)
+- [x] CHANGELOG (8553180)
 - [ ] LICENSE — **pendente de decisão do dono** (licença não escolhida)
 - [ ] Revisão final do repositório inteiro (`code-review`)
 - [x] Varredura de segredos e dados em `dev` 8f67cf6 (2026-12-24): `git grep` de padrões de chave vazio; `git ls-files` só com código e o corpus sintético mascarado (`corpus/exemplos.jsonl`)
+- [x] Varredura repetida no fechamento (136 arquivos): sem chave real (a única "chave privada" é o caso sintético `MIIabc` do teste de máscara), sem `.env`, `settings.local.json` nem estado de execução; nome da máquina tirado de um comentário herdado (`hooks/roteador.py:68`)
 - [~] Remoto e CI — remoto `origin` publicado (`main` e `dev`, privado); **pendente de CI:** primeira execução do `.github/workflows/ci.yml` no GitHub (musl, Windows, paridade)
 
 ## Remote Control do repositório
