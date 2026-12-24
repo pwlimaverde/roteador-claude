@@ -1,0 +1,42 @@
+# /etc/systemd/system/claude-rc-roteador.service
+# Cópia de referência versionada em ops/claude-rc-roteador.service.example.
+# Não contém segredos: a autenticação vem do login do Claude Code em /root.
+[Unit]
+# Servidor de Remote Control do repositório roteador-claude: permite continuar o
+# desenvolvimento pelo app Claude (aba Code) ou por claude.ai/code.
+# Independente do claude-rc.service (monorepo), que não é tocado por esta unit.
+Description=Claude Code Remote Control (roteador-claude)
+After=network-online.target
+Wants=network-online.target
+# Até 5 reinícios em 10 min; depois o systemd desiste (evita laço).
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/smartcore/ops/roteador-claude
+Environment=HOME=/root
+Environment=PATH=/root/.local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=TERM=xterm-256color
+# Mesmo padrão da unit do monorepo: o Claude Code recusa bypassPermissions como
+# root sem esta variável. Ela NÃO cria sandbox; o acesso ao servidor é irrestrito.
+Environment=IS_SANDBOX=1
+# Prefixo próprio para os nomes das sessões criadas sob demanda.
+Environment=CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX=roteador
+# --capacity limita sessões simultâneas para caber no teto de memória abaixo.
+ExecStart=/root/.local/bin/claude remote-control --name roteador-claude --spawn=same-dir --capacity 3 --permission-mode bypassPermissions
+# on-failure (e não always) para não entrar em laço se o login expirar.
+Restart=on-failure
+RestartSec=30
+# Ferramenta de desenvolvimento: teto de memória e prioridade de OOM entre a
+# observabilidade (300) e a dev (900), conforme a decisão D1 do projeto.
+MemoryHigh=1800M
+MemoryMax=2G
+OOMScoreAdjust=600
+Nice=5
+StandardOutput=append:/var/log/claude-rc-roteador.log
+StandardError=append:/var/log/claude-rc-roteador.log
+
+[Install]
+WantedBy=multi-user.target
