@@ -31,9 +31,25 @@ continuar o desenvolvimento e as correções deste repositório pelo app Claude 
   for atingido, só esta unit sofre.
 - `Restart=on-failure` (e não `always`): se o login expirar ou a pasta deixar de ser
   confiável, o processo sai com erro, tenta 5 vezes e para, em vez de girar em laço.
-- `bypassPermissions` com `IS_SANDBOX=1` segue o padrão da unit do monorepo (decisão
-  explícita do dono de ter acesso irrestrito ao servidor nas sessões remotas). A
+- `bypassPermissions` com `IS_SANDBOX=1` segue o padrão da unit do monorepo e foi
+  **confirmado pelo dono em 2026-12-24** ("precisa ser bypass mesmo"; decisão D-RC2):
+  as sessões remotas servem para desenvolver e corrigir sem parar a cada comando. A
   variável não cria sandbox.
+
+### Risco do modo bypass
+
+Quem abrir uma sessão **roteador-claude** opera como **root neste servidor de
+produção, sem nenhuma confirmação**: pode ler segredos (`/root/.claude.json`, arquivos
+`.env`), parar containers, apagar arquivos e fazer push com a conta do `gh`. A
+pasta de trabalho é o roteador, mas nada impede o acesso ao resto da máquina. Por
+isso:
+
+- o acesso depende só da conta Claude do dono: proteja-a com 2FA e não compartilhe a
+  sessão;
+- as regras do servidor (`/root/.claude/CLAUDE.md`) continuam valendo como instrução,
+  não como trava;
+- para suspender o acesso remoto a qualquer momento: `systemctl stop claude-rc-roteador`
+  (ou `disable --now` para não voltar no boot).
 
 ## Primeira ativação (uma vez, pelo dono)
 
