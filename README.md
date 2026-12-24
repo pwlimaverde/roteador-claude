@@ -62,9 +62,12 @@ claude plugin validate --strict .                          # manifesto e marketp
 
 ## Fluxo de trabalho
 
-- `main`: linha estável. `dev`: desenvolvimento. Branches `feature/*` a partir da `dev`.
+- Gitflow (detalhes em `docs/gitflow.md`): `main` recebe só versões com tag `vX.Y.Z`;
+  `dev` é a integração e a branch padrão; `feature/*` sai da `dev` e volta com `--no-ff`;
+  `release/*` e `hotfix/*` voltam para `main` e `dev`.
 - Commits em pt-br (`feat:`, `fix:`, `docs:`, `chore:`), comentários em pt-br.
-- Ainda sem remoto: o CI (`.github/workflows/ci.yml`) roda quando houver.
+- Remoto `origin` em `github.com/pwlimaverde/roteador-claude` (privado); o CI
+  (`.github/workflows/ci.yml`) roda nos pushes e PRs.
 
 ## O que ficou de fora, de propósito
 

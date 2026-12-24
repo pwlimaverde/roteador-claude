@@ -1,4 +1,4 @@
-# CI do roteador (plano 49, seção 9). Pronto para quando o repositório tiver remoto.
+# CI do roteador (plano 49, seção 9).
 # O classificador nunca é chamado: as respostas ficam gravadas no corpus e não há chave no CI.
 name: ci
 
