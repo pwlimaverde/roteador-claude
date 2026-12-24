@@ -65,8 +65,8 @@ ARQ_WORKFLOW = DIR_CATALOGO / "workflow" / "status.yaml"
 MODOS = ("on", "skills", "off")
 
 # Máquina que escreve o status: o mesmo repositório roda no PC e no VPS, e o
+# prefixo deixa claro de onde veio cada linha. ROTEADOR_MACHINE tem precedência
 # (nem todo servidor tem "vps" no nome da máquina).
-# (o hostname do VPS Hostinger, srv1321059, não contém "vps").
 MACHINE_PREFIX = os.getenv("ROTEADOR_MACHINE") or (
     "VPS" if "vps" in socket.gethostname().lower() else "LOCAL"
 )
