@@ -164,6 +164,7 @@ ganchos ativos e o settings global não podem mudar.
 
 - [x] Fases 5 e 6 e o Remote Control mesclados na `dev` e publicados em `origin/dev` (base conferida: 8f67cf6 + este commit)
 - [x] `feature/migracao-vps` revisada e mesclada na `dev` (ver seção da migração)
+- [x] Guia de clone para o PC (`docs/CLONAR-E-CONTINUAR.md`); só `main` e `dev` no remoto, as `feature/*` locais já mescladas ficam fora (D-GIT1)
 
 ## Estado em 2026-12-24 (fim da etapa)
 
