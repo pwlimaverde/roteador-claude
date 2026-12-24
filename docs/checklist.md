@@ -12,30 +12,30 @@ testes, 10 falhas e 9 erros, todos por acoplamento de caminhos ao monorepo.
 
 ## Fase 0 — preparação
 
-- [ ] Ler o plano 49 inteiro, o README e o histórico do repositório
-- [ ] `docs/checklist.md` (este arquivo) e `docs/decisoes.md`
-- [ ] Revisar `hooks/avaliar_casos.json` para dado pessoal (pendência da verificação anterior)
-- [ ] Revisar `corpus/exemplos.jsonl` para dado pessoal (caminho, ID de modelo, horário, máquina)
+- [x] Ler o plano 49 inteiro, o README e o histórico do repositório (6f986dd)
+- [x] `docs/checklist.md` (este arquivo) e `docs/decisoes.md` (6f986dd)
+- [x] Revisar `hooks/avaliar_casos.json` para dado pessoal (pendência da verificação anterior) (6f986dd)
+- [x] Revisar `corpus/exemplos.jsonl` para dado pessoal (caminho, ID de modelo, horário, máquina) (6f986dd)
 
 ## Fase 1 — desacoplamento e remendos (Python)
 
 Aceite: testes novos do plano (seção 7, fase 1) passando; toda a suíte roda dentro deste
 repositório sem depender do monorepo; nenhum formato de arquivo ou saída quebrado.
 
-- [ ] 1.0 Caminhos configuráveis: `ROTEADOR_HOME`, `ROTEADOR_ESTADO`, `ROTEADOR_CATALOGO`, `ROTEADOR_RAIZ` (e `ROTEADOR_CONFIG`, `ROTEADOR_RAIZ_REPOSITORIO`), valor atual como padrão
-- [ ] 1.0 Testes rodam neste repositório (catálogo sintético de teste, sem `.context` real)
-- [ ] 1.1 (defeito 2) Retorno interno testado antes do `s.update`: não zera situação, tentativas nem limite
-- [ ] 1.2 (defeito 1) `PostToolUse(Agent|Task)` grava `ultimo_despacho`; `StopFailure` copia para `limite.despacho`; retomada prefere o despacho
-- [ ] 1.3 (N1) Forma com guarda para o gancho do roteador (documentada; settings global NÃO é alterado nesta etapa)
-- [ ] 1.4 (defeito 5) Modo gancho só com stdin não-TTY e `hook_event_name == UserPromptSubmit`; senão uso, sem registrar
-- [ ] 1.5 (defeito 8) `stub-skill` só no comentário ancorado no início do prompt
-- [ ] 1.6 (N2/15) `acordada` gravada ao emitir o despertar (`despertar_em`, `despertar_ids`); `StopFailure` decide por `despertar_em` < 30 min
-- [ ] 1.7 (defeito 16) Relatório `entregue_pendente`, confirmado no `Stop`, devolvido no `StopFailure` ou após 30 min
-- [ ] Eventos de log novos: `despacho_registrado`, `despertar_confirmado`, `relatorio_devolvido`, `retorno_interno_ignorado`
-- [ ] Testes do aceite: notificação em sessão `limite` mantém estado; `StopFailure` pós-despertar não chama `registrar_limite`; `stub-skill:x` no meio é roteado; chamada sem stdin não grava; retomada com despacho usa o especialista do despacho
-- [ ] Suíte completa verde (registro da execução)
-- [ ] Revisão `code-review` e correção dos achados
-- [ ] Merge na `dev`
+- [x] 1.0 Caminhos configuráveis: `ROTEADOR_HOME`, `ROTEADOR_ESTADO`, `ROTEADOR_CATALOGO`, `ROTEADOR_RAIZ` (e `ROTEADOR_CONFIG`, `ROTEADOR_RAIZ_REPOSITORIO`), valor atual como padrão (2ded3eb)
+- [x] 1.0 Testes rodam neste repositório (catálogo sintético de teste, sem `.context` real) (2ded3eb)
+- [x] 1.1 (defeito 2) Retorno interno testado antes do `s.update`: não zera situação, tentativas nem limite (8c0dd2d)
+- [x] 1.2 (defeito 1) `PostToolUse(Agent|Task)` grava `ultimo_despacho`; `StopFailure` copia para `limite.despacho`; retomada prefere o despacho (8c0dd2d)
+- [x] 1.3 (N1) Forma com guarda para o gancho do roteador (documentada; settings global NÃO é alterado nesta etapa) (8c0dd2d; aplicação no VPS pendente de aprovação)
+- [x] 1.4 (defeito 5) Modo gancho só com stdin não-TTY e `hook_event_name == UserPromptSubmit`; senão uso, sem registrar (8c0dd2d)
+- [x] 1.5 (defeito 8) `stub-skill` só no comentário ancorado no início do prompt (8c0dd2d)
+- [x] 1.6 (N2/15) `acordada` gravada ao emitir o despertar (`despertar_em`, `despertar_ids`); `StopFailure` decide por `despertar_em` < 30 min (8c0dd2d)
+- [x] 1.7 (defeito 16) Relatório `entregue_pendente`, confirmado no `Stop`, devolvido no `StopFailure` ou após 30 min (8c0dd2d)
+- [x] Eventos de log novos: `despacho_registrado`, `despertar_confirmado`, `relatorio_devolvido`, `retorno_interno_ignorado` (8c0dd2d)
+- [x] Testes do aceite: notificação em sessão `limite` mantém estado; `StopFailure` pós-despertar não chama `registrar_limite`; `stub-skill:x` no meio é roteado; chamada sem stdin não grava; retomada com despacho usa o especialista do despacho (8c0dd2d)
+- [x] Suíte completa verde (registro da execução) (171 testes OK, 8c0dd2d)
+- [x] Revisão `code-review` e correção dos achados (2 achados corrigidos: PreToolUse e despacho velho; 8c0dd2d)
+- [x] Merge na `dev` (4be0701)
 
 ## Fase 2 — política, regras, estado por sessão, verificador paralelo (Python)
 
