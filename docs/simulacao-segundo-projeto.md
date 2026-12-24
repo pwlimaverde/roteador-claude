@@ -4,13 +4,17 @@ Não há segundo projeto real. A instalação foi simulada num diretório tempor
 novo (`mktemp -d`, fora do repositório e apagado no fim), com o script
 reprodutível `ferramentas/simular_segundo_projeto.sh`.
 
-- Data: 2026-12-24, no servidor de desenvolvimento do dono (só processos de usuário,
-  com `nice -n 19`; nada de systemd, containers ou estado real).
+- Data: 2026-12-24, no servidor do dono, que é de **produção**: o script foi rodado
+  de fora com `TMPDIR=<pasta temporária> nice -n 19 bash ferramentas/simular_segundo_projeto.sh`,
+  só com processos de usuário (nada de systemd, containers ou estado real). Em
+  máquina compartilhada, rode do mesmo jeito.
 - Classificador: `ROTEADOR_CLASSIFICADOR=gravado` (respostas escritas pelo script);
   sem rede, sem chave.
-- Isolamento: `HOME`, `CLAUDE_CONFIG_DIR`, estado da continuidade e unit do agendador
-  ficam todos dentro do diretório temporário; o script confere que o `git status` do
-  repositório não mudou.
+- Isolamento: o script descarta toda variável `ROTEADOR_*` herdada do shell, e `HOME`,
+  `CLAUDE_CONFIG_DIR`, estado da continuidade e unit do agendador ficam todos dentro
+  do diretório temporário (resolvido com `pwd -P`; recusado se cair dentro do
+  repositório). No fim ele confere que o `git status` do repositório não mudou.
+  `ROTEADOR_SIM_MANTER=1` mantém o diretório e imprime o caminho no stderr.
 
 ## Cenário
 
@@ -66,7 +70,7 @@ para ativar: systemctl enable --now roteador-continuidade.timer
      "estado": "concluida",
 
 == 6. só configuração e regras versionáveis no projeto
-   versionáveis: '.claude/roteador/.gitignore' '.claude/roteador/config.json' '.claude/roteador/regras.md' 
+   versionáveis: .claude/roteador/.gitignore .claude/roteador/config.json .claude/roteador/regras.md 
 
 == 7. nada fora do diretório temporário
    repositório intacto; estado só em <tmp>

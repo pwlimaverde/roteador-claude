@@ -11,11 +11,23 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUST="${1:-}"
+RUST=""
+if [ -n "${1:-}" ]; then
+  # Absoluto: os ganchos rodam depois de `cd` para o projeto temporário.
+  RUST="$(realpath "$1")"
+  [ -x "$RUST" ] || { echo "binário Rust não executável: $1" >&2; exit 1; }
+fi
 ANTES="$(git -C "$REPO" status --porcelain)"
 BASE="$(mktemp -d "${TMPDIR:-/tmp}/roteador-sim-XXXXXX")"
-case "$BASE" in "$REPO"/*) echo "o diretório temporário não pode ficar dentro do repositório" >&2; exit 1 ;; esac
-[ "${ROTEADOR_SIM_MANTER:-0}" = 1 ] || trap 'rm -rf "$BASE"' EXIT
+BASE="$(cd "$BASE" && pwd -P)"
+case "$BASE/" in "$(cd "$REPO" && pwd -P)"/*)
+  rmdir "$BASE"; echo "o diretório temporário não pode ficar dentro do repositório" >&2; exit 1 ;;
+esac
+if [ "${ROTEADOR_SIM_MANTER:-0}" = 1 ]; then
+  echo "diretório mantido: $BASE" >&2
+else
+  trap 'rm -rf "$BASE"' EXIT
+fi
 
 PROJ="$BASE/meu-app"
 mkdir -p "$PROJ/.claude/skills/revisar-codigo" "$PROJ/.claude/agents" "$BASE/home" "$BASE/claude"
@@ -38,11 +50,15 @@ Especialista de backend.
 EOF
 
 # Ambiente isolado: nada do estado real da máquina é lido ou gravado.
+# Nenhuma variável do roteador herdada do shell pode apontar para o estado real.
+while IFS= read -r v; do
+  case "$v" in ROTEADOR_SIM_MANTER) ;; ROTEADOR_*) unset "$v" ;; esac
+done < <(compgen -e)
+unset TYPESAFE_API_KEY || true
 export HOME="$BASE/home" CLAUDE_CONFIG_DIR="$BASE/claude" CLAUDE_PROJECT_DIR="$PROJ"
 export ROTEADOR_CONTINUIDADE_DIR="$BASE/continuidade" ROTEADOR_MACHINE="SIM"
 export ROTEADOR_CLASSIFICADOR=gravado ROTEADOR_RESPOSTAS="$BASE/respostas.json"
 export ROTEADOR_CONTINUIDADE_CLAUDE="$BASE/claude-inexistente"
-unset ROTEADOR_HOME ROTEADOR_ESTADO ROTEADOR_CONFIG ROTEADOR_CATALOGO ROTEADOR_RAIZ ROTEADOR_PYTHON TYPESAFE_API_KEY || true
 PY=(python3 -I "$REPO/python/entrada.py")
 if [ -n "$RUST" ]; then
   export ROTEADOR_PYTHON_ENTRADA="$REPO/python/entrada.py"
@@ -61,7 +77,8 @@ gancho() {
 json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {'d': d}))" "$@"; }
 
 passo "1. instalar"
-"${PY[@]}" instalar --projeto "$PROJ" --agendador systemd --destino-agendador "$BASE/units" | sed 's|'"$BASE"'|<tmp>|g'
+"${PY[@]}" instalar --projeto "$PROJ" --agendador systemd --destino-agendador "$BASE/units" \
+  | python3 -I -c 'import sys; b = sys.argv[1]; [print(l.rstrip("\n").replace(b, "<tmp>")) for l in sys.stdin]' "$BASE"
 EST="$PROJ/.claude/roteador"
 for f in config.json regras.md; do [ -f "$EST/$f" ] || falha "faltou $f"; done
 [ -f "$EST/.gitignore" ] || falha "faltou .claude/roteador/.gitignore"
@@ -109,12 +126,20 @@ echo '{"session_id":"s1"}' | "${CLI[@]}" status-linha | sed 's/^/   /'
 [ "$(json "$EST/tarefas/$TID.json" "d['estado']")" = concluida ] || falha "não fechou"
 
 passo "6. só configuração e regras versionáveis no projeto"
-git -C "$PROJ" check-ignore -q .claude/roteador/config.json && falha "config.json ignorado"
-git -C "$PROJ" check-ignore -q .claude/roteador/regras.md && falha "regras.md ignorado"
+# `check-ignore`: 0 = ignorado, 1 = não ignorado, outro = erro do git.
+ignorado() {
+  local rc=0
+  git -C "$PROJ" check-ignore -q "$1" || rc=$?
+  case $rc in 0) return 0 ;; 1) return 1 ;; *) falha "git check-ignore deu $rc em $1" ;; esac
+}
+for f in config.json regras.md; do ! ignorado ".claude/roteador/$f" || falha "$f ignorado"; done
 for dado in tarefas/indice.json sessoes/s1.json decisoes.jsonl modo status.txt; do
-  git -C "$PROJ" check-ignore -q ".claude/roteador/$dado" || falha "$dado não está ignorado"
+  ignorado ".claude/roteador/$dado" || falha "$dado não está ignorado"
 done
-echo "   versionáveis: $(cd "$PROJ" && git add -A -n .claude/roteador | sed 's/^add //' | tr '\n' ' ')"
+VERSIONAVEIS="$(cd "$PROJ" && git add -A -n .claude/roteador | sed "s/^add '\(.*\)'$/\1/" | sort | tr '\n' ' ')"
+ESPERADO=".claude/roteador/.gitignore .claude/roteador/config.json .claude/roteador/regras.md "
+[ "$VERSIONAVEIS" = "$ESPERADO" ] || falha "versionáveis inesperados: $VERSIONAVEIS"
+echo "   versionáveis: $VERSIONAVEIS"
 
 passo "7. nada fora do diretório temporário"
 [ "$(git -C "$REPO" status --porcelain)" = "$ANTES" ] || falha "o repositório mudou"
