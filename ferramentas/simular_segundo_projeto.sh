@@ -12,6 +12,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUST="${1:-}"
+ANTES="$(git -C "$REPO" status --porcelain)"
 BASE="$(mktemp -d "${TMPDIR:-/tmp}/roteador-sim-XXXXXX")"
 case "$BASE" in "$REPO"/*) echo "o diretório temporário não pode ficar dentro do repositório" >&2; exit 1 ;; esac
 [ "${ROTEADOR_SIM_MANTER:-0}" = 1 ] || trap 'rm -rf "$BASE"' EXIT
@@ -52,14 +53,18 @@ fi
 
 passo() { printf '\n== %s\n' "$*"; }
 falha() { echo "FALHOU: $*" >&2; exit 1; }
-gancho() { (cd "$PROJ" && "${CLI[@]}" hook); }
+# O Claude Code sempre manda `cwd` na entrada dos ganchos; acrescenta-o a cada evento.
+gancho() {
+  python3 -I -c 'import json,sys; d=json.load(sys.stdin); d.setdefault("cwd", sys.argv[1]); print(json.dumps(d))' "$PROJ" \
+    | (cd "$PROJ" && "${CLI[@]}" hook)
+}
 json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {'d': d}))" "$@"; }
 
 passo "1. instalar"
 "${PY[@]}" instalar --projeto "$PROJ" --agendador systemd --destino-agendador "$BASE/units" | sed 's|'"$BASE"'|<tmp>|g'
 EST="$PROJ/.claude/roteador"
 for f in config.json regras.md; do [ -f "$EST/$f" ] || falha "faltou $f"; done
-grep -q '.claude/roteador/' "$PROJ/.gitignore" || falha ".gitignore sem o estado"
+[ -f "$EST/.gitignore" ] || falha "faltou .claude/roteador/.gitignore"
 ls "$BASE/units" | sed 's/^/   unit: /'
 echo "   fontes do catálogo: $(json "$EST/config.json" "d['catalogo']['fontes']")"
 
@@ -92,17 +97,27 @@ json.dump(d, open(sys.argv[1], "w"))
 EOF
 echo '{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"ok, pode seguir"}' | gancho > /dev/null
 [ "$(json "$EST/sessoes/s1.json" "d['tarefa_corrente']")" = "$TID" ] || falha "não retomou $TID"
-echo "   retomou $TID · motivo: $(json "$EST/sessoes/s1.json" "d['ultima'].get('tarefa_id')") · retomar: $(json "$EST/sessoes/s1.json" "d['ultima']['retomar']")"
+MOTIVO="$(tail -n 1 "$EST/decisoes.jsonl" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("tarefa_motivo"))')"
+[ "$MOTIVO" = escolha ] || falha "motivo da tarefa: $MOTIVO"
+echo "   retomou $TID · motivo: $MOTIVO · retomar: $(json "$EST/sessoes/s1.json" "d['ultima']['retomar']")"
 [ "$(json "$EST/tarefas/indice.json" "len(d['tarefas'])")" = 1 ] || falha "criou tarefa a mais"
 
-passo "5. comandos (${RUST:+rust}${RUST:-python})"
+passo "5. comandos ($([ -n "$RUST" ] && echo rust || echo python))"
 "${CLI[@]}" tarefa listar | sed 's/^/   /'
 echo '{"session_id":"s1"}' | "${CLI[@]}" status-linha | sed 's/^/   /'
 "${CLI[@]}" tarefa fechar "$TID" | grep '"estado"' | sed 's/^/   /'
 [ "$(json "$EST/tarefas/$TID.json" "d['estado']")" = concluida ] || falha "não fechou"
 
-passo "6. nada fora do diretório temporário"
-[ -z "$(git -C "$REPO" status --porcelain)" ] || falha "o repositório mudou"
+passo "6. só configuração e regras versionáveis no projeto"
+git -C "$PROJ" check-ignore -q .claude/roteador/config.json && falha "config.json ignorado"
+git -C "$PROJ" check-ignore -q .claude/roteador/regras.md && falha "regras.md ignorado"
+for dado in tarefas/indice.json sessoes/s1.json decisoes.jsonl modo status.txt; do
+  git -C "$PROJ" check-ignore -q ".claude/roteador/$dado" || falha "$dado não está ignorado"
+done
+echo "   versionáveis: $(cd "$PROJ" && git add -A -n .claude/roteador | sed 's/^add //' | tr '\n' ' ')"
+
+passo "7. nada fora do diretório temporário"
+[ "$(git -C "$REPO" status --porcelain)" = "$ANTES" ] || falha "o repositório mudou"
 echo "   repositório intacto; estado só em <tmp>"
 echo
 echo "SIMULAÇÃO OK"
