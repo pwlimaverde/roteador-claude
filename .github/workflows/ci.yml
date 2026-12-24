@@ -67,8 +67,8 @@ jobs:
       - name: Testes
         run: cargo test
 
-  # M5.3: Python e Rust sobre o mesmo corpus; os comandos ainda delegados ao
-  # Python (hook, execucao...) passam pelo binário e conferem a delegação.
+  # M5.3 e porte H1–H7: Python e Rust sobre o mesmo corpus. O `hook` é todo em Rust; um
+  # motor Python falso denuncia qualquer delegação (só `verificar` e `instalar` delegam).
   paridade:
     runs-on: ubuntu-latest
     steps:
@@ -81,24 +81,19 @@ jobs:
         run: cargo build --release --manifest-path rust/Cargo.toml
       - name: Corpus (Python)
         run: python ferramentas/corpus.py conferir
-      - name: Corpus (Rust)
-        env:
-          ROTEADOR_PYTHON_ENTRADA: ${{ github.workspace }}/python/entrada.py
-        run: python ferramentas/corpus.py conferir --motor "$PWD/rust/target/release/roteador"
-      - name: Gancho nativo sem o motor Python (evento fora da lista, sem nome e kill switch)
-        # Motor Python falso que denuncia a delegação: se o binário delegar um destes
-        # casos, a saída deixa de ser vazia e o corpus (ou o test -z) falha.
+      - name: Corpus (Rust, sem delegar ao Python)
         run: |
           falso="$RUNNER_TEMP/entrada_falsa.py"
           printf 'print("{\\"delegado\\": true}")\n' > "$falso"
           export ROTEADOR_PYTHON_ENTRADA="$falso"
-          python ferramentas/corpus.py conferir --motor "$PWD/rust/target/release/roteador" \
-            --casos gancho-evento-desconhecido gancho-evento-sem-nome
+          python ferramentas/corpus.py conferir --motor "$PWD/rust/target/release/roteador"
+      - name: Kill switch
+        run: |
           saida="$(echo '{"hook_event_name":"SessionStart","session_id":"x"}' | ROTEADOR_DESLIGADO=1 rust/target/release/roteador hook)"
           test -z "$saida"
-          saida="$(echo '{"hook_event_name":"SessionStart","session_id":"x"}' | rust/target/release/roteador hook)"
-          test "$saida" = '{"delegado": true}'
-      - name: Paridade da CLI (tarefa, modo, status-linha, mascarar, falha)
+      - name: Paridade de arquivos do hook (corpus + extras, byte a byte) e concorrência na mesma trava
+        run: python ferramentas/paridade_arquivos.py "$PWD/rust/target/release/roteador" --concorrencia 12
+      - name: Paridade da CLI (tarefa, modo, status-linha, mascarar, falha, execucao, config)
         run: python ferramentas/paridade_cli.py "$PWD/rust/target/release/roteador"
 
   # M5.4: binários estáticos para Linux (musl) e Windows (msvc), com tamanho e partida.
