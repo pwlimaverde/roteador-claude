@@ -9,7 +9,8 @@ Confere o que o roteador (`roteador.py`) assume sem verificar:
 - `skillSlug` (formato scaffold do dotcontext) ou `name` (formato simples) é
   igual ao nome da pasta;
 - todo slug citado em `pares_concorrentes`, `skill_para_especialista`,
-  `skills_manuais` e `fase_para_skill` existe;
+  `skills_com_stub`, `skills_fora_do_classificador` e `fase_para_skill` existe;
+- a chave antiga `skills_manuais` não existe mais (virou `skills_com_stub`);
 - todo especialista de `skill_para_especialista` existe em
   `.context/agents/*.md` (`type: agent`) ou é `general-purpose`;
 - não há cópias da biblioteca (`.claude/skills`, `.agents/skills`), que
@@ -48,8 +49,9 @@ def _slugs_da_config(config: dict) -> list[tuple[str, str]]:
             citados.append((f"pares_concorrentes[{i}].especializada", regra["especializada"]))
     for slug in config.get("skill_para_especialista", {}):
         citados.append(("skill_para_especialista", slug))
-    for slug in config.get("skills_manuais", []):
-        citados.append(("skills_manuais", slug))
+    for chave in ("skills_com_stub", "skills_fora_do_classificador", "skills_manuais"):
+        for slug in config.get(chave, []):
+            citados.append((chave, slug))
     for fase, slug in config.get("fase_para_skill", {}).items():
         citados.append((f"fase_para_skill.{fase}", slug))
     return citados
@@ -97,6 +99,12 @@ def validar(
         if slug not in existentes:
             erros.append(f"roteador.config.json {origem}: skill `{slug}` não existe em {dir_skills.name}/")
 
+    if "skills_manuais" in config:
+        erros.append(
+            "roteador.config.json: chave antiga `skills_manuais`; renomeie para `skills_com_stub` "
+            "(e use `skills_fora_do_classificador` para tirar skills do Jev)"
+        )
+
     especialistas = _especialistas(dir_agentes)
     for slug, esp in config.get("skill_para_especialista", {}).items():
         if esp not in especialistas:
@@ -113,7 +121,8 @@ def validar(
         erros.append(
             f"{r.SKILL_ENTREGA}: precisa ficar fora do Jev (prefixo em skills_fora_do_jev_prefixos)"
         )
-    elegiveis = {s: d for s, d in descricoes.items() if not s.startswith(prefixos)}
+    fora = set(config.get("skills_fora_do_classificador", []))
+    elegiveis = {s: d for s, d in descricoes.items() if not s.startswith(prefixos) and s not in fora}
     for slug, descricao in sorted(elegiveis.items()):
         if len(descricao) > LIMITE_DESCRICAO:
             avisos.append(

@@ -52,7 +52,8 @@ def stub(slug: str, descricao: str) -> str:
 def esperados(config: dict) -> dict[str, str]:
     """Nome do arquivo -> conteúdo de cada stub que deve existir."""
     stubs = {}
-    for slug in config["skills_manuais"]:
+    # `skills_com_stub` (plano 49, item 2.6); `skills_manuais` é o nome antigo.
+    for slug in config.get("skills_com_stub", config.get("skills_manuais", [])):
         meta = _frontmatter(DIR_SKILLS / slug / "SKILL.md")
         if not meta.get("description"):
             print(f"AVISO: skill {slug} sem SKILL.md/description na biblioteca", file=sys.stderr)

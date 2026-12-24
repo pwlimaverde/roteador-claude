@@ -1,0 +1,7 @@
+{
+  "_comentario": "Config local da continuidade numa máquina Linux com timer systemd de 5 min. Copiar para ~/.claude/roteador-continuidade/config.json (o `roteador instalar --agendador systemd` grava sozinho).",
+  "intervalo_min": 5,
+  "max_retomadas_paralelas": 2,
+  "retomada_destacada": "auto",
+  "oom_score_adj_trabalhador": 900
+}
