@@ -7,7 +7,8 @@ Claude Code, extraído do monorepo Smart Core Assistant v2
 ## O que é
 
 Um plugin do Claude Code (`.claude-plugin/`) com um ponto de entrada único em Python
-só com biblioteca padrão. A cada mensagem, uma chamada ao classificador (TypeSafe/Jev)
+só com biblioteca padrão e um motor em Rust (`rust/`) que já atende os comandos de
+linha de comando e parte do gancho. A cada mensagem, uma chamada ao classificador (TypeSafe/Jev)
 decide nível, modelo, especialista, skill e a tarefa (`T-AAAAMMDD-NNNN`); depois de um
 limite de uso, a continuidade retoma a sessão no ponto certo.
 
@@ -25,8 +26,10 @@ limite de uso, a continuidade retoma a sessão no ponto certo.
 | `config/roteador.config.json` | Configuração v1 do projeto de origem (referência e testes) |
 | `corpus/casos.json` | 100 casos sintéticos de contrato (política e ganchos), com a saída esperada |
 | `corpus/catalogo/` | Biblioteca sintética de skills e agentes para os testes |
-| `ferramentas/` | `corpus.py` (executor e paridade), `checar_camadas.py` |
-| `docs/` | Plano 49, checklist, decisões e o registro de como os ganchos estão hoje no VPS |
+| `rust/` | Motor em Rust: crate `nucleo` (puro: política, máscara, tarefas, configuração v2) e crate `cli` (binário `roteador`: `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `versao` e `hook` nativo sem efeito colateral; o resto delegado ao Python) |
+| `instalar/trocar-ganchos-vps.sh` | Troca reversível dos ganchos do VPS para o plugin (seco por padrão; **não executada**) |
+| `ferramentas/` | `corpus.py` (executor e paridade), `paridade_cli.py` (Python × Rust na CLI), `medir_partida.py`, `simular_segundo_projeto.sh`, `checar_camadas.py` |
+| `docs/` | Plano 49, checklist, decisões, migração do VPS, plano de porte do `hook`, simulação do segundo projeto, notas das bibliotecas Rust |
 
 A chave do classificador vem de `TYPESAFE_API_KEY` ou do `userConfig` do plugin
 (cofre de credenciais do Claude Code). Nunca grave o valor em arquivo.
@@ -51,14 +54,34 @@ python3 -I -m unittest discover -s hooks -p 'test_*.py'   # testes
 python3 ferramentas/corpus.py conferir                     # corpus pelo ponto de entrada
 python3 ferramentas/checar_camadas.py                      # regra de dependência
 claude plugin validate --strict .                          # manifesto e marketplace
+bash ferramentas/simular_segundo_projeto.sh                # instalação num projeto novo (temporário)
+
+# Rust (em máquina compartilhada, com limites de memória e CPU)
+cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo build --release
+python3 ferramentas/corpus.py conferir --motor rust/target/release/roteador   # com ROTEADOR_PYTHON_ENTRADA
+python3 ferramentas/paridade_cli.py rust/target/release/roteador
+python3 ferramentas/medir_partida.py rust/target/release/roteador --python
 ```
+
+Kill switch (desliga gancho e verificador na hora): `touch ~/.claude/roteador-desligado`
+ou `ROTEADOR_DESLIGADO=1`.
 
 ## Estado atual
 
-- Fases 1 a 4 do plano 49 em Python, no repositório próprio; progresso em
-  `docs/checklist.md` e decisões em `docs/decisoes.md`.
-- Os ganchos que rodam de verdade no VPS continuam sendo os do monorepo; a troca
-  (`docs/migracao-vps.md`) aguarda aprovação do dono.
+Versão 0.5.0. Progresso em `docs/checklist.md`, decisões em `docs/decisoes.md` e
+mudanças em `CHANGELOG.md`.
+
+- Fases 1 a 4 do plano 49 em Python: feitas.
+- Fase 5 (Rust): núcleo e CLI com paridade (corpus 100/100, CLI 21/21); partida
+  ~2 ms contra ~45-60 ms do Python. O porte do resto do `hook` (estado da
+  continuidade e `UserPromptSubmit`) está planejado em `docs/plano-porte-hook-rust.md`;
+  até lá o binário delega ao Python com o mesmo stdin.
+- Fase 6: segundo projeto simulado (`docs/simulacao-segundo-projeto.md`).
+- Os ganchos que rodam de verdade no VPS continuam sendo os do monorepo. A troca está
+  pronta e é reversível (`docs/migracao-vps.md`), mas aguarda a aprovação do dono e um
+  commit no monorepo.
+- Licença: decisão do dono, pendente.
 
 ## Fluxo de trabalho
 
