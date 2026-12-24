@@ -2,10 +2,11 @@
 //!
 //! Portados para Rust: `politica` (paridade no corpus, `ferramentas/corpus.py`),
 //! `tarefa`, `modo`, `status-linha` e `mascarar` (paridade em
-//! `ferramentas/paridade_cli.py`) e `versao`. Os demais (`hook`, `execucao`,
-//! `verificar`, `instalar`, `config`) ainda são delegados ao motor Python
-//! (`python/entrada.py`) com os mesmos argumentos e o mesmo stdin, até o porte
-//! completo do gancho (pendência registrada em `docs/checklist.md`).
+//! `ferramentas/paridade_cli.py`) e `versao`. O `hook` é nativo só no que não tem
+//! efeito colateral (kill switch, evento sem nome, evento fora da lista); os demais
+//! eventos e os comandos `execucao`, `verificar`, `instalar` e `config` vão ao motor
+//! Python (`python/entrada.py`) com o mesmo stdin, até o porte completo
+//! (`docs/plano-porte-hook-rust.md`).
 
 mod armazem;
 mod caminhos;
@@ -15,7 +16,7 @@ mod tarefa;
 use clap::{Parser, Subcommand};
 use roteador_nucleo::{config, mascarar::mascarar, politica};
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
@@ -48,7 +49,14 @@ enum Comando {
     Mascarar,
     /// Versão do motor.
     Versao,
-    /// Comandos ainda servidos pelo motor Python (hook, execucao, verificar, instalar, config).
+    /// Gancho do Claude Code (JSON do evento no stdin). Nativo para o que não tem efeito
+    /// colateral; o resto vai ao motor Python com o mesmo stdin.
+    Hook {
+        /// Ignorados (o Python também os ignora); um erro de argumento sairia com 2 e bloquearia.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        _resto: Vec<String>,
+    },
+    /// Comandos ainda servidos pelo motor Python (execucao, verificar, instalar, config).
     #[command(external_subcommand)]
     Delegado(Vec<String>),
 }
@@ -135,8 +143,110 @@ fn carregar_config(c: &caminhos::Caminhos) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+/// Eventos que o motor trata (os mesmos de `python/entrada.py`); qualquer outro é no-op.
+const EVENTOS: [&str; 10] = [
+    "UserPromptSubmit",
+    "SessionStart",
+    "Stop",
+    "StopFailure",
+    "Notification",
+    "PreToolUse",
+    "PostToolUse",
+    "SubagentStop",
+    "FileChanged",
+    "CwdChanged",
+];
+
+/// Kill switch: o mesmo de `entrada.desligado()` (variável ou arquivo).
+fn desligado() -> bool {
+    let var = std::env::var("ROTEADOR_DESLIGADO").unwrap_or_default();
+    if matches!(
+        var.trim().to_lowercase().as_str(),
+        "1" | "true" | "sim" | "on"
+    ) {
+        return true;
+    }
+    // Mesma pasta de `entrada.desligado()`: `CLAUDE_CONFIG_DIR` (com `~`), senão a pessoal.
+    let pessoal = || {
+        let ordem = if cfg!(windows) {
+            ["USERPROFILE", "HOME"]
+        } else {
+            ["HOME", "USERPROFILE"]
+        };
+        ordem
+            .iter()
+            .find_map(|n| std::env::var_os(n).filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+    };
+    let base = match std::env::var("CLAUDE_CONFIG_DIR") {
+        Ok(v) if !v.trim().is_empty() => {
+            let v = v.trim();
+            match v.strip_prefix("~/").or_else(|| v.strip_prefix("~\\")) {
+                Some(resto) => pessoal().map(|h| h.join(resto)),
+                None if v == "~" => pessoal(),
+                None => Some(PathBuf::from(v)),
+            }
+        }
+        _ => pessoal().map(|h| h.join(".claude")),
+    };
+    base.is_some_and(|b| b.join("roteador-desligado").exists())
+}
+
+/// `hook`: nativo no kill switch, no evento sem nome e no evento fora da lista (nada a
+/// fazer, sem tocar em estado); os demais vão ao Python com o stdin já lido. JSON que o
+/// `serde_json` recusa (o Python aceita surrogates soltos, `NaN`, UTF-8 inválido) também
+/// vai ao Python, para não perder o evento.
+fn comando_hook() -> i32 {
+    if desligado() {
+        return 0;
+    }
+    let mut bruto = Vec::new();
+    // Terminal: evento vazio (como o `_ler_stdin` do Python), em vez de esperar o Ctrl-D.
+    if !std::io::stdin().is_terminal() {
+        let _ = std::io::stdin().read_to_end(&mut bruto);
+    }
+    let vazio = bruto.iter().all(u8::is_ascii_whitespace);
+    let nome = match serde_json::from_slice::<Value>(&bruto) {
+        Ok(Value::Object(m)) => m.get("hook_event_name").cloned().unwrap_or(Value::Null),
+        Ok(_) => Value::Null,
+        Err(_) if vazio => Value::Null,
+        Err(_) => {
+            // Sem o JSON, o nome vem do texto bruto: um `FileChanged` não pode perder o 2.
+            let texto = String::from_utf8_lossy(&bruto);
+            let filechanged = regex::Regex::new(r#""hook_event_name"\s*:\s*"FileChanged""#)
+                .is_ok_and(|r| r.is_match(&texto));
+            let evento = filechanged.then_some("FileChanged");
+            return codigo_do_gancho(evento, delegar_com(&["hook".to_string()], Some(&bruto)));
+        }
+    };
+    if !roteador_nucleo::json::verdadeiro(&nome) {
+        eprintln!("uso: roteador hook < JSON do evento do Claude Code");
+        return 0;
+    }
+    match nome.as_str() {
+        Some(e) if EVENTOS.contains(&e) => {
+            codigo_do_gancho(Some(e), delegar_com(&["hook".to_string()], Some(&bruto)))
+        }
+        _ => 0,
+    }
+}
+
+/// Contrato do gancho: só o `FileChanged` sai com 2 (despertar); qualquer outro código
+/// vira 0 (um 2 do interpretador bloquearia o prompt ou a ferramenta).
+fn codigo_do_gancho(evento: Option<&str>, codigo: i32) -> i32 {
+    if codigo == 2 && evento == Some("FileChanged") {
+        2
+    } else {
+        0
+    }
+}
+
 /// Repassa o comando ao motor Python, com o mesmo stdin. Um gancho nunca derruba a sessão.
 fn delegar(args: &[String]) -> i32 {
+    delegar_com(args, None)
+}
+
+fn delegar_com(args: &[String], stdin: Option<&[u8]>) -> i32 {
     let gancho = args.first().map(String::as_str) == Some("hook");
     // `ROTEADOR_PYTHON` é a PASTA do pacote Python (contrato de `hooks/caminhos.py`,
     // herdado pelos ganchos e pelo agendador), nunca o interpretador.
@@ -170,14 +280,23 @@ fn delegar(args: &[String]) -> i32 {
                 "python3".into()
             }
         });
-    let estado = Command::new(interpretador)
+    let mut comando = Command::new(interpretador);
+    comando
         .arg("-I")
         .arg(script)
         .args(args)
-        .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status();
+        .stderr(Stdio::inherit());
+    let estado = match stdin {
+        None => comando.stdin(Stdio::inherit()).status(),
+        Some(bytes) => comando.stdin(Stdio::piped()).spawn().and_then(|mut filho| {
+            if let Some(mut entrada) = filho.stdin.take() {
+                // Erro de escrita (filho saiu cedo) não impede colher o código de saída.
+                let _ = entrada.write_all(bytes);
+            }
+            filho.wait()
+        }),
+    };
     match estado {
         Ok(s) => s.code().unwrap_or(if gancho { 0 } else { 1 }),
         Err(erro) => {
@@ -243,6 +362,7 @@ fn executar(cli: Cli) -> i32 {
             );
             0
         }
+        Comando::Hook { .. } => comando_hook(),
         Comando::Delegado(args) => delegar(&args),
     }
 }

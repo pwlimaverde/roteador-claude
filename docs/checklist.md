@@ -105,7 +105,8 @@ Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binár
 - [x] Documentação das bibliotecas (`docs/libs/ureq.md`, `docs/libs/clap.md`, `docs/libs/serde.md`) com versão conferida na Context7 (4c28ece)
 - [x] M5.1 Crate `nucleo`: tipos, `mascarar`, `interno`, `politica::decidir`, máquinas de estado, configuração v2, sem E/S; 16 testes de unidade (3a63f3d, c2f18bc)
 - [~] M5.2 Crate `cli`: clap 4.6, `File::try_lock`, gravação atômica (com retentativa no Windows); subcomandos `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `versao` em Rust (304a614, 41df0c8)
-  - [ ] **Pendente:** porte do `hook` (roteador + continuidade) com `ureq` 3 + rustls; até lá `hook`, `execucao`, `verificar`, `instalar` e `config` são delegados ao motor Python pelo mesmo binário (D34, D35)
+  - [x] `hook` nativo para kill switch, evento sem nome e evento fora da lista (p50 2,1 ms contra 45,7 ms; 2 casos de corpus provados sem o Python no CI, com motor falso); código 2 só no `FileChanged`; revisão `code-review` (9 achados) corrigida (8b850ea, ver merge)
+  - [ ] **Pendente:** porte do resto do `hook` (estado da continuidade, eventos, `SessionStart`, classificador com `ureq` 3 + rustls, `UserPromptSubmit`) e de `execucao`, `verificar`, `config`, `instalar`; até lá delegados ao Python com o mesmo stdin (D34, D35, D47). Plano em passos H1 a H7 com a paridade de cada um: `docs/plano-porte-hook-rust.md`
 - [x] M5.3 Paridade Python × Rust: corpus 100/100 (38 de política em Rust puro, 62 de gancho pela delegação) e `ferramentas/paridade_cli.py` 21/21; jobs `paridade` no CI (096435a, 40b88c4)
 - [x] M5.4 Matriz de build (`x86_64-unknown-linux-musl`, `x86_64-pc-windows-msvc`) no CI com teste de tamanho < 6 MB e `ferramentas/medir_partida.py` (096435a)
   - [x] Medido aqui (linux-gnu, release): binário 2,3 MB; `politica` p50 2,3 ms / p95 3,0 ms; `status-linha` p50 1,9 ms (Python: 41,6 e 63,1 ms)
@@ -166,6 +167,6 @@ ganchos ativos e o settings global não podem mudar.
 ## Estado em 2026-12-24 (fim da etapa)
 
 - [x] `feature/migracao-vps` revisada (duas passadas) e mesclada na `dev`; troca NÃO executada
-- [ ] **Pendente:** porte do `hook` para Rust (roteador + continuidade com `ureq`), depois `execucao`, `verificar`, `config` e `instalar`; hoje delegados ao Python (D34, D35, D41). Plano: `feature/hook-rust` a partir da `dev`, paridade dos 62 casos de gancho do corpus em Rust puro e `paridade_cli.py`, medição p50 < 10 ms com `ferramentas/medir_partida.py`
+- [~] Porte do `hook` para Rust: fatia sem efeito colateral feita (8b850ea); o resto pendente com plano H1 a H7 em `docs/plano-porte-hook-rust.md` (D47)
 - [ ] **Pendente:** README, CHANGELOG e plano 49 deste repositório, a atualizar depois da migração e do porte
 - [ ] **Pendente do dono:** aceitar a confiança da pasta e reiniciar `claude-rc-roteador` (ver `docs/remote-control.md`)

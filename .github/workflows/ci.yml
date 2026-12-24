@@ -85,6 +85,19 @@ jobs:
         env:
           ROTEADOR_PYTHON_ENTRADA: ${{ github.workspace }}/python/entrada.py
         run: python ferramentas/corpus.py conferir --motor "$PWD/rust/target/release/roteador"
+      - name: Gancho nativo sem o motor Python (evento fora da lista, sem nome e kill switch)
+        # Motor Python falso que denuncia a delegação: se o binário delegar um destes
+        # casos, a saída deixa de ser vazia e o corpus (ou o test -z) falha.
+        run: |
+          falso="$RUNNER_TEMP/entrada_falsa.py"
+          printf 'print("{\\"delegado\\": true}")\n' > "$falso"
+          export ROTEADOR_PYTHON_ENTRADA="$falso"
+          python ferramentas/corpus.py conferir --motor "$PWD/rust/target/release/roteador" \
+            --casos gancho-evento-desconhecido gancho-evento-sem-nome
+          saida="$(echo '{"hook_event_name":"SessionStart","session_id":"x"}' | ROTEADOR_DESLIGADO=1 rust/target/release/roteador hook)"
+          test -z "$saida"
+          saida="$(echo '{"hook_event_name":"SessionStart","session_id":"x"}' | rust/target/release/roteador hook)"
+          test "$saida" = '{"delegado": true}'
       - name: Paridade da CLI (tarefa, modo, status-linha, mascarar, falha)
         run: python ferramentas/paridade_cli.py "$PWD/rust/target/release/roteador"
 
