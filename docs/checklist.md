@@ -117,7 +117,7 @@ Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binár
 - [x] M5.3 Paridade Python × Rust: corpus 100/100 (38 de política em Rust puro, 62 de gancho pela delegação) e `ferramentas/paridade_cli.py` 21/21; jobs `paridade` no CI (096435a, 40b88c4)
 - [x] M5.4 Matriz de build (`x86_64-unknown-linux-musl`, `x86_64-pc-windows-msvc`) no CI com teste de tamanho < 6 MB e `ferramentas/medir_partida.py` (096435a)
   - [x] Medido aqui (linux-gnu, release): binário 2,3 MB; `politica` p50 2,3 ms / p95 3,0 ms; `status-linha` p50 1,9 ms (Python: 41,6 e 63,1 ms)
-  - [ ] **Pendente de remoto/CI:** build musl e Windows (alvos não instalados nesta máquina; só no CI)
+  - [x] Build musl e Windows no CI (51665601079): musl 5,06 MB e `hook UserPromptSubmit` p50 4,4 ms; Windows 4,68 MB e 15,2 ms (custo de criar processo: lá até a `politica` leva 7,3 ms); correção do `medir_partida.py` (860e990)
   - [x] Aceite `hook` p50 < 10 ms: `UserPromptSubmit` 5,9 ms (p95 7,4), `Stop` 2,2 ms, contra 72 ms no Python; binário glibc 5,0 MB (`ferramentas/medir_partida.py`, 60 execuções)
 - [x] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (16 ok), build release com `systemd-run MemoryMax=2G CPUQuota=100%`, pico 393 MB (41df0c8)
 - [x] Revisão `code-review` (10 achados: 5 importantes, 5 menores) e correção de todos (c2f18bc, 41df0c8, 80cdd7f, 40b88c4)

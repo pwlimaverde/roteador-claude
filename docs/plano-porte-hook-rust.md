@@ -102,7 +102,18 @@ para a CLI inteira.
 ## Critérios do fim do porte e próximos marcos
 
 Atingidos: os 62 casos de gancho em Rust puro; `paridade_cli.py` verde; `hook` sem Jev
-p50 < 10 ms. Falta conferir no CI o binário musl < 6 MB com `ureq` (job `binarios`).
+p50 < 10 ms; binário musl < 6 MB com `ureq`. CI da `dev` (execução 51665601079, todos os
+jobs verdes):
+
+| Alvo | Tamanho | `hook UserPromptSubmit` p50 | `politica` p50 |
+|---|---|---|---|
+| `x86_64-unknown-linux-musl` | 5,06 MB | 4,4 ms | 1,1 ms |
+| `x86_64-pc-windows-msvc` | 4,68 MB | 15,2 ms | 7,3 ms |
+
+No Windows, até a `politica`, que quase não faz nada, leva 7,3 ms: é o custo de criar
+processo no runner. O critério de 10 ms foi definido e medido no Linux e não foi mudado.
+Se o PC Windows passar de 10 ms, a causa provável é a criação do processo, e não o
+motor.
 
 Depois disso, o `hooks/hooks.json` troca para `${CLAUDE_PLUGIN_ROOT}/bin/roteador hook`
 (M5.5, segunda etapa, com aprovação do dono) e começa a contar o prazo do M5.6. O
