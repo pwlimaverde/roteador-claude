@@ -8,8 +8,10 @@ pub mod interno;
 pub mod json;
 pub mod mascarar;
 pub mod politica;
+pub mod pyjson;
 pub mod tarefas;
 pub mod tempo;
+pub mod texto;
 
 /// Versão do motor gravada no log (`versao_motor`).
 pub const VERSAO_MOTOR: &str = env!("CARGO_PKG_VERSION");

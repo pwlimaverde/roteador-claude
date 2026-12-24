@@ -1,8 +1,9 @@
 """Paridade Python x Rust dos comandos de linha de comando (plano 49, M5.3).
 
 O corpus (`corpus.py`) cobre `politica` e `hook`; este script cobre o resto do que o
-binário Rust já faz sozinho: `tarefa`, `modo`, `status-linha`, `mascarar` e os
-casos de `falha` da política. Cada caso roda nos dois motores, cada um sobre uma
+binário Rust já faz sozinho: `tarefa`, `modo`, `status-linha`, `mascarar`, os
+casos de `falha` da política, `execucao` (menos `verificar`, que consulta git e GitHub)
+e `config migrar`. Cada caso roda nos dois motores, cada um sobre uma
 cópia idêntica do mesmo estado, e compara código de saída, stdout, stderr e os
 arquivos de estado depois (sem os campos de horário).
 
@@ -52,6 +53,20 @@ def montar(base: Path) -> None:
     (estado / "tarefas" / "indice.json").write_text(json.dumps(indice, ensure_ascii=False), encoding="utf-8")
     (estado / "sessoes" / "s1.json").write_text(json.dumps({"status": "roteador: rotina → Backend"}),
                                                 encoding="utf-8")
+    # Duas execuções: uma em andamento (com tarefa) e uma aguardando o dono, sem tarefa.
+    (estado / "execucao").mkdir()
+    execucoes = {
+        "exec-a": {"slug": "exec-a", "tarefa_id": "T-20261224-0002", "pedido": "corrige o login",
+                   "branch": "feature/login", "passo_concluido": "push", "proximo_passo": "ci_branch",
+                   "tentativas_ci": 3, "runs": {"ci_branch": None, "ci_dev": None, "deploy_dev": None},
+                   "pendencias": ["revisar o teste"], "subagente": {"tipo": "Backend Specialist", "id": None,
+                   "modelo": "sonnet"}, "situacao": "em_andamento", "criado_em": agora, "atualizado_em": agora},
+        "exec-b": {"slug": "exec-b", "tarefa_id": None, "pedido": "documenta o deploy", "branch": "docs/deploy",
+                   "passo_concluido": "relatorio", "proximo_passo": None, "subagente": {"tipo": None},
+                   "situacao": "aguardando_dono", "criado_em": agora, "atualizado_em": agora},
+    }
+    for slug, dado in execucoes.items():
+        (estado / "execucao" / f"{slug}.json").write_text(json.dumps(dado, ensure_ascii=False), encoding="utf-8")
 
 
 CONFIG_DADOS = json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -80,6 +95,32 @@ CASOS: list[tuple[str, list[str], str, dict | None]] = [
      json.dumps({"config": CONFIG_DADOS, "falha": "http_500", "skill_forcada": "code-review"}), None),
     ("politica falha com fase", ["politica"],
      json.dumps({"config": CONFIG_DADOS, "falha": "timeout", "fase_skill": "prevc-planning"}), None),
+    ("execucao iniciar nova", ["execucao", "iniciar", "nova-tela", "--pedido", "cria a tela token=abc123",
+                               "--branch", "feature/tela", "--tarefa", "T-20261224-0001", "--fase", "E"], "", None),
+    ("execucao iniciar existente", ["execucao", "iniciar", "exec-a", "--branch", "outra"], "", None),
+    ("execucao iniciar slug inválido", ["execucao", "iniciar", "Slug_Ruim", "--branch", "x"], "", None),
+    ("execucao iniciar tarefa inválida", ["execucao", "iniciar", "nova", "--branch", "x", "--tarefa", "T-1"], "", None),
+    ("execucao iniciar sem branch", ["execucao", "iniciar", "nova"], "", None),
+    ("execucao passo ci", ["execucao", "passo", "exec-a", "ci_branch", "--run-ci-branch", "123", "--sha", "abc",
+                           "--pendencia", "senha=xyz", "--pendencia", "outra"], "", None),
+    ("execucao passo relatorio", ["execucao", "passo", "exec-a", "relatorio"], "", None),
+    ("execucao passo bloqueia", ["execucao", "passo", "exec-a", "ci_branch", "--tentativa-ci"], "", None),
+    ("execucao passo recua", ["execucao", "passo", "exec-a", "planejado", "--limpar-pendencias",
+                              "--review-sha", "r1", "--achados-abertos", "2", "--situacao", "bloqueado"], "", None),
+    ("execucao passo inexistente", ["execucao", "passo", "nada", "push"], "", None),
+    ("execucao passo inválido", ["execucao", "passo", "exec-a", "voar"], "", None),
+    ("execucao status um", ["execucao", "status", "exec-a"], "", None),
+    ("execucao status todos", ["execucao", "status"], "", None),
+    ("execucao status inexistente", ["execucao", "status", "nada"], "", None),
+    ("execucao pendentes", ["execucao", "pendentes"], "", None),
+    ("execucao grupo", ["execucao", "grupo", "exec-a", "lote-1", "--especialista", "Backend Specialist"], "", None),
+    ("execucao grupo inválido", ["execucao", "grupo", "exec-a", "Lote"], "", None),
+    ("execucao retomada", ["execucao", "retomada", "exec-a", "--especialista", "Bug Fixer", "--sessao", "s9",
+                           "--subagente-id", "ag1"], "", None),
+    ("execucao migrar-tarefas", ["execucao", "migrar-tarefas"], "", None),
+    ("execucao sem comando", ["execucao"], "", None),
+    ("config migrar", ["config", "migrar"], "", None),
+    ("config sem ação", ["config"], "", None),
 ]
 
 
@@ -105,13 +146,13 @@ def rodar(motor: list[str], args: list[str], stdin: str, extra: dict | None, bas
     }
     feito = subprocess.run(motor + args, input=stdin.encode(), capture_output=True, timeout=30, check=False,
                            env=ambiente, cwd=base / "proj")
-    saida = RE_HORARIO.sub("<horario>", feito.stdout.decode("utf-8", "replace"))
+    saida = RE_HORARIO.sub("<horario>", feito.stdout.decode("utf-8", "replace")).replace(str(base), "<base>")
     # A idade relativa ("há 3 h") depende do relógio; os dois motores rodam no mesmo segundo,
     # mas um caso pode cruzar a virada do minuto.
     saida = re.sub(r"há \d+ (min|h|d)", r"há N \1", saida)
     if args[:1] == ["politica"]:
         saida = json.dumps(json.loads(saida or "null"), sort_keys=True, ensure_ascii=False)
-    return {"codigo": feito.returncode, "stdout": saida, "stderr": feito.stderr.decode("utf-8", "replace").strip(),
+    return {"codigo": feito.returncode, "stdout": saida, "stderr": feito.stderr.decode("utf-8", "replace").replace(str(base), "<base>").strip(),
             "estado": fotografar(estado)}
 
 
@@ -129,6 +170,10 @@ def main() -> int:
         # O texto do erro de transição é o mesmo; o Python o leva como exceção, o Rust como
         # mensagem: compara-se só o código de saída e o estado nesse caso.
         if py["codigo"] != 0 and rs["codigo"] != 0 and args[:2] == ["tarefa", "fechar"]:
+            py["stderr"] = rs["stderr"] = ""
+        # Erro de uso (código 2): o texto do `argparse` cita o nome do programa e as opções;
+        # compara-se só o código e o estado.
+        if py["codigo"] == rs["codigo"] == 2:
             py["stderr"] = rs["stderr"] = ""
         if py == rs:
             continue

@@ -12,7 +12,7 @@ fn var(nome: &str) -> Option<PathBuf> {
     if valor.is_empty() {
         return None;
     }
-    Some(expandir_til(valor))
+    Some(expandir_til(valor).components().collect())
 }
 
 fn expandir_til(valor: &str) -> PathBuf {
@@ -37,10 +37,56 @@ fn expandir_til(valor: &str) -> PathBuf {
 
 pub struct Caminhos {
     pub projeto: PathBuf,
+    /// `ROTEADOR_HOME` (padrão `<projeto>/.claude`).
+    pub home: PathBuf,
     pub estado: PathBuf,
     pub config: Option<PathBuf>,
     pub tarefas: PathBuf,
     pub continuidade: PathBuf,
+    /// `ROTEADOR_RAIZ` (padrão: o projeto).
+    pub raiz: PathBuf,
+    /// `ROTEADOR_CATALOGO` (padrão `<raiz>/.context`).
+    pub catalogo: PathBuf,
+    /// `ROTEADOR_RAIZ_REPOSITORIO` (padrão: a raiz git do projeto, senão o projeto).
+    pub raiz_repositorio: PathBuf,
+    /// `ROTEADOR_EXECUCAO_DIR` (padrão `<estado>/execucao`).
+    pub execucao: PathBuf,
+    /// `CLAUDE_CONFIG_DIR` (padrão `~/.claude`).
+    pub claude_usuario: PathBuf,
+}
+
+/// Primeira pasta, de `pasta` para cima, que tem `.git` (o `_raiz_git` de `entrada.py`).
+fn raiz_git(pasta: &Path) -> Option<PathBuf> {
+    pasta
+        .ancestors()
+        .find(|p| p.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+impl Caminhos {
+    /// Variáveis que o `preparar_ambiente` do Python deixa no ambiente dos filhos
+    /// (`notificar_cmd`, `claude -p`, comandos do `execucao`): os caminhos resolvidos.
+    pub fn ambiente_filho(&self) -> Vec<(String, String)> {
+        let mut vars = vec![
+            ("ROTEADOR_HOME", &self.home),
+            ("ROTEADOR_ESTADO", &self.estado),
+            ("ROTEADOR_RAIZ", &self.raiz),
+            ("ROTEADOR_RAIZ_REPOSITORIO", &self.raiz_repositorio),
+        ]
+        .into_iter()
+        .filter(|(nome, _)| env::var(nome).map(|v| v.trim().is_empty()).unwrap_or(true))
+        .map(|(nome, p)| (nome.to_string(), p.to_string_lossy().into_owned()))
+        .collect::<Vec<_>>();
+        if env::var("ROTEADOR_CONFIG")
+            .map(|v| v.trim().is_empty())
+            .unwrap_or(true)
+        {
+            if let Some(cfg) = &self.config {
+                vars.push(("ROTEADOR_CONFIG".into(), cfg.to_string_lossy().into_owned()));
+            }
+        }
+        vars
+    }
 }
 
 /// Pasta do plugin: o binário fica em `<raiz>/bin/`.
@@ -81,12 +127,23 @@ pub fn resolver() -> Caminhos {
     });
     let continuidade =
         var("ROTEADOR_CONTINUIDADE_DIR").unwrap_or_else(|| usuario.join("roteador-continuidade"));
+    let raiz = var("ROTEADOR_RAIZ").unwrap_or_else(|| projeto.clone());
+    let catalogo = var("ROTEADOR_CATALOGO").unwrap_or_else(|| raiz.join(".context"));
+    let raiz_repositorio = var("ROTEADOR_RAIZ_REPOSITORIO")
+        .unwrap_or_else(|| raiz_git(&projeto).unwrap_or_else(|| projeto.clone()));
+    let execucao = var("ROTEADOR_EXECUCAO_DIR").unwrap_or_else(|| estado.join("execucao"));
     Caminhos {
         projeto,
+        home,
         estado,
         config,
         tarefas,
         continuidade,
+        raiz,
+        catalogo,
+        raiz_repositorio,
+        execucao,
+        claude_usuario: usuario,
     }
 }
 

@@ -239,9 +239,10 @@ pub fn decidir(config: &Value, respostas: &Value, e: &Entrada<'_>) -> Map<String
             }
         }
     }
-    d.insert("modelo".into(), modelo_do_nivel(config, &nivel));
+    // Mesma ordem de chaves do Python (o log JSONL fica trocável byte a byte).
     d.insert("nivel_final".into(), json!(nivel));
     d.insert("escalada".into(), escalada);
+    d.insert("modelo".into(), modelo_do_nivel(config, &nivel));
 
     // Skill.
     let r_skill = campo(respostas, "skill");
@@ -364,8 +365,8 @@ pub fn decisao_de_falha(
     };
     let mut d = Map::new();
     d.insert("falha".into(), motivo.clone());
-    d.insert("modelo".into(), modelo_do_nivel(config, &nivel));
     d.insert("nivel_final".into(), json!(nivel));
+    d.insert("modelo".into(), modelo_do_nivel(config, &nivel));
     d.insert("especialista".into(), json!("general-purpose"));
     d.insert(
         "skill".into(),

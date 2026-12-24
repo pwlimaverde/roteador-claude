@@ -1,17 +1,22 @@
 //! CLI do roteador (plano 49, fase 5).
 //!
-//! Portados para Rust: `politica` (paridade no corpus, `ferramentas/corpus.py`),
-//! `tarefa`, `modo`, `status-linha` e `mascarar` (paridade em
-//! `ferramentas/paridade_cli.py`) e `versao`. O `hook` é nativo só no que não tem
-//! efeito colateral (kill switch, evento sem nome, evento fora da lista); os demais
-//! eventos e os comandos `execucao`, `verificar`, `instalar` e `config` vão ao motor
-//! Python (`python/entrada.py`) com o mesmo stdin, até o porte completo
-//! (`docs/plano-porte-hook-rust.md`).
+//! Nativos em Rust: `hook` (todos os eventos: roteador + continuidade, sem o motor
+//! Python), `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`,
+//! `config migrar` e `versao`. Ainda vão ao motor Python (`python/entrada.py`), com o
+//! mesmo stdin: `verificar` (agendador da continuidade) e `instalar`
+//! (ver `docs/plano-porte-hook-rust.md`, passo H7).
 
 mod armazem;
 mod caminhos;
+mod catalogo;
+mod classificador;
+mod continuidade;
+mod execucao;
+mod relogio;
+mod roteador;
 mod status;
 mod tarefa;
+mod tarefas;
 
 use clap::{Parser, Subcommand};
 use roteador_nucleo::{config, mascarar::mascarar, politica};
@@ -19,6 +24,8 @@ use serde_json::{json, Value};
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::OnceLock;
+use std::time::Instant;
 
 pub const VERSAO_MOTOR: &str = env!("CARGO_PKG_VERSION");
 
@@ -49,14 +56,23 @@ enum Comando {
     Mascarar,
     /// Versão do motor.
     Versao,
-    /// Gancho do Claude Code (JSON do evento no stdin). Nativo para o que não tem efeito
-    /// colateral; o resto vai ao motor Python com o mesmo stdin.
+    /// Gancho do Claude Code (JSON do evento no stdin): roteador e continuidade.
     Hook {
         /// Ignorados (o Python também os ignora); um erro de argumento sairia com 2 e bloquearia.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         _resto: Vec<String>,
     },
-    /// Comandos ainda servidos pelo motor Python (execucao, verificar, instalar, config).
+    /// Estado da execução ponta a ponta (mesmos subcomandos de `execucao.py`).
+    Execucao {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// `config migrar`: grava a configuração v2 no lugar da v1 (backup `.v1.bak`).
+    Config {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Comandos ainda servidos pelo motor Python (verificar, instalar).
     #[command(external_subcommand)]
     Delegado(Vec<String>),
 }
@@ -192,62 +208,193 @@ fn desligado() -> bool {
     base.is_some_and(|b| b.join("roteador-desligado").exists())
 }
 
-/// `hook`: nativo no kill switch, no evento sem nome e no evento fora da lista (nada a
-/// fazer, sem tocar em estado); os demais vão ao Python com o stdin já lido. JSON que o
-/// `serde_json` recusa (o Python aceita surrogates soltos, `NaN`, UTF-8 inválido) também
-/// vai ao Python, para não perder o evento.
+/// Troca escapes `\\uD800`–`\\uDFFF` soltos (que o `json` do Python aceita e o `serde_json`
+/// recusa) por `\\uFFFD`, para o evento não se perder (D50).
+fn sem_surrogates_soltos(texto: &str) -> String {
+    let re = regex::Regex::new(
+        r"(\\*)\\u([dD][89abAB][0-9a-fA-F]{2})(\\u[dD][c-fC-F][0-9a-fA-F]{2})?|(\\*)\\u([dD][c-fC-F][0-9a-fA-F]{2})",
+    );
+    let Ok(re) = re else {
+        return texto.to_string();
+    };
+    re.replace_all(texto, |m: &regex::Captures<'_>| {
+        let inteiro = m.get(0).map(|g| g.as_str()).unwrap_or("");
+        // Número ímpar de barras antes do `\u` = a barra do escape é literal; par = é escape.
+        let barras = m.get(1).or(m.get(4)).map(|g| g.as_str().len()).unwrap_or(0);
+        let par_valido = m.get(3).is_some();
+        if barras % 2 == 1 || par_valido {
+            return inteiro.to_string();
+        }
+        let prefixo = "\\".repeat(barras);
+        format!("{prefixo}\\ufffd")
+    })
+    .into_owned()
+}
+
+/// JSON do evento como o `_ler_stdin` do Python: UTF-8 com troca, objeto ou vazio.
+fn ler_evento() -> Value {
+    let mut bruto = Vec::new();
+    // Terminal: evento vazio (como o `_ler_stdin` do Python), em vez de esperar o Ctrl-D.
+    if std::io::stdin().is_terminal() {
+        return json!({});
+    }
+    let _ = std::io::stdin().read_to_end(&mut bruto);
+    let texto = String::from_utf8_lossy(&bruto);
+    if texto.trim().is_empty() {
+        return json!({});
+    }
+    let lido = serde_json::from_str::<Value>(&texto)
+        .or_else(|_| serde_json::from_str::<Value>(&sem_surrogates_soltos(&texto)));
+    match lido {
+        Ok(v @ Value::Object(_)) => v,
+        _ => json!({}),
+    }
+}
+
+fn inicio() -> Instant {
+    static INICIO: OnceLock<Instant> = OnceLock::new();
+    *INICIO.get_or_init(Instant::now)
+}
+
+/// Junta as saídas `hookSpecificOutput` (contexto concatenado, demais campos do último).
+fn juntar_saidas(saidas: &[Option<Value>]) -> Option<Value> {
+    let mut final_ = serde_json::Map::new();
+    let mut contextos: Vec<String> = Vec::new();
+    for saida in saidas.iter().flatten() {
+        let Some(esp) = saida.get("hookSpecificOutput").and_then(Value::as_object) else {
+            continue;
+        };
+        if let Some(ctx) = esp
+            .get("additionalContext")
+            .filter(|c| roteador_nucleo::json::verdadeiro(c))
+        {
+            contextos.push(roteador_nucleo::json::texto_py(ctx));
+        }
+        for (k, v) in esp {
+            if k != "additionalContext" {
+                final_.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    if !contextos.is_empty() {
+        final_.insert("additionalContext".into(), json!(contextos.join("\n\n")));
+    }
+    let tem_contexto = final_
+        .get("additionalContext")
+        .is_some_and(roteador_nucleo::json::verdadeiro);
+    (tem_contexto || final_.len() > 1).then(|| json!({"hookSpecificOutput": final_}))
+}
+
+/// Equivalente ao `except Exception: pass` do `tratar_evento` do Python: com
+/// `panic = "abort"` não há `catch_unwind`, mas o gancho de pânico roda antes do abort.
+/// Registra o erro no `log.jsonl` da continuidade e sai com 0, sem saída (o stdout só é
+/// escrito no fim do evento), para nunca derrubar a sessão.
+fn instalar_guarda_de_panico(evento: &str) {
+    let evento = evento.to_string();
+    std::panic::set_hook(Box::new(move |info| {
+        // Um segundo pânico dentro deste gancho abortaria; o registro é o melhor esforço.
+        let local = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        let c = caminhos::resolver();
+        continuidade::Continuidade::nova(&c).registrar_log(
+            "erro_interno",
+            &[("gancho", json!(evento)), ("local", json!(local))],
+        );
+        std::process::exit(0);
+    }));
+}
+
+/// `hook`: todos os eventos em Rust (o `tratar_evento` do Python). Nunca derruba a
+/// sessão: só o `FileChanged` com despertar sai com 2.
 fn comando_hook() -> i32 {
     if desligado() {
         return 0;
     }
-    let mut bruto = Vec::new();
-    // Terminal: evento vazio (como o `_ler_stdin` do Python), em vez de esperar o Ctrl-D.
-    if !std::io::stdin().is_terminal() {
-        let _ = std::io::stdin().read_to_end(&mut bruto);
-    }
-    let vazio = bruto.iter().all(u8::is_ascii_whitespace);
-    let nome = match serde_json::from_slice::<Value>(&bruto) {
-        Ok(Value::Object(m)) => m.get("hook_event_name").cloned().unwrap_or(Value::Null),
-        Ok(_) => Value::Null,
-        Err(_) if vazio => Value::Null,
-        Err(_) => {
-            // Sem o JSON, o nome vem do texto bruto: um `FileChanged` não pode perder o 2.
-            let texto = String::from_utf8_lossy(&bruto);
-            let filechanged = regex::Regex::new(r#""hook_event_name"\s*:\s*"FileChanged""#)
-                .is_ok_and(|r| r.is_match(&texto));
-            let evento = filechanged.then_some("FileChanged");
-            return codigo_do_gancho(evento, delegar_com(&["hook".to_string()], Some(&bruto)));
-        }
-    };
+    let entrada = ler_evento();
+    let nome = entrada
+        .get("hook_event_name")
+        .cloned()
+        .unwrap_or(Value::Null);
     if !roteador_nucleo::json::verdadeiro(&nome) {
         eprintln!("uso: roteador hook < JSON do evento do Claude Code");
         return 0;
     }
-    match nome.as_str() {
-        Some(e) if EVENTOS.contains(&e) => {
-            codigo_do_gancho(Some(e), delegar_com(&["hook".to_string()], Some(&bruto)))
-        }
-        _ => 0,
+    let evento = nome.as_str().unwrap_or("");
+    if !EVENTOS.contains(&evento) {
+        return 0;
     }
+    instalar_guarda_de_panico(evento);
+    let c = caminhos::resolver();
+    let (codigo, saida, aviso) = if evento == "UserPromptSubmit" {
+        let saida_r = roteador::gancho(&c, &entrada, inicio());
+        let (_, saida_c, _) = continuidade::Continuidade::nova(&c).gancho(&entrada);
+        (0, juntar_saidas(&[saida_r, saida_c]), None)
+    } else {
+        continuidade::Continuidade::nova(&c).gancho(&entrada)
+    };
+    if let Some(texto) = aviso {
+        let mut err = std::io::stderr();
+        let _ = err.write_all(texto.as_bytes());
+        let _ = err.flush();
+    }
+    if let Some(s) = saida {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(roteador_nucleo::pyjson::compacto(&s).as_bytes());
+        let _ = out.flush();
+    }
+    codigo_do_gancho(evento, codigo)
+}
+
+/// `config migrar` (o `comando_config` do Python).
+fn comando_config(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) != Some("migrar") {
+        eprintln!("uso: entrada.py config migrar");
+        return 2;
+    }
+    let c = caminhos::resolver();
+    let arquivo = c
+        .config
+        .clone()
+        .unwrap_or_else(|| c.home.join("roteador.config.json"));
+    let dados = match std::fs::read_to_string(&arquivo)
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
+    {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("erro: {e}");
+            return 1;
+        }
+    };
+    let atual = config::VERSAO_ATUAL;
+    if config::versao(&dados) >= atual {
+        println!("{}: já está na v{atual}", arquivo.display());
+        return 0;
+    }
+    roteador::migrar_config_no_arquivo(&arquivo, &dados);
+    let nome = arquivo.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    println!(
+        "{}: migrada para a v{atual} (backup em {nome}.v1.bak)",
+        arquivo.display()
+    );
+    0
 }
 
 /// Contrato do gancho: só o `FileChanged` sai com 2 (despertar); qualquer outro código
-/// vira 0 (um 2 do interpretador bloquearia o prompt ou a ferramenta).
-fn codigo_do_gancho(evento: Option<&str>, codigo: i32) -> i32 {
-    if codigo == 2 && evento == Some("FileChanged") {
+/// vira 0 (um 2 bloquearia o prompt ou a ferramenta).
+fn codigo_do_gancho(evento: &str, codigo: i32) -> i32 {
+    if codigo == 2 && evento == "FileChanged" {
         2
     } else {
         0
     }
 }
 
-/// Repassa o comando ao motor Python, com o mesmo stdin. Um gancho nunca derruba a sessão.
+/// Repassa ao motor Python, com o mesmo stdin, um comando ainda não portado
+/// (`verificar`, `instalar`; ver `docs/plano-porte-hook-rust.md`, passo H7).
 fn delegar(args: &[String]) -> i32 {
-    delegar_com(args, None)
-}
-
-fn delegar_com(args: &[String], stdin: Option<&[u8]>) -> i32 {
-    let gancho = args.first().map(String::as_str) == Some("hook");
     // `ROTEADOR_PYTHON` é a PASTA do pacote Python (contrato de `hooks/caminhos.py`,
     // herdado pelos ganchos e pelo agendador), nunca o interpretador.
     let pasta = |nome: &str| {
@@ -268,7 +415,7 @@ fn delegar_com(args: &[String], stdin: Option<&[u8]>) -> i32 {
             "roteador: motor Python não encontrado para `{}`",
             args.join(" ")
         );
-        return if gancho { 0 } else { 2 };
+        return 2;
     };
     let interpretador = std::env::var("ROTEADOR_PYTHON_BIN")
         .ok()
@@ -280,32 +427,19 @@ fn delegar_com(args: &[String], stdin: Option<&[u8]>) -> i32 {
                 "python3".into()
             }
         });
-    let mut comando = Command::new(interpretador);
-    comando
+    let estado = Command::new(interpretador)
         .arg("-I")
         .arg(script)
         .args(args)
+        .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    let estado = match stdin {
-        None => comando.stdin(Stdio::inherit()).status(),
-        Some(bytes) => comando.stdin(Stdio::piped()).spawn().and_then(|mut filho| {
-            if let Some(mut entrada) = filho.stdin.take() {
-                // Erro de escrita (filho saiu cedo) não impede colher o código de saída.
-                let _ = entrada.write_all(bytes);
-            }
-            filho.wait()
-        }),
-    };
+        .stderr(Stdio::inherit())
+        .status();
     match estado {
-        Ok(s) => s.code().unwrap_or(if gancho { 0 } else { 1 }),
+        Ok(s) => s.code().unwrap_or(1),
         Err(erro) => {
             eprintln!("roteador: falha ao chamar o motor Python: {erro}");
-            if gancho {
-                0
-            } else {
-                2
-            }
+            2
         }
     }
 }
@@ -363,11 +497,14 @@ fn executar(cli: Cli) -> i32 {
             0
         }
         Comando::Hook { .. } => comando_hook(),
+        Comando::Execucao { args } => execucao::main(&caminhos::resolver(), &args),
+        Comando::Config { args } => comando_config(&args),
         Comando::Delegado(args) => delegar(&args),
     }
 }
 
 fn main() -> ExitCode {
+    let _ = inicio();
     let codigo = executar(Cli::parse());
     ExitCode::from(u8::try_from(codigo.clamp(0, 255)).unwrap_or(1))
 }

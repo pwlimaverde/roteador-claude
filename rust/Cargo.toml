@@ -18,6 +18,12 @@ serde_json = { version = "1.0.157", features = ["preserve_order"] }
 regex = { version = "1.12.3", default-features = false, features = ["std", "unicode", "perf"] }
 thiserror = "2.0.18"
 clap = { version = "4", features = ["derive"] }
+# Fuso local e IANA (`hora_local`, `reset_do_texto`): lê o tzdb do sistema (ver D48).
+jiff = "1.1.1"
+# Cliente HTTP do classificador (H5): síncrono, sem tokio; rustls com o provedor `ring`
+# (sem o `aws-lc-rs` padrão, que pede cmake e pesa no musl; ver `docs/libs/ureq.md`).
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
