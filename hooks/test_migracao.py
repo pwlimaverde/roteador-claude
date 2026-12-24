@@ -69,8 +69,10 @@ class TesteKillSwitch(unittest.TestCase):
         self.assertEqual(feito.stdout, b"")
 
     def test_variavel_desliga_o_gancho_e_o_verificador(self):
-        feito = self._rodar(["hook"], "{}", ROTEADOR_DESLIGADO="1")
+        evento = json.dumps({"hook_event_name": "SessionStart", "session_id": "k3", "cwd": str(apoio_testes.PROJETO)})
+        feito = self._rodar(["hook"], evento, ROTEADOR_DESLIGADO="1")
         self.assertEqual((feito.returncode, feito.stdout), (0, b""))
+        self.assertIn(b"hookSpecificOutput", self._rodar(["hook"], evento, ROTEADOR_DESLIGADO="0").stdout)
         feito = self._rodar(["verificar", "--seco"], "", ROTEADOR_DESLIGADO="sim")
         self.assertEqual(feito.returncode, 0)
         self.assertIn(b"desligado", feito.stderr)
@@ -98,9 +100,9 @@ class TesteTransformacoes(unittest.TestCase):
         novo, _ = troca.tirar_legados(_troca_legado({"hooks": LEGADO["global"]["hooks"]}))
         self.assertNotIn("hooks", novo)
 
-    def test_projeto_habilita_o_plugin(self):
-        novo, removidos = troca.settings_projeto_novo(_troca_legado(LEGADO["projeto"]), Path("/plug"))
-        self.assertEqual(removidos, 2)
+    def test_local_habilita_o_plugin(self):
+        novo = troca.settings_local_novo({"permissions": {"allow": ["Bash(ls)"]}}, Path("/plug"))
+        self.assertEqual(novo["permissions"], {"allow": ["Bash(ls)"]})
         self.assertEqual(novo["enabledPlugins"], {"roteador@roteador-claude": True})
         self.assertEqual(novo["extraKnownMarketplaces"]["roteador-claude"]["source"],
                          {"source": "directory", "path": "/plug"})
@@ -113,6 +115,13 @@ class TesteTransformacoes(unittest.TestCase):
         self.assertEqual(nova.count("KillMode=process"), 1)
         self.assertIn("TimeoutStartSec=5h", nova)
         self.assertEqual(troca.unit_nova(nova, Path("/plug"), Path("/proj")), nova)  # idempotente
+
+    def test_unit_com_varios_execstart_fica_com_um(self):
+        texto = UNIT.replace("ExecStart=/usr/bin/python3", "ExecStart=\nExecStart=/usr/bin/python3") + \
+            "ExecStart=/bin/true\n"
+        nova = troca.unit_nova(texto, Path("/plug"), Path("/proj"))
+        self.assertEqual(nova.count("ExecStart="), 1)
+        self.assertEqual(nova.count("KillMode="), 1)
 
     def test_diff_esconde_env_e_segredos(self):
         texto = troca.texto_json({"env": {"TYPESAFE_API_KEY": "valor-secreto-123"}, "x": "token=abc123"})
@@ -132,17 +141,24 @@ class TesteScript(unittest.TestCase):
         self.claude.mkdir()
         self.glob = self.claude / "settings.json"
         self.proj = self.projeto / ".claude" / "settings.json"
+        self.local = self.projeto / ".claude" / "settings.local.json"
         self.unit = self.tmp / "roteador-continuidade.service"
+        self.claude_json = self.tmp / "claude.json"
         self.glob.write_text(troca.texto_json(_troca_legado({"env": {"X": "1"}, **LEGADO["global"]})),
                              encoding="utf-8")
         os.chmod(self.glob, 0o600)
         self.proj.write_text(troca.texto_json(_troca_legado(LEGADO["projeto"])), encoding="utf-8")
         self.unit.write_text(UNIT, encoding="utf-8")
+        self.confiar(True)
         self.antes = {p: _sha(p) for p in (self.glob, self.proj, self.unit)}
         self.env = {"CLAUDE_CONFIG_DIR": str(self.claude), "ROTEADOR_CONTINUIDADE_DIR": str(self.tmp / "cont")}
         self.velho = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         self.addCleanup(self._restaurar_env)
+
+    def confiar(self, sim: bool):
+        projetos = {str(self.projeto.resolve()): {"hasTrustDialogAccepted": sim}}
+        self.claude_json.write_text(json.dumps({"projects": projetos}), encoding="utf-8")
 
     def _restaurar_env(self):
         for k, v in self.velho.items():
@@ -155,11 +171,12 @@ class TesteScript(unittest.TestCase):
         saida, erro = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(saida), contextlib.redirect_stderr(erro):
             codigo = troca.main(["--projeto", str(self.projeto), "--unit", str(self.unit), "--sem-recarregar",
-                                 *args])
+                                 "--claude-json", str(self.claude_json), *args])
         return codigo, saida.getvalue() + erro.getvalue()
 
     def _intacto(self):
         self.assertEqual({p: _sha(p) for p in self.antes}, self.antes)
+        self.assertFalse(self.local.exists())
 
     def test_seco_nao_grava_nada(self):
         codigo, saida = self._rodar()
@@ -174,6 +191,9 @@ class TesteScript(unittest.TestCase):
         self.assertEqual(codigo, 0, saida)
         self.assertNotIn("hooks", json.loads(self.glob.read_text(encoding="utf-8")))
         self.assertEqual(self.glob.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(troca.contar_legados(json.loads(self.proj.read_text(encoding="utf-8"))), 0)
+        local = json.loads(self.local.read_text(encoding="utf-8"))
+        self.assertTrue(local["enabledPlugins"]["roteador@roteador-claude"])
         self.assertIn("entrada.py verificar", self.unit.read_text(encoding="utf-8"))
         self.assertFalse((self.claude / "roteador-desligado").exists())
         backup = troca.ultimo_backup(self.claude / "roteador-troca-backups")
@@ -181,8 +201,26 @@ class TesteScript(unittest.TestCase):
         # Segunda vez: nada a mudar, nenhum backup novo.
         self.assertIn("nada a mudar", self._rodar("--aplicar")[1])
         self.assertEqual(len(list((self.claude / "roteador-troca-backups").iterdir())), 1)
-        codigo, _ = self._rodar("--reverter")
-        self.assertEqual(codigo, 0)
+        codigo, saida = self._rodar("--reverter")
+        self.assertEqual(codigo, 0, saida)
+        self._intacto()
+
+    def test_settings_rastreado_com_ganchos_bloqueia(self):
+        subprocess.run(["git", "-C", str(self.projeto), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(self.projeto), "add", ".claude/settings.json"], check=True)
+        codigo, saida = self._rodar("--aplicar")
+        self.assertEqual(codigo, 1)
+        self.assertIn("rastreado no git", saida)
+        self._intacto()
+        self.assertIn("AVISO", self._rodar()[1])  # o seco avisa e não falha
+        codigo, saida = self._rodar("--aplicar", "--editar-rastreado")
+        self.assertEqual(codigo, 0, saida)
+
+    def test_recusa_pasta_nao_confiavel(self):
+        self.confiar(False)
+        codigo, saida = self._rodar("--aplicar")
+        self.assertEqual(codigo, 1)
+        self.assertIn("confiável", saida)
         self._intacto()
 
     def test_recusa_com_retomada_em_curso(self):
@@ -194,6 +232,7 @@ class TesteScript(unittest.TestCase):
         self.assertEqual(codigo, 1)
         self.assertIn("s9", saida)
         self._intacto()
+        self.assertFalse((self.claude / "roteador-desligado").exists())
 
     def test_erro_no_meio_restaura_o_backup(self):
         original = troca.gravar_atomico
@@ -214,6 +253,41 @@ class TesteScript(unittest.TestCase):
         self._intacto()
         self.assertFalse((self.claude / "roteador-desligado").exists())
 
+    def test_falha_no_backup_nao_deixa_o_kill_switch_ligado(self):
+        original = troca.fazer_backup
+        troca.fazer_backup = lambda a, m: (_ for _ in ()).throw(OSError("sem permissão (simulado)"))
+        self.addCleanup(setattr, troca, "fazer_backup", original)
+        self.assertEqual(self._rodar("--aplicar")[0], 1)
+        self.assertFalse((self.claude / "roteador-desligado").exists())
+        self._intacto()
+
+    def test_reverter_recusa_arquivo_mudado_depois(self):
+        self.assertEqual(self._rodar("--aplicar")[0], 0)
+        dados = json.loads(self.glob.read_text(encoding="utf-8"))
+        dados["novidade"] = True
+        self.glob.write_text(troca.texto_json(dados), encoding="utf-8")
+        codigo, saida = self._rodar("--reverter")
+        self.assertEqual(codigo, 1)
+        self.assertIn("mudaram depois da troca", saida)
+        self.assertIn("novidade", self.glob.read_text(encoding="utf-8"))  # nada restaurado
+        self.assertEqual(self._rodar("--reverter", "--forcar")[0], 0)
+        self._intacto()
+
+    def test_reverter_com_copia_corrompida_nao_toca_em_nada(self):
+        self.assertEqual(self._rodar("--aplicar")[0], 0)
+        backup = troca.ultimo_backup(self.claude / "roteador-troca-backups")
+        depois = {p: _sha(p) for p in (self.glob, self.proj, self.unit)}
+        next(backup.glob("*-roteador-continuidade.service")).write_text("corrompido", encoding="utf-8")
+        codigo, saida = self._rodar("--reverter")
+        self.assertEqual(codigo, 1)
+        self.assertIn("corrompida", saida)
+        self.assertEqual({p: _sha(p) for p in depois}, depois)
+
+    def test_settings_com_outra_formatacao_e_sem_ganchos_nao_e_regravado(self):
+        self.glob.write_text(json.dumps({"env": {"X": "1"}}, indent=4), encoding="utf-8")
+        _, saida = self._rodar()
+        self.assertNotIn(str(self.glob), saida)
+
     def test_kill_switch_que_ja_estava_ligado_continua_ligado(self):
         (self.claude / "roteador-desligado").touch()
         self.assertEqual(self._rodar("--aplicar")[0], 0)
@@ -223,7 +297,7 @@ class TesteScript(unittest.TestCase):
         codigo, saida = self._rodar("--status")
         self.assertEqual(codigo, 0)
         self.assertIn("6 gancho(s) manual(is)", saida)
-        self.assertIn("não habilitado", saida)
+        self.assertIn("confiança da pasta: sim", saida)
 
 
 if __name__ == "__main__":

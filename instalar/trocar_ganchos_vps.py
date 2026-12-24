@@ -7,24 +7,29 @@
 
 O que a troca faz, nesta ordem:
 
-1. Confere o plugin (manifesto, marketplace, `hooks/hooks.json`, `python/entrada.py versao`)
-   e recusa se houver sessão sendo retomada pela continuidade (`--forcar` ignora).
-2. Liga o kill switch (`<CLAUDE_CONFIG_DIR>/roteador-desligado`): o motor novo fica
-   mudo enquanto os arquivos mudam.
-3. Backup (modo 600) do settings global, do settings do projeto e da unit do timer,
-   com `manifesto.json` (caminho e sha256 de cada um).
+1. Pré-condições: plugin completo (`entrada.py versao` responde), pasta do projeto
+   confiável no Claude Code (`hasTrustDialogAccepted` no `.claude.json`; sem ela o
+   marketplace do projeto é ignorado sem aviso), nenhuma sessão `retomando` e o
+   `settings.json` do projeto (rastreado no git) já sem ganchos manuais. `--forcar`
+   ignora a retomada e a confiança; `--editar-rastreado` edita o arquivo rastreado.
+2. Para o timer da continuidade (o verificador antigo não lê o kill switch) e confere
+   de novo que não há retomada; liga o kill switch (`<CLAUDE_CONFIG_DIR>/roteador-desligado`).
+3. Backup (modo 600) de cada arquivo que muda, com `manifesto.json` (caminho, sha256
+   antes e depois, modo, dono).
 4. Settings global: tira os ganchos manuais do roteador e da continuidade (os que
-   chamam `.claude/hooks/roteador.py` ou `.claude/hooks/continuidade.py`). Os demais
-   ganchos e chaves ficam como estão. Tirar ANTES de habilitar o plugin (plano, riscos).
-5. Settings do projeto: tira os mesmos ganchos manuais, troca o `statusLine` por
-   `entrada.py status-linha` e habilita o plugin (`extraKnownMarketplaces` com a pasta
-   do plugin como marketplace local + `enabledPlugins`).
-6. Unit do timer: `ExecStart` passa a `entrada.py verificar`, com `CLAUDE_PROJECT_DIR`
-   do projeto e `KillMode=process` (D11); `systemctl daemon-reload` (`--sem-recarregar`
-   pula).
+   chamam `.claude/hooks/roteador.py` ou `.claude/hooks/continuidade.py`); o resto fica.
+   Sai ANTES de o plugin entrar (plano, riscos: gancho duplicado).
+5. `settings.local.json` do projeto (ignorado pelo git, próprio da máquina): marketplace
+   local (`extraKnownMarketplaces`), `enabledPlugins` e `statusLine` = `entrada.py status-linha`.
+6. Unit do timer: o primeiro `ExecStart` passa a `entrada.py verificar`, com
+   `CLAUDE_PROJECT_DIR` e `KillMode=process` (D11); `daemon-reload` e o timer de volta.
 7. Desliga o kill switch e imprime o checklist de validação (`docs/migracao-vps.md`).
 
-Qualquer erro entre 3 e 6 restaura o backup na hora. Só biblioteca padrão.
+Qualquer erro entre 3 e 6 restaura o backup na hora; se a restauração falhar, o kill
+switch fica LIGADO (o motor novo mudo) e a mensagem diz o que restaurar à mão.
+`--reverter` recusa arquivo mudado depois da troca (`--forcar` restaura assim mesmo).
+`--sem-timer` não toca na unit nem no systemctl; `--sem-recarregar` não chama o
+systemctl (testes). Só biblioteca padrão.
 """
 
 from __future__ import annotations
@@ -49,6 +54,8 @@ PLUGIN = "roteador"
 ARQ_DESLIGADO = "roteador-desligado"
 # Gancho manual do roteador ou da continuidade (caminho do script em `command` ou `args`).
 RE_LEGADO = re.compile(r"[\\/]\.claude[\\/]hooks[\\/](roteador|continuidade)\.py\b")
+RE_ENV_SEGREDO = re.compile(r"^(Environment=\"?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|SENHA|PASSWORD|PASS)[A-Za-z0-9_]*=).*$",
+                            re.M | re.I)
 
 
 class ErroTroca(Exception):
@@ -65,7 +72,12 @@ def kill_switch() -> Path:
     return config_claude() / ARQ_DESLIGADO
 
 
-# ------------------------------------------------------------------ JSON
+def claude_json_padrao() -> Path:
+    base = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    return Path(base).expanduser() / ".claude.json" if base else Path.home() / ".claude.json"
+
+
+# ------------------------------------------------------------------ arquivos
 def ler_json(caminho: Path) -> dict:
     if not caminho.exists():
         return {}
@@ -79,14 +91,30 @@ def texto_json(dados: dict) -> str:
     return json.dumps(dados, ensure_ascii=False, indent=2) + "\n"
 
 
+def _dono_de(caminho: Path) -> tuple[int, int] | None:
+    alvo = caminho if caminho.exists() else caminho.parent
+    try:
+        st = alvo.stat()
+    except OSError:
+        return None
+    return st.st_uid, st.st_gid
+
+
+def _aplicar_dono(caminho: Path, dono: tuple[int, int] | None) -> None:
+    if dono and hasattr(os, "chown") and os.geteuid() == 0:
+        os.chown(caminho, *dono)
+
+
 def gravar_atomico(caminho: Path, texto: str, modo: int | None = None) -> None:
+    """Temporário + `replace`, preservando modo e dono (ou herdando o dono da pasta)."""
     caminho.parent.mkdir(parents=True, exist_ok=True)
+    if modo is None:
+        modo = (caminho.stat().st_mode & 0o777) if caminho.exists() else 0o600
+    dono = _dono_de(caminho)
     tmp = caminho.with_name(f".{caminho.name}.{os.getpid()}.tmp")
     tmp.write_text(texto, encoding="utf-8")
-    if modo is not None:
-        os.chmod(tmp, modo)
-    elif caminho.exists():
-        os.chmod(tmp, caminho.stat().st_mode & 0o777)
+    os.chmod(tmp, modo)
+    _aplicar_dono(tmp, dono)
     os.replace(tmp, caminho)
 
 
@@ -94,10 +122,24 @@ def sha256(caminho: Path) -> str | None:
     return hashlib.sha256(caminho.read_bytes()).hexdigest() if caminho.exists() else None
 
 
+def rastreado_no_git(caminho: Path) -> bool:
+    try:
+        feito = subprocess.run(["git", "-C", str(caminho.parent), "ls-files", "--error-unmatch", caminho.name],
+                               capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return feito.returncode == 0
+
+
 # ------------------------------------------------------------------ ganchos
 def legado(handler: dict) -> bool:
     partes = [str(handler.get("command") or "")] + [str(a) for a in handler.get("args") or []]
     return any(RE_LEGADO.search(p) for p in partes)
+
+
+def contar_legados(settings: dict) -> int:
+    return sum(1 for grupos in (settings.get("hooks") or {}).values() for g in grupos or []
+               for h in g.get("hooks") or [] if legado(h))
 
 
 def tirar_legados(settings: dict) -> tuple[dict, int]:
@@ -128,28 +170,28 @@ def comando_status_linha(plugin: Path) -> str:
     return f'python3 -I "{plugin / "python" / "entrada.py"}" status-linha'
 
 
-def settings_projeto_novo(settings: dict, plugin: Path) -> tuple[dict, int]:
-    novo, removidos = tirar_legados(settings)
+def settings_local_novo(settings: dict, plugin: Path) -> dict:
+    """O que é desta máquina: marketplace local, plugin habilitado e linha de status."""
+    novo = json.loads(json.dumps(settings))
     novo["statusLine"] = {"type": "command", "command": comando_status_linha(plugin), "padding": 0}
     novo.setdefault("extraKnownMarketplaces", {})[MARKETPLACE] = {
         "source": {"source": "directory", "path": str(plugin)}
     }
     novo.setdefault("enabledPlugins", {})[f"{PLUGIN}@{MARKETPLACE}"] = True
-    return novo, removidos
+    return novo
 
 
 def unit_nova(texto: str, plugin: Path, projeto: Path) -> str:
-    """Troca o `ExecStart` e garante `CLAUDE_PROJECT_DIR` e `KillMode=process`; o resto fica."""
+    """Troca o primeiro `ExecStart` não vazio e tira os demais; garante `CLAUDE_PROJECT_DIR` e
+    `KillMode=process`. O resto da unit fica como está."""
     exec_novo = f"ExecStart=/usr/bin/python3 -I {plugin / 'python' / 'entrada.py'} verificar"
-    linhas = [ln for ln in texto.splitlines()
-              if not ln.startswith(("Environment=CLAUDE_PROJECT_DIR=", 'Environment="CLAUDE_PROJECT_DIR=',
-                                    "KillMode="))]
+    removiveis = ("Environment=CLAUDE_PROJECT_DIR=", 'Environment="CLAUDE_PROJECT_DIR=', "KillMode=", "ExecStart=")
     saida, trocou = [], False
-    for ln in linhas:
-        if ln.startswith("ExecStart="):
+    for ln in texto.splitlines():
+        if ln.startswith("ExecStart=") and ln.strip() != "ExecStart=" and not trocou:
             saida += [f"Environment=CLAUDE_PROJECT_DIR={projeto}", exec_novo, "KillMode=process"]
             trocou = True
-        else:
+        elif not ln.startswith(removiveis):
             saida.append(ln)
     if not trocou:
         raise ErroTroca("a unit não tem ExecStart")
@@ -157,22 +199,48 @@ def unit_nova(texto: str, plugin: Path, projeto: Path) -> str:
 
 
 # ------------------------------------------------------------------ plano
-def planejar(a) -> list[tuple[Path, str | None, str, str]]:
-    """(arquivo, texto atual ou None, texto novo, resumo) de cada arquivo que muda."""
-    mudancas = []
-    atual_g = a.settings_global.read_text(encoding="utf-8") if a.settings_global.exists() else None
-    novo_g, rem_g = tirar_legados(ler_json(a.settings_global))
-    mudancas.append((a.settings_global, atual_g, texto_json(novo_g), f"{rem_g} gancho(s) manual(is) removido(s)"))
-    atual_p = a.settings_projeto.read_text(encoding="utf-8") if a.settings_projeto.exists() else None
-    novo_p, rem_p = settings_projeto_novo(ler_json(a.settings_projeto), a.plugin)
-    mudancas.append((a.settings_projeto, atual_p, texto_json(novo_p),
-                     f"{rem_p} gancho(s) manual(is) removido(s); plugin habilitado; statusLine novo"))
+def _texto(caminho: Path) -> str | None:
+    return caminho.read_text(encoding="utf-8") if caminho.exists() else None
+
+
+def planejar(a) -> tuple[list[tuple[Path, str | None, str, str]], list[str]]:
+    """Mudanças (arquivo, texto atual, texto novo, resumo) e avisos.
+
+    Um arquivo só entra quando muda de fato (comparação do JSON, não do texto: um
+    settings com outra formatação e sem ganchos manuais não é regravado).
+    """
+    mudancas, avisos = [], []
+    atual_g = ler_json(a.settings_global)
+    novo_g, rem_g = tirar_legados(atual_g)
+    if novo_g != atual_g:
+        mudancas.append((a.settings_global, _texto(a.settings_global), texto_json(novo_g),
+                         f"{rem_g} gancho(s) manual(is) removido(s)"))
+    atual_p = ler_json(a.settings_projeto)
+    novo_p, rem_p = tirar_legados(atual_p)
+    if rem_p:
+        if rastreado_no_git(a.settings_projeto) and not a.editar_rastreado:
+            avisos.append(
+                f"{a.settings_projeto} é rastreado no git e ainda tem {rem_p} gancho(s) manual(is): remova-os por "
+                "commit no repositório (PR) antes da troca, ou use --editar-rastreado (deixa o checkout sujo)")
+        else:
+            mudancas.append((a.settings_projeto, _texto(a.settings_projeto), texto_json(novo_p),
+                             f"{rem_p} gancho(s) manual(is) removido(s)"))
+    atual_l = ler_json(a.settings_local)
+    novo_l = settings_local_novo(atual_l, a.plugin)
+    if novo_l != atual_l:
+        mudancas.append((a.settings_local, _texto(a.settings_local), texto_json(novo_l),
+                         "plugin habilitado; statusLine novo"))
     if not a.sem_timer:
         if not a.unit.exists():
             raise ErroTroca(f"unit não encontrada: {a.unit} (use --sem-timer)")
         atual_u = a.unit.read_text(encoding="utf-8")
-        mudancas.append((a.unit, atual_u, unit_nova(atual_u, a.plugin, a.projeto), "verificar pelo ponto de entrada"))
-    return [m for m in mudancas if m[1] != m[2]]
+        novo_u = unit_nova(atual_u, a.plugin, a.projeto)
+        if novo_u != atual_u:
+            mudancas.append((a.unit, atual_u, novo_u, "verificar pelo ponto de entrada"))
+        dropins = a.unit.with_name(a.unit.name + ".d")
+        if dropins.is_dir() and any(dropins.glob("*.conf")):
+            avisos.append(f"há drop-ins em {dropins}: confira se algum redefine ExecStart")
+    return mudancas, avisos
 
 
 def conferir_plugin(plugin: Path) -> str:
@@ -190,6 +258,19 @@ def conferir_plugin(plugin: Path) -> str:
     return feito.stdout.strip()
 
 
+def pasta_confiavel(claude_json: Path, projeto: Path) -> bool:
+    """`hasTrustDialogAccepted` do projeto (ou de uma pasta acima) no `.claude.json`."""
+    try:
+        projetos = json.loads(claude_json.read_text(encoding="utf-8")).get("projects") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    alvo = projeto.resolve()
+    for pasta in (alvo, *alvo.parents):
+        if (projetos.get(str(pasta)) or {}).get("hasTrustDialogAccepted"):
+            return True
+    return False
+
+
 def retomadas_em_curso() -> list[str]:
     base = (os.environ.get("ROTEADOR_CONTINUIDADE_DIR") or "").strip()
     pasta = Path(base).expanduser() if base else config_claude() / "roteador-continuidade"
@@ -201,7 +282,7 @@ def retomadas_em_curso() -> list[str]:
             if isinstance(s, dict) and s.get("situacao") == "retomando"]
 
 
-# ------------------------------------------------------------------ ações
+# ------------------------------------------------------------------ exibição
 def _mascarar(texto: str) -> str:
     sys.path.insert(0, str(REPO / "python"))
     try:
@@ -224,12 +305,13 @@ def _para_exibir(texto: str | None) -> str:
             dados["env"] = {k: "<oculto>" for k in dados["env"]}
         texto = texto_json(dados)
     else:
-        texto = re.sub(r"^(Environment=\"?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|SENHA|PASSWORD|PASS)[A-Za-z0-9_]*=).*$",
-                       r"\1<oculto>", texto, flags=re.M | re.I)
+        texto = RE_ENV_SEGREDO.sub(r"\1<oculto>", texto)
     return _mascarar(texto)
 
 
-def mostrar_diffs(mudancas) -> None:
+def mostrar_diffs(mudancas, avisos) -> None:
+    for aviso in avisos:
+        print(f"AVISO: {aviso}\n")
     if not mudancas:
         print("nada a mudar: a troca já foi aplicada")
         return
@@ -241,38 +323,61 @@ def mostrar_diffs(mudancas) -> None:
         print()
 
 
-def fazer_backup(a, arquivos: list[Path]) -> Path:
+# ------------------------------------------------------------------ backup
+def fazer_backup(a, mudancas) -> Path:
     momento = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    pasta = a.backups / momento
-    pasta.mkdir(parents=True, mode=0o700)
+    a.backups.mkdir(parents=True, exist_ok=True, mode=0o700)
+    pasta = a.backups / f"{momento}-{os.getpid()}"
+    pasta.mkdir(mode=0o700)
     manifesto = {"criado_em": momento, "arquivos": []}
-    for i, arquivo in enumerate(arquivos):
-        item = {"original": str(arquivo), "existia": arquivo.exists(), "sha256": sha256(arquivo)}
+    for i, (arquivo, _atual, novo, _resumo) in enumerate(mudancas):
+        item = {"original": str(arquivo), "existia": arquivo.exists(), "sha256": sha256(arquivo),
+                "sha256_depois": hashlib.sha256(novo.encode("utf-8")).hexdigest()}
         if arquivo.exists():
+            st = arquivo.stat()
             copia = pasta / f"{i:02d}-{arquivo.name}"
             shutil.copy2(arquivo, copia)
             os.chmod(copia, 0o600)
-            item["copia"] = copia.name
-            item["modo"] = oct(arquivo.stat().st_mode & 0o777)
+            item.update(copia=copia.name, modo=oct(st.st_mode & 0o777), dono=[st.st_uid, st.st_gid])
         manifesto["arquivos"].append(item)
     gravar_atomico(pasta / "manifesto.json", texto_json(manifesto), 0o600)
     return pasta
 
 
-def restaurar(pasta: Path) -> list[str]:
-    manifesto = ler_json(pasta / "manifesto.json")
-    if not manifesto.get("arquivos"):
+def validar_backup(pasta: Path, forcar: bool) -> list[dict]:
+    """Confere manifesto e TODAS as cópias antes de tocar em qualquer arquivo."""
+    try:
+        manifesto = ler_json(pasta / "manifesto.json")
+    except ValueError as erro:
+        raise ErroTroca(f"{pasta}: manifesto ilegível ({erro})") from erro
+    itens = manifesto.get("arquivos") or []
+    if not itens:
         raise ErroTroca(f"{pasta}: sem manifesto.json")
+    mudados = []
+    for item in itens:
+        if item.get("existia"):
+            copia = pasta / str(item.get("copia"))
+            if sha256(copia) != item.get("sha256"):
+                raise ErroTroca(f"cópia ausente ou corrompida: {copia} (nada foi restaurado)")
+        atual = sha256(Path(item["original"]))
+        if item.get("sha256_depois") and atual not in (item["sha256_depois"], item.get("sha256")):
+            mudados.append(item["original"])
+    if mudados and not forcar:
+        raise ErroTroca("mudaram depois da troca e seriam perdidos: " + ", ".join(mudados)
+                        + " (confira o diff contra o backup; --forcar restaura assim mesmo)")
+    return itens
+
+
+def restaurar(pasta: Path, forcar: bool = False) -> list[str]:
+    itens = validar_backup(pasta, forcar)
     feitos = []
-    for item in manifesto["arquivos"]:
+    for item in itens:
         original = Path(item["original"])
         if item.get("existia"):
-            copia = pasta / item["copia"]
-            if sha256(copia) != item["sha256"]:
-                raise ErroTroca(f"cópia corrompida: {copia}")
             tmp = original.with_name(f".{original.name}.{os.getpid()}.tmp")
-            shutil.copy2(copia, tmp)
+            shutil.copy2(pasta / item["copia"], tmp)
             os.chmod(tmp, int(item.get("modo") or "0o600", 8))
+            _aplicar_dono(tmp, tuple(item["dono"]) if item.get("dono") else None)
             os.replace(tmp, original)
         elif original.exists():
             original.unlink()
@@ -285,43 +390,91 @@ def ultimo_backup(backups: Path) -> Path | None:
     return pastas[-1] if pastas else None
 
 
-def recarregar(a) -> None:
+# ------------------------------------------------------------------ systemd
+def _systemctl(a, *args: str, verificar: bool = True) -> subprocess.CompletedProcess | None:
     if a.sem_timer or a.sem_recarregar:
-        return
-    subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=60)
+        return None
+    return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=60, check=verificar)
 
 
+def _timer(a) -> str:
+    return a.unit.with_suffix(".timer").name
+
+
+def parar_timer(a) -> bool:
+    """Para o timer; recusa se uma verificação estiver rodando agora. Devolve se ele estava ativo."""
+    ativo = _systemctl(a, "is-active", _timer(a), verificar=False)
+    if ativo is None:
+        return False
+    servico = _systemctl(a, "is-active", a.unit.name, verificar=False)
+    if servico is not None and servico.stdout.strip() in ("active", "activating"):
+        raise ErroTroca(f"{a.unit.name} está rodando agora; tente de novo em alguns minutos")
+    estava = ativo.stdout.strip() == "active"
+    if estava:
+        _systemctl(a, "stop", _timer(a))
+    return estava
+
+
+def religar_timer(a, estava: bool) -> None:
+    _systemctl(a, "daemon-reload")
+    if estava:
+        _systemctl(a, "start", _timer(a))
+
+
+# ------------------------------------------------------------------ ações
 def aplicar(a) -> int:
-    versao = conferir_plugin(a.plugin)
-    print(f"plugin: {versao}")
-    rodando = retomadas_em_curso()
-    if rodando and not a.forcar:
-        raise ErroTroca(f"sessão sendo retomada agora ({', '.join(rodando)}); espere terminar ou use --forcar")
-    mudancas = planejar(a)
+    print(f"plugin: {conferir_plugin(a.plugin)}")
+    if not a.forcar and not pasta_confiavel(a.claude_json, a.projeto):
+        raise ErroTroca(f"{a.projeto} não está marcada como confiável em {a.claude_json}: abra uma sessão "
+                        "interativa lá e aceite o diálogo (sem isso o plugin do projeto é ignorado); --forcar ignora")
+    mudancas, avisos = planejar(a)
+    bloqueios = [x for x in avisos if "rastreado no git" in x]
+    if bloqueios:
+        raise ErroTroca(bloqueios[0])
+    for aviso in avisos:
+        print(f"AVISO: {aviso}")
     if not mudancas:
         print("nada a mudar: a troca já foi aplicada")
         return 0
     chave = kill_switch()
-    ja_desligado = chave.exists()
-    chave.parent.mkdir(parents=True, exist_ok=True)
-    chave.touch()
-    backup = fazer_backup(a, [m[0] for m in mudancas])
-    print(f"backup: {backup}")
+    ligada_por_mim = False
+    timer_estava = False
+    backup = None
+    restaurado = True
     try:
+        timer_estava = parar_timer(a)
+        rodando = retomadas_em_curso()
+        if rodando and not a.forcar:
+            raise ErroTroca(f"sessão sendo retomada agora ({', '.join(rodando)}); espere terminar ou use --forcar")
+        if not chave.exists():
+            chave.parent.mkdir(parents=True, exist_ok=True)
+            chave.touch()
+            ligada_por_mim = True
+        backup = fazer_backup(a, mudancas)
+        print(f"backup: {backup}")
         for arquivo, _atual, novo, resumo in mudancas:
             gravar_atomico(arquivo, novo)
             print(f"gravado: {arquivo} ({resumo})")
-        recarregar(a)
+        _systemctl(a, "daemon-reload")
     except Exception as erro:
-        restaurar(backup)
-        try:
-            recarregar(a)
-        except Exception:  # noqa: BLE001 - o erro original é o que importa
-            pass
-        raise ErroTroca(f"troca desfeita (backup restaurado): {erro}") from erro
+        if backup is not None:
+            try:
+                restaurar(backup, forcar=True)
+            except Exception as erro_restauro:  # noqa: BLE001
+                restaurado = False
+                raise ErroTroca(
+                    f"troca falhou ({erro}) e a restauração também ({erro_restauro}). O kill switch ficou LIGADO "
+                    f"({chave}); restaure à mão a partir de {backup}") from erro
+        msg = f"troca desfeita (backup restaurado): {erro}" if backup is not None else str(erro)
+        raise ErroTroca(msg) from erro
     finally:
-        if not ja_desligado:
-            chave.unlink(missing_ok=True)
+        if restaurado:
+            try:
+                religar_timer(a, timer_estava)
+            except Exception as erro:  # noqa: BLE001
+                print(f"AVISO: não religuei o timer ({erro}); rode systemctl start {_timer(a)}", file=sys.stderr)
+            if ligada_por_mim:
+                chave.unlink(missing_ok=True)
     print("\ntroca aplicada. Valide agora (docs/migracao-vps.md):")
     print("  1. sessão nova no projeto; /hooks mostra só os ganchos do plugin (nenhum manual)")
     print("  2. linha de status por sessão; `decisoes.jsonl` com gancho_ms e versao_motor")
@@ -334,27 +487,30 @@ def reverter(a) -> int:
     pasta = a.pasta or ultimo_backup(a.backups)
     if pasta is None:
         raise ErroTroca(f"nenhum backup em {a.backups}")
-    for arquivo in restaurar(Path(pasta)):
-        print(f"restaurado: {arquivo}")
-    recarregar(a)
+    timer_estava = parar_timer(a) if not a.sem_timer else False
+    try:
+        for arquivo in restaurar(Path(pasta), a.forcar):
+            print(f"restaurado: {arquivo}")
+    finally:
+        religar_timer(a, timer_estava)
     kill_switch().unlink(missing_ok=True)
     print("ganchos antigos de volta; abra uma sessão nova para conferir")
     return 0
 
 
 def status(a) -> int:
-    for nome, caminho in (("global", a.settings_global), ("projeto", a.settings_projeto)):
+    for nome, caminho in (("global", a.settings_global), ("projeto", a.settings_projeto),
+                          ("local", a.settings_local)):
         dados = ler_json(caminho)
-        manuais = sum(1 for grupos in (dados.get("hooks") or {}).values() for g in grupos or []
-                      for h in g.get("hooks") or [] if legado(h))
         plugin = bool((dados.get("enabledPlugins") or {}).get(f"{PLUGIN}@{MARKETPLACE}"))
-        print(f"{nome:8} {caminho}: {manuais} gancho(s) manual(is); plugin {'habilitado' if plugin else 'não habilitado'}")
+        print(f"{nome:8} {caminho}: {contar_legados(dados)} gancho(s) manual(is); "
+              f"plugin {'habilitado' if plugin else 'não habilitado'}")
     if not a.sem_timer and a.unit.exists():
         exec_ = next((ln for ln in a.unit.read_text(encoding="utf-8").splitlines() if ln.startswith("ExecStart=")), "?")
         print(f"timer    {a.unit}: {exec_}")
+    print(f"confiança da pasta: {'sim' if pasta_confiavel(a.claude_json, a.projeto) else 'NÃO'} ({a.claude_json})")
     print(f"kill switch: {'LIGADO' if kill_switch().exists() else 'desligado'} ({kill_switch()})")
-    ultimo = ultimo_backup(a.backups)
-    print(f"último backup: {ultimo or 'nenhum'}")
+    print(f"último backup: {ultimo_backup(a.backups) or 'nenhum'}")
     return 0
 
 
@@ -366,19 +522,24 @@ def main(argv: list[str] | None = None) -> int:
     modo.add_argument("--reverter", nargs="?", const="", metavar="PASTA")
     modo.add_argument("--status", action="store_true")
     p.add_argument("--settings-global", type=Path, default=None)
-    p.add_argument("--settings-projeto", type=Path, default=None)
     p.add_argument("--projeto", type=Path, default=PROJETO_PADRAO)
     p.add_argument("--plugin", type=Path, default=REPO)
     p.add_argument("--unit", type=Path, default=UNIT_PADRAO)
     p.add_argument("--backups", type=Path, default=None)
-    p.add_argument("--sem-timer", action="store_true", help="não mexe na unit do timer")
-    p.add_argument("--sem-recarregar", action="store_true", help="não roda systemctl daemon-reload")
-    p.add_argument("--forcar", action="store_true", help="troca mesmo com retomada em curso")
+    p.add_argument("--claude-json", type=Path, default=None, help="onde ler a confiança da pasta")
+    p.add_argument("--sem-timer", action="store_true", help="não mexe na unit nem no systemctl")
+    p.add_argument("--sem-recarregar", action="store_true", help="não chama o systemctl")
+    p.add_argument("--editar-rastreado", action="store_true",
+                   help="edita o settings.json rastreado do projeto (deixa o checkout sujo)")
+    p.add_argument("--forcar", action="store_true",
+                   help="ignora retomada em curso e confiança da pasta; no --reverter, restaura arquivo mudado")
     a = p.parse_args(argv)
     a.plugin = a.plugin.resolve()
     a.settings_global = a.settings_global or config_claude() / "settings.json"
-    a.settings_projeto = a.settings_projeto or a.projeto / ".claude" / "settings.json"
+    a.settings_projeto = a.projeto / ".claude" / "settings.json"
+    a.settings_local = a.projeto / ".claude" / "settings.local.json"
     a.backups = a.backups or config_claude() / "roteador-troca-backups"
+    a.claude_json = a.claude_json or claude_json_padrao()
     a.pasta = Path(a.reverter) if a.reverter else None
     try:
         if a.aplicar:
@@ -388,9 +549,12 @@ def main(argv: list[str] | None = None) -> int:
         if a.status:
             return status(a)
         print("modo seco: nada é gravado (use --aplicar para trocar)\n")
-        mostrar_diffs(planejar(a))
+        mostrar_diffs(*planejar(a))
         return 0
     except ErroTroca as erro:
+        print(f"erro: {erro}", file=sys.stderr)
+        return 1
+    except (OSError, subprocess.SubprocessError, ValueError) as erro:
         print(f"erro: {erro}", file=sys.stderr)
         return 1
 
