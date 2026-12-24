@@ -59,8 +59,12 @@ Na criação, o comando recusou iniciar com:
 Error: Workspace not trusted. Please run `claude` in /opt/smartcore/ops/roteador-claude first to review and accept the workspace trust dialog.
 ```
 
-O diálogo de confiança da pasta é interativo e não foi aceito em nome do dono. Para
-liberar, por SSH no servidor:
+Em 2026-12-24, por autorização explícita do dono nesta conversa (pelo celular), o
+diálogo foi aceito pelo próprio Claude Code num pseudo-terminal (opção "Yes, I trust
+this folder"), sem editar o `~/.claude.json` (D-RC3). Depois do `restart` a unit ficou
+ativa e o log mostrou `Serving /opt/smartcore/ops/roteador-claude` e `Connected`.
+
+Se for preciso refazer (por exemplo, depois de mover a pasta), por SSH no servidor:
 
 ```bash
 cd /opt/smartcore/ops/roteador-claude
@@ -77,11 +81,16 @@ máquina.
 
 1. Abra o app Claude no celular (aba **Code**) ou <https://claude.ai/code>, com a
    mesma conta usada no login do Claude Code do servidor.
-2. Na lista de sessões/ambientes, escolha **roteador-claude** (ícone de computador,
-   on-line). O log da unit também mostra o link da sessão quando ela sobe.
+2. Na lista de sessões, escolha **roteador-claude**. O log da unit
+   (`/var/log/claude-rc-roteador.log`) mostra, a cada subida, o link do ambiente
+   (`https://claude.ai/code?environment=...`) e o da sessão pré-criada
+   (`https://claude.ai/code/session_...`).
 3. Converse normalmente: os comandos rodam no servidor, dentro de
    `/opt/smartcore/ops/roteador-claude`. Para outra sessão em paralelo, crie uma nova
    no mesmo ambiente (até 3 ao mesmo tempo).
+
+A sessão remota trabalha no mesmo diretório (`--spawn=same-dir`): não rode outro
+agente na mesma pasta ao mesmo tempo, para não disputar branch e arquivos.
 
 Regras do repositório continuam valendo nas sessões remotas: gitflow (`feature/*` a
 partir da `dev`, `--no-ff`), commits em pt-br, builds Rust só com limite de recursos

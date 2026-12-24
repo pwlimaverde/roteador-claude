@@ -158,7 +158,7 @@ ganchos ativos e o settings global não podem mudar.
 
 - [x] Unit separada `/etc/systemd/system/claude-rc-roteador.service` criada e habilitada; cópia em `ops/claude-rc-roteador.service.example`; guia em `docs/remote-control.md` (D-RC1)
 - [x] `claude-rc.service` do monorepo conferido ativo e com a unit inalterada (sha256 igual antes e depois)
-- [ ] **Pendente do dono:** aceitar o diálogo de confiança da pasta (`claude` em `/opt/smartcore/ops/roteador-claude`) e `systemctl restart claude-rc-roteador` — o comando recusou iniciar com "Workspace not trusted"
+- [x] Confiança da pasta aceita pelo diálogo do Claude Code, por autorização do dono (D-RC3); `claude-rc-roteador` ativa e conectada
 
 ## Publicação (2026-12-24)
 
@@ -170,4 +170,4 @@ ganchos ativos e o settings global não podem mudar.
 - [x] `feature/migracao-vps` revisada (duas passadas) e mesclada na `dev`; troca NÃO executada
 - [~] Porte do `hook` para Rust: fatia sem efeito colateral feita (8b850ea); o resto pendente com plano H1 a H7 em `docs/plano-porte-hook-rust.md` (D47)
 - [ ] **Pendente:** README, CHANGELOG e plano 49 deste repositório, a atualizar depois da migração e do porte
-- [ ] **Pendente do dono:** aceitar a confiança da pasta e reiniciar `claude-rc-roteador` (ver `docs/remote-control.md`)
+- [x] Confiança da pasta aceita e `claude-rc-roteador` reiniciada (D-RC3)
