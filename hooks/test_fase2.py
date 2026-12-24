@@ -24,6 +24,7 @@ import armazem  # noqa: E402
 import avaliar_roteador as av  # noqa: E402
 import continuidade as c  # noqa: E402
 import roteador as r  # noqa: E402
+import tarefas  # noqa: E402
 
 CONFIG = json.loads(r.ARQ_CONFIG.read_text(encoding="utf-8"))
 CWD = str(apoio_testes.PROJETO)
@@ -93,6 +94,7 @@ class _EstadoRoteador(unittest.TestCase):
             mock.patch.object(r, "ARQ_WORKFLOW", base / "status.yaml"),
             mock.patch.object(r, "DIR_SESSOES", base / "sessoes"),
             mock.patch.object(r, "TRAVA_SESSOES", base / "sessoes.lock"),
+            mock.patch.object(tarefas, "DIR_TAREFAS", base / "tarefas"),
         ]
         for p in self._patches:
             p.start()
@@ -124,11 +126,10 @@ class RegrasNoInicio(_EstadoRoteador):
     def test_contexto_do_modo_on_abaixo_de_1200_caracteres(self):
         self.modo("on")
         r.regras_para_sessao("s1")  # SessionStart já injetou as regras
-        anterior = {"nivel_final": "rotina", "especialista": "Bug Fixer", "skill": "bug-investigation",
-                    "horario": r.datetime.now(r.timezone.utc).isoformat(timespec="seconds"),
-                    "mensagem": "corrige o bug do worker"}
-        r.atualizar_sessao("s1", lambda s: s.update(ultima=anterior, ultima_roteada=anterior))
-        with mock.patch.object(r, "consultar_jev", return_value=(self.RESP, 12)), \
+        aberta = tarefas.criar("corrige o bug do worker que processa duas vezes", "s1",
+                               {"nivel": "rotina", "especialista": "Bug Fixer", "skill": "bug-investigation"})
+        resp = dict(self.RESP, tarefa={"choice": aberta["id"], "confidence": 0.9})
+        with mock.patch.object(r, "consultar_jev", return_value=(resp, 12)), \
                 mock.patch.object(r, "execucao_em_andamento", return_value=True):
             registro, contexto = r.processar({"prompt": "corrige agora o outro caso", "session_id": "s1"}, CONFIG)
         # Pior caso: skill, continuação, falha nenhuma e entrega contínua anexada.

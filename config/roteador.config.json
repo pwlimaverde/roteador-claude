@@ -12,6 +12,9 @@
     "no_inicio": true,
     "arquivo": null
   },
+  "tarefas": {
+    "modo": "escolha"
+  },
   "limiares": {
     "risco_sobe_nivel": 0.7,
     "confianca_nivel_min": 0.6,
@@ -21,7 +24,8 @@
     "confianca_skill_min": 0.65,
     "soma_par_concorrente_min": 0.6,
     "desce_continuacao_confianca": 0.8,
-    "desce_continuacao_risco": 0.3
+    "desce_continuacao_risco": 0.3,
+    "tarefa_min": 0.6
   },
   "janela_tarefa_anterior_min": 120,
   "log_max_bytes": 5242880,

@@ -36,6 +36,7 @@ class ComEstadoTemporario(unittest.TestCase):
             mock.patch.object(r, "ARQ_WORKFLOW", base / "status.yaml"),
             mock.patch.object(r, "DIR_SESSOES", base / "sessoes"),
             mock.patch.object(r, "TRAVA_SESSOES", base / "sessoes.lock"),
+            mock.patch.object(r.tarefas, "DIR_TAREFAS", base / "tarefas"),
             mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "teste"}),
         ]
         for p in self._patches:
