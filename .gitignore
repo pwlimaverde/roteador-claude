@@ -23,3 +23,6 @@ target/
 
 # Sistema
 .DS_Store
+
+# Exceção: corpus anonimizado de exemplo (não é dado de execução)
+!corpus/exemplos.jsonl
