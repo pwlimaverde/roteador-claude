@@ -229,6 +229,15 @@ class PontoDeEntrada(unittest.TestCase):
         self.assertEqual(registro["versao_plugin"], VERSAO_MOTOR)
         self.assertIsInstance(registro["gancho_ms"], int)
 
+    def test_projeto_sem_configuracao_usa_o_modelo_do_plugin(self):
+        feito, arquivos = self.rodar({"hook_event_name": "UserPromptSubmit", "prompt": "cria o endpoint",
+                                      "session_id": "s1"}, projeto_config=False)
+        self.assertEqual(feito.returncode, 0)
+        self.assertIn("[tarefa] T-", json.loads(feito.stdout)["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("projeto/.claude/roteador/decisoes.jsonl", arquivos)
+        self.assertNotIn("projeto/.claude/roteador/config.json", arquivos)  # o modelo não é copiado
+        self.assertFalse((REPO / "modelos" / "config.json.v1.bak").exists())
+
     def test_codigos_de_saida(self):
         casos = [
             ({"hook_event_name": "FileChanged", "file_path": "/nao/existe", "session_id": "s1"}, 0),

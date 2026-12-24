@@ -66,6 +66,15 @@ def preparar_ambiente(ambiente: dict | None = None) -> dict:
         if not (env.get(nome) or "").strip():
             env[nome] = str(valor)
             definidos[nome] = str(valor)
+    # Projeto sem `instalar`: vale o modelo do plugin (v2, extensões do projeto de origem
+    # desligadas), para o roteador funcionar em vez de ficar mudo por falta de configuração.
+    if not (env.get("ROTEADOR_CONFIG") or "").strip():
+        home = Path(env["ROTEADOR_HOME"])
+        candidatos = (Path(env["ROTEADOR_ESTADO"]) / "config.json", home / "roteador.config.json",
+                      home / "config" / "roteador.config.json")
+        if not any(c.exists() for c in candidatos):
+            env["ROTEADOR_CONFIG"] = str(RAIZ_PLUGIN / "modelos" / "config.json")
+            definidos["ROTEADOR_CONFIG"] = env["ROTEADOR_CONFIG"]
     if not env.get("ROTEADOR_VERSAO_PLUGIN"):
         try:
             manifesto = json.loads((RAIZ_PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
