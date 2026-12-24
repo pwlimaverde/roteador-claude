@@ -145,3 +145,9 @@ ganchos ativos e o settings global não podem mudar.
 - [ ] Revisão final do repositório inteiro (`code-review`)
 - [ ] Varredura de segredos e dados (`git ls-files`, `git grep` de padrões de chave, `git check-ignore`)
 - [ ] Remoto e CI — **pendente** (sem remoto nesta etapa; `gh repo create` sugerido no relatório)
+
+## Remote Control do repositório
+
+- [x] Unit separada `/etc/systemd/system/claude-rc-roteador.service` criada e habilitada; cópia em `ops/claude-rc-roteador.service.example`; guia em `docs/remote-control.md` (D-RC1)
+- [x] `claude-rc.service` do monorepo conferido ativo e com a unit inalterada (sha256 igual antes e depois)
+- [ ] **Pendente do dono:** aceitar o diálogo de confiança da pasta (`claude` em `/opt/smartcore/ops/roteador-claude`) e `systemctl restart claude-rc-roteador` — o comando recusou iniciar com "Workspace not trusted"
