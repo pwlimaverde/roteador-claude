@@ -69,7 +69,8 @@ ou `ROTEADOR_DESLIGADO=1`.
 
 ## Estado atual
 
-Versão 0.5.0. Progresso em `docs/checklist.md`, decisões em `docs/decisoes.md` e
+Versão 0.5.0. Para clonar e continuar em outra máquina: `docs/CLONAR-E-CONTINUAR.md`.
+Progresso em `docs/checklist.md`, decisões em `docs/decisoes.md` e
 mudanças em `CHANGELOG.md`.
 
 - Fases 1 a 4 do plano 49 em Python: feitas.
