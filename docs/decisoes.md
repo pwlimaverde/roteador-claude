@@ -30,3 +30,11 @@ omisso ou deixou de valer com a extração para repositório próprio.
 | D23 | 3 | o ID usa a data UTC e a poda dos contadores guarda 2 dias | evitar ID repetido na virada do dia sob espera da trava |
 | D24 | 3 | `StopFailure` não reabre tarefa final (`concluida`/`abandonada`) | limite não é pedido do dono |
 | D25 | 3 | falha do classificador mantém a tarefa corrente em vez de criar uma nova | não poluir o índice com uma tarefa por timeout |
+| D26 | 4 | Pacote chama `roteador_motor` (não `roteador`) | `hooks/roteador.py` tem o mesmo nome; dois módulos `roteador` no `sys.path` se sombreariam |
+| D27 | 4 | Migração v1→v2 no próprio arquivo só no layout do plugin (`.claude/roteador/config.json`), com `.v1.bak`; o `roteador.config.json` antigo é lido e normalizado em memória | Os ganchos antigos do monorepo ainda leem a v1; reescrever o arquivo deles quebraria a transição |
+| D28 | 4 | O estado da continuidade fica em `~/.claude/roteador-continuidade/` também no plugin, não em `${CLAUDE_PLUGIN_DATA}` | O timer roda fora do Claude Code e precisa achar o estado sem essa variável; o caminho já sobrevive à atualização |
+| D29 | 4 | Ganchos do plugin em forma de shell com `py -3` primeiro e `python3` depois, preservando o código de saída (`if … then exec …`) | No Windows o `python3` pode ser o atalho da Store; `||` rodaria de novo após um código 2 legítimo do `FileChanged` |
+| D30 | 4 | O corpo do roteador e da continuidade continua em `hooks/` (camada de aplicação) usando o núcleo e os adaptadores, em vez de ir inteiro para o pacote | O Python será aposentado no M5.6; mover 3.600 linhas para depois apagá-las não paga o risco; o núcleo puro (o que o Rust porta) está extraído |
+| D31 | 4 | Classificador `gravado` (respostas de arquivo) ativado só por `ROTEADOR_CLASSIFICADOR=gravado` | Corpus e paridade Python × Rust sem rede e sem chave, sem risco de a configuração ligá-lo por engano |
+| D32 | 4 | Projeto sem `instalar` usa `modelos/config.json` do plugin | Sem configuração o roteador ficaria mudo com status de erro |
+| D33 | 4 | Licença fica como pendência do dono (o validador do diretório oficial pede; `--strict` passa sem ela) | Escolha de licença é decisão do dono |

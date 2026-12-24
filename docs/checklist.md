@@ -81,21 +81,21 @@ cria tarefa nova.
 Aceite: `claude plugin validate` passa; corpus pelo ponto de entrada confere; nenhum import
 de `adaptadores`/`portas` em `nucleo` (grep); instalação em diretório temporário testada.
 
-- [ ] 4.1 Pacote `python/roteador/` com `nucleo/`, `portas/`, `adaptadores/`, `extensoes/` (+ `aplicacao/`), regra de dependência
-- [ ] 4.1 Cascas de compatibilidade com os caminhos e CLIs atuais
-- [ ] 4.2 Ponto de entrada único `entrada.py hook` (despacha por `hook_event_name`; N9)
-- [ ] 4.3 Configuração v2 + migração v1→v2 com backup `.v1.bak`; `regras.md`; extensões `prevc`, `execucao`, `entrega_continua`, `regras_projeto`
-- [ ] 4.4 `.claude-plugin/plugin.json` (`userConfig` sensível), `marketplace.json`, `hooks/hooks.json` com `${CLAUDE_PLUGIN_ROOT}`
-- [ ] 4.4 `commands/roteador.md`, `commands/tarefas.md`, `skills/roteador-uso/SKILL.md`
-- [ ] 4.5 `corpus/`: 60 a 100 casos sintéticos (evento + estado antes + respostas falsas → saída + estado depois), revisados para dado pessoal
-- [ ] 4.6 `roteador instalar` (projeto + agendador) testado em diretório temporário
-- [ ] 4.8 Agendador grava caminhos resolvidos (estado e executável) na unit/cron/schtasks
-- [ ] Verificação de camadas por script (`ferramentas/checar_camadas.py`)
-- [ ] `claude plugin validate` (se disponível sem tocar sessões)
-- [ ] Workflow de CI pronto (`.github/workflows/ci.yml`), pendente de remoto
-- [ ] Suíte completa verde
-- [ ] Revisão `code-review` e correção dos achados
-- [ ] Merge na `dev`
+- [x] 4.1 Pacote `python/roteador/` com `nucleo/`, `portas/`, `adaptadores/`, `extensoes/` (+ `aplicacao/`), regra de dependência — c29a602 — `python/roteador_motor/` (nucleo, portas, adaptadores, extensoes); parcial: o corpo de `roteador.py`/`continuidade.py` fica em `hooks/` como aplicação (D30)
+- [x] 4.1 Cascas de compatibilidade com os caminhos e CLIs atuais — c29a602 — `hooks/armazem.py` casca; `hooks/*.py` seguem executáveis no layout antigo
+- [x] 4.2 Ponto de entrada único `entrada.py hook` (despacha por `hook_event_name`; N9) — c29a602 — `python/entrada.py hook`
+- [x] 4.3 Configuração v2 + migração v1→v2 com backup `.v1.bak`; `regras.md`; extensões `prevc`, `execucao`, `entrega_continua`, `regras_projeto` — c29a602 — `nucleo/config.py`, `modelos/config.json`, `modelos/regras.md`, `extensoes/*`
+- [x] 4.4 `.claude-plugin/plugin.json` (`userConfig` sensível), `marketplace.json`, `hooks/hooks.json` com `${CLAUDE_PLUGIN_ROOT}` — c29a602
+- [x] 4.4 `commands/roteador.md`, `commands/tarefas.md`, `skills/roteador-uso/SKILL.md` — c29a602
+- [x] 4.5 `corpus/`: 60 a 100 casos sintéticos (evento + estado antes + respostas falsas → saída + estado depois), revisados para dado pessoal — c29a602 — `corpus/casos.json` (100 casos: 38 política + 62 ganchos)
+- [x] 4.6 `roteador instalar` (projeto + agendador) testado em diretório temporário — c29a602 — `python/instalar.py`, testado em diretório temporário
+- [x] 4.8 Agendador grava caminhos resolvidos (estado e executável) na unit/cron/schtasks — c29a602 — `adaptadores/agendadores.py`
+- [x] Verificação de camadas por script (`ferramentas/checar_camadas.py`) — c29a602 — `ferramentas/checar_camadas.py` OK
+- [x] `claude plugin validate` (se disponível sem tocar sessões) — c29a602 — `claude plugin validate --strict .` passou (só a licença e o ícone faltam para o diretório oficial)
+- [x] Workflow de CI pronto (`.github/workflows/ci.yml`), pendente de remoto — c29a602 — `.github/workflows/ci.yml` (pendente de remoto)
+- [x] Suíte completa verde — 0a86522 (242 testes OK; corpus 100/100; ruff F/E9 limpo)
+- [x] Revisão `code-review` e correção dos achados — 0a86522 (1 achado corrigido: projeto sem configuração)
+- [x] Merge na `dev` — bcbf3d1
 
 ## Fase 5 — motor em Rust
 
