@@ -122,9 +122,11 @@ Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binár
 Aceite: instalação do zero num diretório temporário fora do repositório, com o comando de
 instalação, e uma tarefa roteada e retomada (simulada, sem Jev).
 
-- [ ] Simulação em `mktemp -d` (projeto sem dotcontext, `catalogo_claude`)
-- [ ] Registro do resultado em `docs/simulacao-segundo-projeto.md`
-- [ ] Revisão e merge na `dev`
+- [x] Simulação em `mktemp -d` (projeto sem dotcontext, catálogo só de `.claude/`), script reprodutível `ferramentas/simular_segundo_projeto.sh`, `SIMULAÇÃO OK` com o motor Python e com o binário Rust (9d580fa, 5c344d4)
+- [x] Registro do resultado em `docs/simulacao-segundo-projeto.md` (d38b5d8, 5c344d4)
+- [x] Simulação no CI (job `plugin`)
+- [x] Revisão `code-review` (7 achados: 3 importantes, 4 menores) e correção de todos (5c344d4)
+- [ ] Merge na `dev`
 
 ## Migração do VPS (M5.5 / 4.7) — preparada, NÃO executada
 

@@ -47,6 +47,8 @@ jobs:
           python3 -I python/entrada.py instalar --projeto "$projeto"
           test -f "$projeto/.claude/roteador/config.json"
           test -f "$projeto/.claude/roteador/regras.md"
+      - name: Segundo projeto simulado (instalar, rotear e retomar uma tarefa)
+        run: bash ferramentas/simular_segundo_projeto.sh
 
   rust:
     runs-on: ubuntu-latest
