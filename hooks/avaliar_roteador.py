@@ -6,6 +6,11 @@ imprime a matriz de nível, o acerto de skill e as latências. Também mede a
 partida do processo do gancho, para o critério de portar para Rust.
 
 Uso: py -3 .claude/hooks/avaliar_roteador.py [--json saida.json]
+
+Modo offline (sem Jev, sem rede; roda no CI):
+`python3 avaliar_roteador.py --gravado corpus/exemplos.jsonl` reconstrói as respostas
+gravadas no corpus de decisões, aplica a política v1 e a v2 e imprime a
+distribuição de níveis e os casos `dificil` do Jev rebaixados (plano 49, item 2.2).
 """
 
 from __future__ import annotations
@@ -54,8 +59,74 @@ def medir_partida(vezes: int = 5) -> list[int]:
     return tempos
 
 
+def respostas_do_registro(d: dict) -> dict:
+    """Respostas do Jev reconstruídas de uma linha do corpus de decisões."""
+    resp: dict = {}
+    if d.get("nivel_jev"):
+        resp["nivel"] = {"choice": d["nivel_jev"], "confidence": d.get("nivel_confianca")}
+    if d.get("risco") is not None:
+        resp["risco"] = {"noul": d["risco"]}
+    if d.get("continuacao") is not None:
+        resp["continuacao"] = {"noul": d["continuacao"]}
+    if d.get("skill_candidata"):
+        probs = {d["skill_candidata"]: d.get("skill_chance") or 0.0}
+        if d.get("skill_segunda"):
+            probs[d["skill_segunda"]] = d.get("skill_segunda_chance") or 0.0
+        resp["skill"] = {"choice": d["skill_candidata"], "confidence": d.get("skill_confianca"),
+                         "probabilities": probs}
+    if d.get("especialista_jev"):
+        resp["especialista"] = {"choice": d["especialista_jev"], "confidence": d.get("especialista_confianca")}
+    return resp
+
+
+def distribuicao_gravada(caminho: Path, config: dict, versao: int) -> dict:
+    """Aplica a política `versao` às decisões gravadas do modo `on` (sem atalho).
+
+    A tarefa anterior de cada linha é a decisão anterior da mesma sessão (rótulo
+    `sessao`), recalculada com a mesma política. Devolve contagem por nível, total,
+    os casos em que o Jev disse `dificil` e o nível final ficou abaixo, e quantas
+    linhas a v1 reconstruída reproduz do log (sanidade da reconstrução).
+    """
+    cfg = dict(config, politica={"versao": versao})
+    niveis: Counter = Counter()
+    rebaixados: list[dict] = []
+    reproduz = total = 0
+    ultima: dict[str, dict] = {}
+    for linha in caminho.read_text(encoding="utf-8").splitlines():
+        if not linha.strip():
+            continue
+        d = json.loads(linha)
+        if d.get("modo") != "on" or d.get("atalho") or not d.get("nivel_jev"):
+            continue
+        anterior = ultima.get(d.get("sessao") or "")
+        decisao = r.decidir(cfg, respostas_do_registro(d), texto="", anterior=anterior)
+        ultima[d.get("sessao") or ""] = {
+            "nivel_final": decisao["nivel_final"], "especialista": decisao["especialista"],
+            "skill": decisao["skill"],
+        }
+        total += 1
+        niveis[decisao["nivel_final"]] += 1
+        reproduz += int(decisao["nivel_final"] == d.get("nivel_final"))
+        if d["nivel_jev"] == "dificil" and decisao["nivel_final"] != "dificil":
+            rebaixados.append({"sessao": d.get("sessao"), "nivel_final": decisao["nivel_final"]})
+    return {"total": total, "niveis": dict(niveis), "rebaixados_dificil": rebaixados, "reproduz_log": reproduz}
+
+
+def avaliar_gravado(caminho: Path) -> int:
+    config = r.carregar_config()
+    for versao in (1, 2):
+        dist = distribuicao_gravada(caminho, config, versao)
+        total = dist["total"] or 1
+        partes = " · ".join(f"{n} {dist['niveis'].get(n, 0)} ({dist['niveis'].get(n, 0) / total:.0%})" for n in r._ORDEM)
+        print(f"política v{versao}: {dist['total']} decisões · {partes} · dificil do Jev rebaixado: "
+              f"{len(dist['rebaixados_dificil'])} · igual ao log: {dist['reproduz_log']}")
+    return 0
+
+
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
+    if len(sys.argv) > 2 and sys.argv[1] == "--gravado":
+        return avaliar_gravado(Path(sys.argv[2]))
     config = r.carregar_config()
     cat = r.catalogo()
     casos = json.loads(ARQ_CASOS.read_text(encoding="utf-8"))

@@ -34,6 +34,8 @@ class ComEstadoTemporario(unittest.TestCase):
             mock.patch.object(r, "ARQ_STATUS", base / "status.txt"),
             mock.patch.object(r, "ARQ_CATALOGO", base / "catalogo.json"),
             mock.patch.object(r, "ARQ_WORKFLOW", base / "status.yaml"),
+            mock.patch.object(r, "DIR_SESSOES", base / "sessoes"),
+            mock.patch.object(r, "TRAVA_SESSOES", base / "sessoes.lock"),
             mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "teste"}),
         ]
         for p in self._patches:
@@ -267,7 +269,8 @@ class EntregaContinua(ComEstadoTemporario):
         with mock.patch.object(r, "consultar_jev", return_value=(resp, 10)), \
                 mock.patch.object(r, "execucao_em_andamento", return_value=False):
             registro, contexto = r.processar({"prompt": "corrige o bug do worker", "session_id": "s9"}, CONFIG)
-        self.assertIn(r.LINHA_ENTREGA_CONTINUA, contexto)
+        # Com `regras.no_inicio`, a parte fixa está no início da sessão e a linha é curta.
+        self.assertIn(r.LINHA_ENTREGA_CURTA, contexto)
         self.assertTrue(registro["entrega_continua"])
 
 

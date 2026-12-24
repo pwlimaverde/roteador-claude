@@ -36,7 +36,7 @@ class Stubs(unittest.TestCase):
     def test_gerar_e_checar_em_sincronia(self):
         self.assertEqual(gs.main([]), 0)
         nomes = sorted(p.name for p in self.dir.glob("*.md"))
-        self.assertEqual(nomes, sorted(f"{s}.md" for s in CONFIG["skills_manuais"]))
+        self.assertEqual(nomes, sorted(f"{s}.md" for s in CONFIG["skills_com_stub"]))
         self.assertEqual(gs.checar(CONFIG), [])
         self.assertEqual(gs.main(["--check"]), 0)
 
@@ -46,7 +46,7 @@ class Stubs(unittest.TestCase):
 
     def test_stub_editado_a_mao_e_detectado(self):
         gs.main([])
-        alvo = self.dir / f"{CONFIG['skills_manuais'][0]}.md"
+        alvo = self.dir / f"{CONFIG['skills_com_stub'][0]}.md"
         alvo.write_text(alvo.read_text(encoding="utf-8") + "\nedição manual\n", encoding="utf-8")
         problemas = gs.checar(CONFIG)
         self.assertEqual(problemas, [f"stub {alvo.name} desatualizado"])

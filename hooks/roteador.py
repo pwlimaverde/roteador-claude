@@ -14,7 +14,8 @@ Modos (`.claude/roteador/modo`): `on` (delegação + skill; a sessão principal
 só coordena, ver `REGRA_COORDENADOR`), `skills` (só a skill) e `off`. Sem o
 arquivo, vale `modo_padrao` da configuração.
 
-Uso fora do gancho: `roteador.py --cli on|skills|off|status`.
+Uso fora do gancho: `roteador.py --cli on|skills|off|status|status-linha`
+(`status-linha` lê o JSON do `statusLine` no stdin e mostra a linha da sessão).
 """
 
 from __future__ import annotations
@@ -31,7 +32,8 @@ from pathlib import Path
 _INICIO = time.perf_counter()
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import caminhos  # noqa: E402 - mesmo diretório; só biblioteca padrão
+import armazem  # noqa: E402 - mesmo diretório; só biblioteca padrão
+import caminhos  # noqa: E402
 
 # Caminhos resolvidos a partir do script (ou do ambiente), nunca do CWD.
 # Variáveis e padrões em `caminhos.py`.
@@ -43,6 +45,8 @@ ARQ_MODO = DIR_ESTADO / "modo"
 ARQ_LOG = DIR_ESTADO / "decisoes.jsonl"
 ARQ_STATUS = DIR_ESTADO / "status.txt"
 ARQ_CATALOGO = DIR_ESTADO / "catalogo.json"
+DIR_SESSOES = DIR_ESTADO / "sessoes"
+TRAVA_SESSOES = DIR_ESTADO / "sessoes.lock"
 DIR_CATALOGO = caminhos.catalogo()
 DIR_SKILLS = DIR_CATALOGO / "skills"
 DIR_AGENTES = DIR_CATALOGO / "agents"
@@ -172,11 +176,78 @@ def fase_ativa() -> str | None:
     return fase
 
 
+# ------------------------------------------------------- estado por sessão
+# `sessoes/<sid>.json` guarda a última decisão da sessão, a última com nível
+# perguntado, o texto da linha de status e as skills já indicadas (plano 49, item
+# 2.4). Leitura O(1) e sem janela: o `decisoes.jsonl` vira só auditoria (defeitos
+# 10 e 12, N4 e N6).
+_RE_SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+# Campos da decisão que vão para o estado da sessão (o registro completo fica no log).
+CAMPOS_SESSAO = (
+    "horario", "modo", "atalho", "mensagem", "nivel_final", "modelo", "especialista", "skill",
+    "skill_chance", "entregavel_texto", "retomar", "falha", "comando", "jev_ms", "nivel_confianca",
+    "escalada", "tarefa_id",
+)
+
+
+def arquivo_sessao(session_id: str | None) -> Path | None:
+    return DIR_SESSOES / f"{session_id}.json" if session_id and _RE_SID.fullmatch(session_id) else None
+
+
+def ler_sessao(session_id: str | None) -> dict | None:
+    arq = arquivo_sessao(session_id)
+    return armazem.ler_json(arq) if arq else None
+
+
+def atualizar_sessao(session_id: str | None, mudar) -> dict | None:
+    """Lê, aplica `mudar(estado)` e grava a sessão sob a trava. Erro de E/S é ignorado."""
+    arq = arquivo_sessao(session_id)
+    if arq is None:
+        return None
+    try:
+        with armazem.trava(TRAVA_SESSOES, espera_s=2):
+            estado = armazem.ler_json(arq) or {"sid": session_id}
+            mudar(estado)
+            estado["atualizado_em"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            armazem.gravar_json(arq, estado)
+            return estado
+    except (OSError, TimeoutError):
+        return None
+
+
+def registrar_sessao(registro: dict, status: str | None) -> None:
+    """Grava a decisão desta mensagem no estado da sessão."""
+    resumo_decisao = {k: registro.get(k) for k in CAMPOS_SESSAO if registro.get(k) is not None}
+
+    def mudar(estado: dict) -> None:
+        estado["ultima"] = resumo_decisao
+        if registro.get("nivel_final") in _ORDEM:
+            estado["ultima_roteada"] = resumo_decisao
+        if status is not None:
+            estado["status"] = status
+        if registro.get("skill") and registro.get("injetado", "").startswith(("caminho", "delegacao+caminho")):
+            indicadas = estado.setdefault("skills_indicadas", [])
+            if registro["skill"] not in indicadas:
+                indicadas.append(registro["skill"])
+        if registro.get("regras_injetadas"):
+            estado["regras"] = {"modo": registro.get("modo"), "em": registro.get("horario")}
+
+    atualizar_sessao(registro.get("session_id"), mudar)
+
+
 # ------------------------------------------------------------- registro
 def ler_ultima_decisao(session_id: str | None = None, *, so_roteadas: bool = False) -> dict | None:
-    """Última decisão do log; com `session_id`, a última daquela sessão
-    (sessões em paralelo não herdam a tarefa uma da outra). Com `so_roteadas`,
-    pula registros sem nível (atalhos `>>`, `/comando`, modo `off`)."""
+    """Última decisão da sessão (`sessoes/<sid>.json`); sem `session_id`, a última do log.
+
+    Sessões em paralelo não herdam a tarefa uma da outra. Com `so_roteadas`, só
+    decisões com nível perguntado (sem atalhos `>>`, `/comando`, modo `off` nem modo
+    `skills`). Sessão sem arquivo (anterior à fase 2) cai na leitura do log.
+    """
+    sessao = ler_sessao(session_id) if session_id else None
+    # Só confia no arquivo depois da primeira decisão gravada nele: o `SessionStart`
+    # cria o arquivo só com as regras, e a sessão antiga ainda tem a decisão no log.
+    if sessao is not None and "ultima" in sessao:
+        return sessao.get("ultima_roteada" if so_roteadas else "ultima")
     try:
         with ARQ_LOG.open("rb") as arq:
             arq.seek(0, os.SEEK_END)
@@ -201,6 +272,9 @@ def ler_ultima_decisao(session_id: str | None = None, *, so_roteadas: bool = Fal
 
 def skill_ja_indicada(session_id: str, skill: str) -> bool:
     """Se esta skill já foi indicada nesta sessão (evita repetir a instrução)."""
+    sessao = ler_sessao(session_id)
+    if sessao is not None and "ultima" in sessao:
+        return skill in (sessao.get("skills_indicadas") or [])
     try:
         with ARQ_LOG.open("rb") as arq:
             arq.seek(0, os.SEEK_END)
@@ -230,12 +304,9 @@ def _abrir_log_privado(caminho: Path):
 
 
 def registrar(config: dict, decisao: dict) -> None:
+    """Linha de auditoria (nada lê o log para decidir); rotação sob trava (N8)."""
     try:
-        DIR_ESTADO.mkdir(parents=True, exist_ok=True)
-        if ARQ_LOG.exists() and ARQ_LOG.stat().st_size > config.get("log_max_bytes", 5242880):
-            ARQ_LOG.replace(ARQ_LOG.with_suffix(".jsonl.1"))
-        with _abrir_log_privado(ARQ_LOG) as arq:
-            arq.write(json.dumps(decisao, ensure_ascii=False) + "\n")
+        armazem.acrescentar_jsonl(ARQ_LOG, decisao, max_bytes=config.get("log_max_bytes", 5242880))
     except OSError:
         pass
 
@@ -472,6 +543,14 @@ _ORDEM = ["simples", "rotina", "dificil"]
 TROCA_ESPECIALISTA_CONTINUACAO = 0.8
 
 
+def versao_politica(config: dict) -> int:
+    """`politica.versao` da configuração (1 = comportamento anterior ao plano 49)."""
+    try:
+        return int((config.get("politica") or {}).get("versao", 1))
+    except (TypeError, ValueError):
+        return 1
+
+
 def _subir(nivel: str) -> str:
     return _ORDEM[min(_ORDEM.index(nivel) + 1, len(_ORDEM) - 1)]
 
@@ -544,15 +623,30 @@ def decidir(
         nivel = r_nivel.get("choice") if r_nivel.get("choice") in _ORDEM else "rotina"
         risco = d["risco"] or 0.0
         conf = r_nivel.get("confidence")
+        v2 = versao_politica(config) >= 2
         # Sobe no máximo um nível; só registra a escalada se mudou algo.
         motivo_sobe = None
         if risco > lim["risco_sobe_nivel"]:
             motivo_sobe = "risco"
-        elif isinstance(conf, (int, float)) and conf < lim["confianca_nivel_min"]:
+        elif (
+            isinstance(conf, (int, float))
+            and conf < lim["confianca_nivel_min"]
+            # v2: a confiança baixa só leva `simples` a `rotina`. O sinal nunca foi
+            # validado contra uma linha de base de dificuldade (defeito 4).
+            and (not v2 or nivel == "simples")
+        ):
             motivo_sobe = "confianca"
         if motivo_sobe and _subir(nivel) != nivel:
             nivel, escalada = _subir(nivel), motivo_sobe
-        if herda and anterior.get("nivel_final") in _ORDEM:
+        # v2: confirmação curta e segura ("pode commitar") desce mesmo na continuação.
+        desce = (
+            v2
+            and r_nivel.get("choice") == "simples"
+            and isinstance(conf, (int, float))
+            and conf >= lim.get("desce_continuacao_confianca", 0.8)
+            and risco < lim.get("desce_continuacao_risco", 0.3)
+        )
+        if herda and anterior.get("nivel_final") in _ORDEM and not desce:
             if _ORDEM.index(anterior["nivel_final"]) > _ORDEM.index(nivel):
                 nivel, escalada = anterior["nivel_final"], "continuacao"
     d["nivel_final"] = nivel
@@ -659,31 +753,103 @@ REGRA_AUTONOMIA = (
 # sessão principal lê a skill e executa.
 REGRA_COORDENADOR = (
     "[papel da sessão principal] Esta sessão é SÓ coordenadora: não responda, não pesquise, "
-    "não leia nem edite arquivos e não execute comandos para atender à mensagem — nem quando "
-    "ela parecer simples, nem quando não houver skill, nem quando o entregável for só texto. "
-    "Toda interação, inclusive pergunta curta, vai a um subagente com o `model` indicado; aqui "
-    "você só distribui, acompanha (SendMessage) e devolve ao usuário o resultado do subagente. "
-    "Onde a regra do dono abaixo fala em pesquisar, executar, conferir e revisar, nesta sessão "
-    "isso significa exigir do subagente e checar o relatório dele, não fazer por conta própria. "
-    "Este parágrafo é só para a sessão principal: não o repasse ao subagente."
+    "não leia nem edite arquivos e não execute comandos para atender à mensagem, nem quando ela "
+    "parecer simples, não tiver skill ou pedir só texto. Toda interação, inclusive pergunta curta, "
+    "vai a um subagente com o `model` indicado; aqui você só distribui, acompanha (SendMessage) e "
+    "devolve o resultado. Pesquisar, executar, conferir e revisar, aqui, é exigir do subagente e "
+    "checar o relatório. Este parágrafo é só desta sessão: não o repasse ao subagente."
 )
 
 
-def contexto_para_claude(modo: str, d: dict, ja_indicada: bool) -> str:
+# Partes fixas da delegação (modo `on`). Com `regras.no_inicio`, vão para o
+# `SessionStart` junto com a regra do dono; a mensagem leva só o que muda.
+REGRA_DELEGACAO = (
+    "[delegação] Ao delegar: passe a mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) "
+    "e o contexto necessário (arquivos citados, decisões recentes e regras de memória relevantes: "
+    "gitflow, sem testes na máquina local, comentários pt-br, commits sem auto-referência, e a regra "
+    "do dono, de autonomia por pesquisa e conclusão só depois de conferir e revisar). Skills citadas "
+    "por uma skill ficam em `.context/skills/<slug>/SKILL.md`. Continuação: se já houver subagente da "
+    "tarefa, continue com SendMessage em vez de abrir outro. Ao final: se o entregável for texto, "
+    "entregue ao usuário o texto completo do subagente; se for código, responda com um resumo do que "
+    "mudou, arquivos e pendências. Se um subagente opus não entregar após 2 cobranças, redespache no "
+    "sonnet e avise. Se ele parar por limite de sessão da API, avise e retome com SendMessage depois."
+)
+REGRA_ENTREGA_INICIO = (
+    "[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo "
+    "`on`, o subagente) segue o pipeline até o merge na dev e o relatório de aprovação para prod, sem "
+    "paradas manuais, com o estado de cada passo em `python3 .claude/hooks/execucao.py`."
+)
+LEMBRETE_REGRAS = "[regras] As regras do início da sessão continuam valendo."
+
+
+def regras_no_inicio(config: dict) -> bool:
+    """`regras.no_inicio`: regras fixas no SessionStart e lembrete por mensagem (item 2.3)."""
+    return bool((config.get("regras") or {}).get("no_inicio", False))
+
+
+def texto_regras(config: dict) -> str:
+    """Regra do dono: o arquivo `regras.arquivo` (relativo à configuração), senão a padrão."""
+    nome = (config.get("regras") or {}).get("arquivo")
+    if nome:
+        try:
+            texto = (ARQ_CONFIG.parent / nome).read_text(encoding="utf-8").strip()
+            if texto:
+                return texto
+        except OSError:
+            pass
+    return REGRA_AUTONOMIA
+
+
+def regras_de_inicio(config: dict, modo: str) -> str:
+    """Bloco injetado no início da sessão (e depois de compactar), conforme o modo."""
+    if modo == "off":
+        return ""
+    partes = ["[regras do projeto — início da sessão; valem para todas as mensagens]", texto_regras(config)]
+    if modo == "on":
+        partes.append(REGRA_DELEGACAO)
+    partes.append(REGRA_ENTREGA_INICIO)
+    return "\n".join(partes)
+
+
+def regras_para_sessao(session_id: str | None, source: str | None = None) -> str:
+    """Regras para o `SessionStart` (chamado pela continuidade); marca a sessão.
+
+    Vazio no modo `off` ou com `regras.no_inicio` desligado (aí as regras seguem por
+    mensagem, como antes).
+    """
+    config = carregar_config()
+    modo = ler_modo(config)
+    if not regras_no_inicio(config) or modo == "off":
+        return ""
+    texto = regras_de_inicio(config, modo)
+    agora_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    atualizar_sessao(
+        session_id, lambda s: s.update(regras={"modo": modo, "em": agora_iso, "source": source})
+    )
+    return texto
+
+
+def _regra(config: dict | None) -> str:
+    """O que vai por mensagem no lugar da regra do dono."""
+    return LEMBRETE_REGRAS if config is not None and regras_no_inicio(config) else REGRA_AUTONOMIA
+
+
+def contexto_para_claude(modo: str, d: dict, ja_indicada: bool, config: dict | None = None) -> str:
     skill = d.get("skill")
     caminho = f".context/skills/{skill}/SKILL.md" if skill else None
+    regra = _regra(config)
     if modo == "skills":
         if not skill:
-            return REGRA_AUTONOMIA
+            return regra
         if ja_indicada:
             return (
                 f"[seletor de skill] A skill `{skill}` já foi indicada nesta sessão; continue "
-                f"seguindo-a.\n{REGRA_AUTONOMIA}"
+                f"seguindo-a.\n{regra}"
             )
         return (
             f"[seletor de skill] Skill indicada: `{skill}`. Leia e siga `{caminho}` antes de "
             "responder. Skills citadas por ela ficam em `.context/skills/<slug>/SKILL.md` "
-            f"(ou via MCP dotcontext `skill getContent`).\n{REGRA_AUTONOMIA}"
+            f"(ou via MCP dotcontext `skill getContent`).\n{regra}"
         )
     linhas = [
         "[roteador] Decisão para esta mensagem:",
@@ -697,6 +863,17 @@ def contexto_para_claude(modo: str, d: dict, ja_indicada: bool) -> str:
     # Vem antes da instrução de delegação para valer em toda decisão do modo
     # `on`, qualquer que seja nível, skill, entregável ou continuação.
     linhas.append(REGRA_COORDENADOR)
+    if config is not None and regras_no_inicio(config):
+        # As partes fixas da delegação estão no início da sessão (REGRA_DELEGACAO).
+        linhas.append(
+            f"Delegue a `{d.get('especialista')}` com `model: {d.get('modelo')}` (bloco [delegação] do início)."
+        )
+        if skill:
+            linhas.append(f"O subagente lê e segue `{caminho}` antes de começar.")
+        if d.get("retomar"):
+            linhas.append("É continuação: prefira SendMessage ao subagente desta tarefa.")
+        linhas.append(regra)
+        return "\n".join(linhas)
     linhas.append(
         f"Delegue ao subagente `{d.get('especialista')}` com `model: {d.get('modelo')}`. Passe a "
         "mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) e o contexto necessário "
@@ -827,16 +1004,16 @@ def despacho_no_limite(session_id: str, origem: str | None) -> dict | None:
     return None
 
 
-def contexto_de_continuidade(modo: str, d: dict) -> str:
+def contexto_de_continuidade(modo: str, d: dict, config: dict | None = None) -> str:
     if modo == "on":
-        return contexto_para_claude("on", d, False) + "\n" + INSTRUCAO_RETOMADA
+        return contexto_para_claude("on", d, False, config) + "\n" + INSTRUCAO_RETOMADA
     partes = []
     if d.get("skill"):
         partes.append(
             f"[seletor de skill] Continue seguindo a skill `{d['skill']}` "
             f"(`.context/skills/{d['skill']}/SKILL.md`)."
         )
-    partes += [INSTRUCAO_RETOMADA, REGRA_AUTONOMIA]
+    partes += [INSTRUCAO_RETOMADA, _regra(config)]
     return "\n".join(partes)
 
 
@@ -846,6 +1023,10 @@ def contexto_de_continuidade(modo: str, d: dict) -> str:
 # fora do Jev (prefixo `entrega-`): o roteador anexa o caminho dela quando o
 # entregável é código (modo `on`) ou quando já há execução em andamento.
 SKILL_ENTREGA = "entrega-continua"
+LINHA_ENTREGA_CURTA = (
+    f"[entrega contínua] Código: siga também `.context/skills/{SKILL_ENTREGA}/SKILL.md` "
+    "(no modo `on`, repasse ao subagente)."
+)
 LINHA_ENTREGA_CONTINUA = (
     f"[entrega contínua] Mudança de código: quem executa (no modo `on`, o subagente: repasse esta "
     f"linha) segue também `.context/skills/{SKILL_ENTREGA}/SKILL.md` "
@@ -863,12 +1044,13 @@ def execucao_em_andamento() -> bool:
         return False
 
 
-def anexar_entrega_continua(contexto: str, d: dict, registro: dict) -> str:
+def anexar_entrega_continua(contexto: str, d: dict, registro: dict, config: dict | None = None) -> str:
     if not (DIR_SKILLS / SKILL_ENTREGA / "SKILL.md").exists():
         return contexto
     if d.get("entregavel_texto") is False or execucao_em_andamento():
         registro["entrega_continua"] = True
-        return f"{contexto}\n{LINHA_ENTREGA_CONTINUA}" if contexto else LINHA_ENTREGA_CONTINUA
+        linha = LINHA_ENTREGA_CURTA if config is not None and regras_no_inicio(config) else LINHA_ENTREGA_CONTINUA
+        return f"{contexto}\n{linha}" if contexto else linha
     return contexto
 
 
@@ -920,7 +1102,8 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
         d = decisao_de_continuidade(config, anterior, despacho)
         registro = base | {"atalho": "continuidade", "jev_ms": None} | d
         registro["injetado"] = ("delegacao+" if modo == "on" else "") + "retomada+regra"
-        return registro, anexar_entrega_continua(contexto_de_continuidade(modo, d), d, registro)
+        contexto = anexar_entrega_continua(contexto_de_continuidade(modo, d, config), d, registro, config)
+        return registro, _com_regras_se_faltam(config, modo, session_id, registro, contexto)
     cat = catalogo()
     marcador = RE_STUB_SKILL.match(texto)
     if texto.startswith("/") or marcador:
@@ -945,11 +1128,7 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
         except (KeyError, ValueError):
             anterior = None
 
-    elegiveis = {
-        s: desc
-        for s, desc in cat["skills"].items()
-        if not s.startswith(tuple(config["skills_fora_do_jev_prefixos"]))
-    }
+    elegiveis = skills_elegiveis(config, cat["skills"])
     if skill_forcada or fase_skill:
         elegiveis = {}
     state = {
@@ -1001,21 +1180,88 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
         and not seco
         and skill_ja_indicada(session_id, d["skill"])
     )
+    if modo == "skills":
+        # Sem pergunta de nível no modo `skills`: nível e especialista seriam fictícios (N6).
+        for chave in CAMPOS_SO_DO_MODO_ON:
+            d.pop(chave, None)
     registro = base | {"atalho": atalho, "fase": fase, "jev_ms": jev_ms} | d
     registro["injetado"] = (
         "caminho" if d.get("skill") and not ja else "ja_indicada" if ja else "nada"
     ) + "+regra"
-    contexto = contexto_para_claude(modo, d, ja)
+    contexto = contexto_para_claude(modo, d, ja, config)
     if modo == "on":
         registro["injetado"] = "delegacao+" + registro["injetado"]
-    contexto = anexar_entrega_continua(contexto, d, registro)
-    return registro, contexto
+    contexto = anexar_entrega_continua(contexto, d, registro, config)
+    return registro, _com_regras_se_faltam(config, modo, session_id, registro, contexto)
+
+
+# Chaves que só existem quando o nível foi perguntado (modo `on`).
+CAMPOS_SO_DO_MODO_ON = (
+    "nivel_final", "modelo", "escalada", "nivel_jev", "nivel_confianca", "risco",
+    "especialista", "especialista_motivo", "especialista_jev", "especialista_confianca",
+)
+
+
+def skills_elegiveis(config: dict, skills: dict) -> dict:
+    """Skills que o classificador pode escolher (item 2.6 do plano 49).
+
+    Saem as de prefixo em `skills_fora_do_jev_prefixos` e as listadas em
+    `skills_fora_do_classificador`. `skills_com_stub` (ex-`skills_manuais`) só decide
+    quais skills ganham comando; o Jev continua podendo escolhê-las.
+    """
+    prefixos = tuple(config.get("skills_fora_do_jev_prefixos", []))
+    fora = set(config.get("skills_fora_do_classificador", []))
+    return {s: desc for s, desc in skills.items() if not s.startswith(prefixos) and s not in fora}
+
+
+def _com_regras_se_faltam(config: dict, modo: str, session_id: str, registro: dict, contexto: str) -> str:
+    """Com `regras.no_inicio`, injeta o bloco de regras se esta sessão ainda não o tem no modo atual.
+
+    Cobre a sessão aberta antes do gancho de `SessionStart` existir e a troca de modo
+    no meio da sessão (o bloco do `on` tem a delegação; o do `skills`, não).
+    """
+    if not regras_no_inicio(config) or modo == "off" or not contexto:
+        return contexto
+    regras = (ler_sessao(session_id) or {}).get("regras") or {}
+    if regras.get("modo") == modo:
+        return contexto
+    registro["regras_injetadas"] = True
+    return regras_de_inicio(config, modo) + "\n" + contexto
+
+
+def status_linha(entrada: dict) -> str:
+    """Linha de status desta sessão (`statusLine`), com a da continuidade embaixo.
+
+    O Claude Code manda ao `statusLine` um JSON com `session_id` no stdin. Sem
+    sessão conhecida, cai no `status.txt` global (comportamento anterior).
+    """
+    sessao = ler_sessao(str(entrada.get("session_id") or ""))
+    if sessao and sessao.get("status"):
+        linha = f"{_ROTULO_MAQUINA}{sessao['status']}"
+    else:
+        try:
+            linha = ARQ_STATUS.read_text(encoding="utf-8").rstrip("\n")
+        except OSError:
+            linha = "roteador: sem status"
+    try:
+        extra = (caminhos.continuidade() / "status.txt").read_text(encoding="utf-8").rstrip("\n")
+    except OSError:
+        extra = ""
+    return linha + ("\n" + extra if extra else "")
 
 
 def cli(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     config = carregar_config()
     acao = argv[0] if argv else "status"
+    if acao == "status-linha":
+        try:
+            bruto = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+            entrada = json.loads(bruto) if bruto.strip() else {}
+        except (OSError, ValueError):
+            entrada = {}
+        print(status_linha(entrada if isinstance(entrada, dict) else {}))
+        return 0
     if acao in MODOS:
         DIR_ESTADO.mkdir(parents=True, exist_ok=True)
         ARQ_MODO.write_text(acao + "\n", encoding="utf-8")
@@ -1033,7 +1279,10 @@ def cli(argv: list[str]) -> int:
     return 0
 
 
-USO = "uso: roteador.py --cli on|skills|off|status   (sem argumentos: gancho UserPromptSubmit, JSON no stdin)"
+USO = (
+    "uso: roteador.py --cli on|skills|off|status|status-linha   "
+    "(sem argumentos: gancho UserPromptSubmit, JSON no stdin)"
+)
 
 
 def _entrada_do_gancho() -> dict | None:
@@ -1076,7 +1325,9 @@ def main() -> int:
         # Retorno de subagente/notificação não é decisão: a linha de status
         # continua mostrando a última decisão de verdade (antes virava "? → None").
         if registro.get("atalho") != "retorno_interno":
-            gravar_status(texto_status(config, registro, registro.get("modo", "skills")))
+            status = texto_status(config, registro, registro.get("modo", "skills"))
+            gravar_status(status)
+            registrar_sessao(registro, status)
         if contexto:
             saida = {
                 "hookSpecificOutput": {

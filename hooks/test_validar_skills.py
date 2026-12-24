@@ -50,7 +50,7 @@ CONFIG_OK = {
     "skills_fora_do_jev_prefixos": ["prevc-"],
     "pares_concorrentes": [{"par": ["code-review", "bug-investigation"], "especializada": "bug-investigation"}],
     "skill_para_especialista": {"bug-investigation": "Bug Fixer", "code-review": "general-purpose"},
-    "skills_manuais": ["code-review"],
+    "skills_com_stub": ["code-review"],
     "fase_para_skill": {"E": "prevc-execution"},
 }
 
@@ -109,7 +109,7 @@ class ValidarSkills(unittest.TestCase):
         self.assertEqual(sum("`fantasma`" in e for e in erros), 2, erros)
 
     def test_slug_inexistente_em_manuais_e_fase_reprovado(self):
-        config = dict(CONFIG_OK, skills_manuais=["sumida"], fase_para_skill={"P": "prevc-planning"})
+        config = dict(CONFIG_OK, skills_com_stub=["sumida"], fase_para_skill={"P": "prevc-planning"})
         erros, _, _ = self.bib.validar(config)
         self.assertTrue(any("`sumida`" in e for e in erros), erros)
         self.assertTrue(any("`prevc-planning`" in e for e in erros), erros)

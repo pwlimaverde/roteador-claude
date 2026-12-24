@@ -37,8 +37,13 @@ os.environ.update(
         "ROTEADOR_CONTINUIDADE_DIR": str(TMP / "continuidade"),
         "CLAUDE_CONFIG_DIR": str(TMP / "claude"),
         "ROTEADOR_MACHINE": "TESTE",
+        # Nenhum teste pode achar o `claude` real (um trabalhador destacado da
+        # continuidade rodaria `claude -p --resume`): caminho inexistente = falha ao iniciar.
+        "ROTEADOR_CONTINUIDADE_CLAUDE": str(TMP / "claude-inexistente"),
     }
 )
+# Fora de qualquer unit systemd (o modo de lançamento do verificador depende disso).
+os.environ.pop("INVOCATION_ID", None)
 # Nada de chave real nem de sessão de origem herdada do ambiente de quem roda.
 for _var in ("TYPESAFE_API_KEY", "ROTEADOR_CONTINUIDADE_ORIGEM"):
     os.environ.pop(_var, None)

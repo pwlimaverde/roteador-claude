@@ -63,7 +63,8 @@ class SessionStartComPendentes(unittest.TestCase):
         estado, _ = e.iniciar("pronta", "p", "feature/pronta")
         e.aplicar_passo(estado, "relatorio", situacao="concluido")
         e.gravar(estado)
-        self.assertEqual(self.evento(DENTRO), "")
+        # As regras do roteador entram no SessionStart (fase 2); execução, não.
+        self.assertNotIn("[execução]", self.evento(DENTRO))
 
     def test_sessao_de_outro_projeto_nao_recebe(self):
         e.iniciar("minha-feature", "faz X", "feature/minha-feature")

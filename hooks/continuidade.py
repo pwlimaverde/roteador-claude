@@ -53,6 +53,7 @@ try:
     from roteador import MACHINE_PREFIX, PREFIXOS_RETORNO_INTERNO, mascarar
 except Exception:  # noqa: BLE001 - sem o roteador, segue com máscara mínima
     MACHINE_PREFIX = os.getenv("ROTEADOR_MACHINE") or "LOCAL"
+    roteador = None
     PREFIXOS_RETORNO_INTERNO = (
         "<agent-message",
         "<task-notification",
@@ -62,9 +63,12 @@ except Exception:  # noqa: BLE001 - sem o roteador, segue com máscara mínima
 
     def mascarar(texto: str) -> str:
         return re.sub(r"\b[A-Za-z0-9_\-]{32,}\b", "<valor-longo>", texto)
+else:
+    import roteador
 
 
-import caminhos  # noqa: E402 - mesmo diretório (DIR_HOOKS já está no sys.path)
+import armazem  # noqa: E402 - mesmo diretório (DIR_HOOKS já está no sys.path)
+import caminhos  # noqa: E402
 
 DIR_CLAUDE_USUARIO = caminhos.claude_usuario()
 DIR_ESTADO = caminhos.continuidade()
@@ -119,6 +123,14 @@ PADRAO = {
     "max_despertares_relatorio": 3,  # por relatório (o turno pode cair em limite)
     "espera_despertar_min": 60,  # depois de despertar que falhou, sem reset informado
     "validade_sinal_horas": 24,  # relatório mais velho só sai na mensagem do dono
+    # Verificador (plano 49, item 2.1): cada retomada vira um trabalhador destacado
+    # (`--retomar <sid>`), com trava por sessão. No máximo N ao mesmo tempo: o VPS tem
+    # 2 vCPU e divide a máquina com a produção.
+    "max_retomadas_paralelas": 2,
+    # "auto": destaca, salvo sob uma unit systemd com KillMode que mataria o filho ao
+    # fim do serviço (aí roda no próprio processo, em threads). True/False forçam.
+    "retomada_destacada": "auto",
+    "oom_score_adj_trabalhador": 900,  # sob pressão de memória, o kernel mata a retomada antes da prod
 }
 
 SITUACOES_FINAIS = {
@@ -215,37 +227,6 @@ def processo_vivo(pid: int) -> bool:
 
 
 # --------------------------------------------------------------- travas
-def _tentar_travar(fd: int) -> bool:
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except OSError:
-        return False
-
-
-def _destravar(fd: int) -> None:
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    except OSError:
-        pass
-
-
 @contextmanager
 def trava(caminho: Path, espera_s: float):
     """Trava do sistema operacional (flock/msvcrt) sobre um arquivo fixo.
@@ -254,19 +235,8 @@ def trava(caminho: Path, espera_s: float):
     adivinhar nem corrida ao apagá-la; o arquivo nunca é removido.
     """
     DIR_ESTADO.mkdir(parents=True, exist_ok=True)
-    fd = os.open(caminho, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        limite = time.monotonic() + espera_s
-        while not _tentar_travar(fd):
-            if time.monotonic() >= limite:
-                raise TimeoutError(str(caminho))
-            time.sleep(0.05)
-        try:
-            yield
-        finally:
-            _destravar(fd)
-    finally:
-        os.close(fd)
+    with armazem.trava(caminho, espera_s):
+        yield
 
 
 # --------------------------------------------------------------- estado
@@ -419,6 +389,23 @@ def execucoes_pendentes(cwd: str | None) -> str:
         import execucao  # mesmo diretório (DIR_HOOKS já está no sys.path)
 
         return execucao.resumo_pendentes()
+    except Exception:  # noqa: BLE001 - o gancho não pode falhar por causa disso
+        return ""
+
+
+def no_projeto(cwd: str | None) -> bool:
+    """A pasta está dentro do repositório do roteador (`RAIZ_REPOSITORIO`)?"""
+    alvo = _norm(cwd)
+    raiz = _norm(str(RAIZ_REPOSITORIO))
+    return bool(alvo and raiz and (alvo == raiz or alvo.startswith(raiz + os.sep)))
+
+
+def regras_da_sessao(sid: str, cwd: str | None, source: str | None) -> str:
+    """Bloco de regras do roteador para o `SessionStart`, só em sessão deste projeto."""
+    if roteador is None or not no_projeto(cwd):
+        return ""
+    try:
+        return roteador.regras_para_sessao(sid, source)
     except Exception:  # noqa: BLE001 - o gancho não pode falhar por causa disso
         return ""
 
@@ -827,7 +814,9 @@ def enfileirar_relatorio(
     return registro
 
 
-def _retirar_relatorios(estado: dict, sid: str, elegivel) -> tuple[list[str], list[dict]]:
+def _retirar_relatorios(
+    estado: dict, sid: str, elegivel, orcamento: int = ORCAMENTO_RELATORIOS
+) -> tuple[list[str], list[dict]]:
     """Blocos de texto dos relatórios elegíveis, dentro do orçamento, marcados como pendentes de confirmação."""
     blocos: list[str] = []
     retirados: list[dict] = []
@@ -836,7 +825,7 @@ def _retirar_relatorios(estado: dict, sid: str, elegivel) -> tuple[list[str], li
         if rel.get("entregue_em") or rel.get("entregue_pendente_em") or not elegivel(rel):
             continue
         texto = str(rel.get("texto") or "")
-        if blocos and usado + len(texto) > ORCAMENTO_RELATORIOS:
+        if blocos and usado + len(texto) > orcamento:
             break  # o restante fica para a próxima entrega
         usado += len(texto)
         # Só vira `entregue_em` no próximo `Stop` desta sessão (`confirmar_relatorios`):
@@ -880,7 +869,9 @@ def devolver_pendentes(estado: dict, *, sid: str | None = None, antes_de: dateti
     return ids
 
 
-def relatorios_pendentes(estado: dict, sid: str, cwd: str | None) -> str:
+def relatorios_pendentes(
+    estado: dict, sid: str, cwd: str | None, orcamento: int = ORCAMENTO_RELATORIOS
+) -> str:
     """Relatórios guardados para esta sessão, marcados como pendentes ao injetar.
 
     Vão para a própria sessão de destino; se ela não tem mais processo vivo, a
@@ -892,7 +883,7 @@ def relatorios_pendentes(estado: dict, sid: str, cwd: str | None) -> str:
         destino = rel.get("destino")
         return destino == sid or (rel.get("cwd") == alvo and sessao_viva(str(destino)) is None)
 
-    blocos, retirados = _retirar_relatorios(estado, sid, elegivel)
+    blocos, retirados = _retirar_relatorios(estado, sid, elegivel, orcamento)
     for rel in retirados:
         registrar_log("relatorio_entregue", sessao=curto(sid), id=rel.get("id"))
     if not blocos:
@@ -1057,9 +1048,17 @@ def registrar_despacho(s: dict, entrada: dict) -> None:
     )
 
 
-def _para_a_original(estado: dict, cfg: dict, sid: str, s: dict) -> str:
-    """Relatórios guardados (primeiro: são o que o dono espera) e avisos pendentes."""
-    return _juntar(relatorios_pendentes(estado, sid, _proj(s)), avisos_pendentes(estado, cfg, _proj(s)))
+def _para_a_original(estado: dict, cfg: dict, sid: str, s: dict, ocupado: int = 0) -> str:
+    """Relatórios guardados (primeiro: são o que o dono espera) e avisos pendentes.
+
+    `ocupado`: caracteres que o mesmo `additionalContext` já leva (regras do
+    `SessionStart`); o orçamento dos relatórios encolhe para o total caber no teto de
+    10.000 do Claude Code.
+    """
+    orcamento = max(2000, ORCAMENTO_RELATORIOS - ocupado)
+    return _juntar(
+        relatorios_pendentes(estado, sid, _proj(s), orcamento), avisos_pendentes(estado, cfg, _proj(s))
+    )
 
 
 def ao_evento(entrada: dict) -> str:
@@ -1127,11 +1126,13 @@ def ao_evento(entrada: dict) -> str:
                 s["situacao"] = "assumida"
                 s["historico"].append({"em": iso(agora()), "evento": "assumida"})
                 registrar_log("assumida", sessao=curto(sid))
+            # Regras fixas do dono, uma vez por sessão e de novo após compactar (item 2.3).
+            regras = regras_da_sessao(sid, s.get("cwd"), entrada.get("source"))
             if not origem:
-                contexto = _para_a_original(estado, cfg, sid, s)
+                contexto = _para_a_original(estado, cfg, sid, s, ocupado=len(regras))
             # Sessão nova, reinício ou retomada: lista a tarefa ponta a ponta em
             # andamento para continuar do último passo (plano 41 §12.4).
-            contexto = _juntar(contexto, execucoes_pendentes(s.get("cwd")))
+            contexto = _juntar(regras, contexto, execucoes_pendentes(s.get("cwd")))
         elif evento == "Stop":
             confirmados = confirmar_relatorios(estado, sid)
             if confirmados:
@@ -1351,14 +1352,28 @@ def executar_retomada(sid: str, s: dict, cfg: dict, fork: bool, nome: str | None
 def verificar(seco: bool = False) -> int:
     cfg = carregar_config()
     try:
+        # A trava global cobre só a seleção (segundos); as retomadas rodam fora dela.
         with trava(TRAVA_VERIFICACAO, espera_s=0):
-            return _verificar(cfg, seco)
+            inline = _verificar(cfg, seco)
     except TimeoutError:
         escrever("continuidade: outra verificação em andamento; nada a fazer.")
         return 0
+    if inline:
+        _retomar_em_threads(inline, cfg)
+    return 0
 
 
-def _verificar(cfg: dict, seco: bool) -> int:
+def _pid(s: dict) -> int:
+    try:
+        return int(s.get("retomada_pid") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _verificar(cfg: dict, seco: bool) -> list[str]:
+    """Seleciona as sessões vencidas e lança as retomadas. Devolve as que rodam no próprio processo."""
+    destacar, motivo = modo_de_lancamento(cfg) if not seco else (False, "seco")
+    inline: list[str] = []
     with estado_travado(gravar=not seco) as estado:
         if not seco:
             estado["ultima_verificacao"] = iso(agora())
@@ -1370,25 +1385,177 @@ def _verificar(cfg: dict, seco: bool) -> int:
             for sid, s in estado["sessoes"].items()
             if s.get("situacao") == "limite" and (de_iso(s.get("proxima_verificacao")) or agora()) <= agora()
         ]
-        # Sessão que ficou em "retomando" sem processo vivo (verificador morto no meio).
+        # Sessão que ficou em "retomando" sem trabalhador vivo: PID gravado e morto, ou,
+        # sem PID (verificador antigo), além do timeout da retomada.
         for sid, s in estado["sessoes"].items():
+            if s.get("situacao") != "retomando":
+                continue
             inicio = de_iso(s.get("retomada_iniciada_em"))
-            if (
-                s.get("situacao") == "retomando"
-                and inicio
-                and agora() - inicio > timedelta(minutes=cfg["timeout_retomada_min"] + 30)
-            ):
+            pid = _pid(s)
+            morto = bool(pid) and not processo_vivo(pid) and (
+                not inicio or agora() - inicio > timedelta(minutes=1)
+            )
+            vencido = inicio and agora() - inicio > timedelta(minutes=cfg["timeout_retomada_min"] + 30)
+            if morto or (not pid and vencido):
                 s["situacao"] = "limite"
                 s["proxima_verificacao"] = iso(agora())
+                s.pop("retomada_pid", None)
+                if not seco:
+                    registrar_log("retomada_recuperada", sessao=curto(sid), pid=pid or None)
                 vencidas.append(sid)
         sinais = [] if seco else sessoes_a_sinalizar(estado, cfg)
+        rodando = {sid for sid, s in estado["sessoes"].items() if _pid(s) and processo_vivo(_pid(s))}
+        vagas = max(0, int(cfg["max_retomadas_paralelas"]) - len(rodando))
+        candidatas = [sid for sid in vencidas if sid not in rodando]
+        lancar, negadas = candidatas[:vagas], candidatas[vagas:]
+        if not seco:
+            for sid in negadas:
+                registrar_log("retomada_paralela_negada", sessao=curto(sid), rodando=len(rodando))
+                escrever(f"continuidade: {curto(sid)} -> espera (limite de {cfg['max_retomadas_paralelas']} retomadas)")
+            for sid in lancar:
+                if not destacar:
+                    inline.append(sid)
+                    continue
+                pid = lancar_trabalhador(sid)
+                if pid:
+                    estado["sessoes"][sid]["retomada_pid"] = pid
+                    estado["sessoes"][sid]["retomada_lancada_em"] = iso(agora())
+                    registrar_log("retomada_lancada", sessao=curto(sid), pid=pid)
+                    escrever(f"continuidade: {curto(sid)} -> trabalhador {pid}")
+                else:
+                    inline.append(sid)
+            if inline:
+                registrar_log("retomada_inline", sessoes=[curto(x) for x in inline], motivo=motivo)
     for sid in sinais:
         sinalizar(sid)
     if not vencidas:
         escrever("continuidade: nenhuma sessão vencida.")
-    for sid in vencidas:
-        _tratar(sid, cfg, seco)
+    if seco:
+        for sid in vencidas:
+            _tratar(sid, cfg, True)
+    return inline
+
+
+def _retomar_em_threads(sids: list[str], cfg: dict) -> None:
+    """Retomadas no próprio processo, em paralelo até o limite (sem trabalhador destacado)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=max(1, int(cfg["max_retomadas_paralelas"]))) as pool:
+        for futuro in [pool.submit(_retomar_com_trava, sid, cfg) for sid in sids]:
+            try:
+                futuro.result()
+            except Exception as exc:  # noqa: BLE001 - uma retomada não derruba as outras
+                registrar_log("erro_verificador", erro=f"{type(exc).__name__}: {resumo(str(exc), 200)}")
+
+
+def _trava_retomada(sid: str) -> Path | None:
+    return DIR_ESTADO / f"retomar-{sid}.lock" if arquivo_sinal(sid) is not None else None
+
+
+def _retomar_com_trava(sid: str, cfg: dict) -> bool:
+    """Trata uma sessão sob a trava dela; False se outra retomada já a segura."""
+    caminho = _trava_retomada(sid)
+    if caminho is None:
+        return False
+    try:
+        with trava(caminho, espera_s=0):
+            try:
+                _tratar(sid, cfg, False)
+            finally:
+                _soltar_pid(sid)
+            return True
+    except TimeoutError:
+        registrar_log("retomada_ja_em_curso", sessao=curto(sid))
+        return False
+
+
+def _soltar_pid(sid: str) -> None:
+    """Apaga o PID deste processo da sessão: com reuso de PID, ele ocuparia uma vaga fantasma."""
+    try:
+        with estado_travado() as estado:
+            s = estado["sessoes"].get(sid) or {}
+            if _pid(s) == os.getpid():
+                s.pop("retomada_pid", None)
+    except (OSError, TimeoutError):
+        pass
+
+
+def retomar(sid: str) -> int:
+    """Trabalhador destacado (`--retomar <sid>`): uma sessão, timeout próprio no `claude -p`."""
+    cfg = carregar_config()
+    ajustar_oom(cfg)
+    _retomar_com_trava(sid, cfg)
     return 0
+
+
+def ajustar_oom(cfg: dict) -> None:
+    """Linux: o kernel mata este processo antes da produção sob pressão de memória."""
+    valor = cfg.get("oom_score_adj_trabalhador")
+    if os.name == "nt" or valor is None:
+        return
+    try:
+        Path("/proc/self/oom_score_adj").write_text(str(int(valor)), encoding="ascii")
+    except (OSError, ValueError):
+        pass
+
+
+def lancar_trabalhador(sid: str) -> int | None:
+    """Lança `continuidade.py --retomar <sid>` fora da sessão do verificador; devolve o PID."""
+    comando = [sys.executable, str(Path(__file__).resolve()), "--retomar", sid]
+    extra: dict = {}
+    if os.name == "nt":
+        extra["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED | NEW_GROUP | NO_WINDOW
+    else:
+        extra["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(
+            comando,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            **extra,
+        )
+    except OSError as exc:
+        registrar_log("retomada_lancamento_falhou", sessao=curto(sid), erro=type(exc).__name__)
+        return None
+    return proc.pid
+
+
+def unidade_systemd() -> str | None:
+    """Unit systemd que contém este processo (lida do cgroup), se houver."""
+    try:
+        linhas = Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for linha in linhas:
+        ultimo = linha.rsplit("/", 1)[-1]
+        if ultimo.endswith(".service"):
+            return ultimo
+    return None
+
+
+def modo_de_lancamento(cfg: dict) -> tuple[bool, str]:
+    """(destacar, motivo). Sob systemd, o filho só sobrevive ao fim do serviço com KillMode=process."""
+    escolha = cfg.get("retomada_destacada", "auto")
+    if escolha is True or escolha is False:
+        return bool(escolha), "configuracao"
+    if os.name == "nt" or not os.getenv("INVOCATION_ID"):
+        return True, "fora_do_systemd"
+    unidade = unidade_systemd()
+    if not unidade:
+        return True, "sem_unit"
+    try:
+        proc = subprocess.run(
+            ["systemctl", "show", "--property=KillMode", "--value", unidade],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False, "killmode_desconhecido"
+    modo = (proc.stdout or "").strip()
+    if modo in ("process", "none"):
+        return True, f"killmode_{modo}"
+    return False, f"killmode_{modo or 'desconhecido'}"
 
 
 def _tratar(sid: str, cfg: dict, seco: bool) -> None:
@@ -1449,6 +1616,7 @@ def _tratar(sid: str, cfg: dict, seco: bool) -> None:
         s["situacao"] = "retomando"
         s["tentativas"] = s.get("tentativas", 0) + 1
         s["retomada_iniciada_em"] = iso(agora())
+        s["retomada_pid"] = os.getpid()
         s["historico"].append({"em": iso(agora()), "evento": "retomando", "fork": fork})
         avisar(
             estado,
@@ -1727,6 +1895,12 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001 - registra e sai; o timer tenta de novo
                 registrar_log("erro_verificador", erro=f"{type(exc).__name__}: {resumo(str(exc), 200)}")
                 return 1
+        if args[0] == "--retomar" and len(args) > 1:
+            try:
+                return retomar(args[1])
+            except Exception as exc:  # noqa: BLE001 - registra e sai; o verificador recupera pelo PID
+                registrar_log("erro_verificador", erro=f"{type(exc).__name__}: {resumo(str(exc), 200)}")
+                return 1
         if args[0] == "--status":
             return mostrar_status()
         if args[0] == "--registrar-hooks" and len(args) > 1:
@@ -1734,7 +1908,8 @@ def main() -> int:
         if args[0] == "--entregar-relatorio" and len(args) > 2:
             return entregar_relatorio_manual(args[1], Path(args[2]), args[3] if len(args) > 3 else None)
         escrever(
-            "uso: continuidade.py [--verificar [--seco] | --status | --registrar-hooks <settings.json> | "
+            "uso: continuidade.py [--verificar [--seco] | --retomar <sessão> | --status | "
+            "--registrar-hooks <settings.json> | "
             "--entregar-relatorio <sessão> <arquivo> [<fork>]]"
         )
         return 2
