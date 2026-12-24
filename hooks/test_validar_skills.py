@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apoio_testes  # noqa: E402,F401 - isola caminhos e estado; antes dos módulos
 import validar_skills as v  # noqa: E402
 
 AGENTE = "---\ntype: agent\nname: Bug Fixer\ndescription: Corrige bugs\n---\n"

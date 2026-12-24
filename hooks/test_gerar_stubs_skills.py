@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apoio_testes  # noqa: E402,F401 - isola caminhos e estado; antes dos módulos
 import gerar_stubs_skills as gs  # noqa: E402
 
 CONFIG = json.loads(gs.ARQ_CONFIG.read_text(encoding="utf-8"))

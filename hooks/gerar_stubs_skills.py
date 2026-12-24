@@ -17,9 +17,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from roteador import ARQ_CONFIG, CLAUDE_DIR, DIR_SKILLS, _frontmatter  # noqa: E402
+import caminhos  # noqa: E402
+from roteador import ARQ_CONFIG, DIR_SKILLS, _frontmatter  # noqa: E402
 
-DIR_COMANDOS = CLAUDE_DIR / "commands"
+DIR_COMANDOS = caminhos.comandos()
 MARCA_GERADO = "<!-- gerado por .claude/hooks/gerar_stubs_skills.py; não editar -->"
 
 

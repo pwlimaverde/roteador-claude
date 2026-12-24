@@ -30,18 +30,23 @@ from pathlib import Path
 
 _INICIO = time.perf_counter()
 
-# Caminhos resolvidos a partir do script, nunca do CWD.
-CLAUDE_DIR = Path(__file__).resolve().parent.parent
-RAIZ = CLAUDE_DIR.parent  # smart-agent-config/
-DIR_ESTADO = CLAUDE_DIR / "roteador"
-ARQ_CONFIG = CLAUDE_DIR / "roteador.config.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import caminhos  # noqa: E402 - mesmo diretório; só biblioteca padrão
+
+# Caminhos resolvidos a partir do script (ou do ambiente), nunca do CWD.
+# Variáveis e padrões em `caminhos.py`.
+CLAUDE_DIR = caminhos.home()
+RAIZ = caminhos.raiz()  # smart-agent-config/ no monorepo de origem
+DIR_ESTADO = caminhos.estado()
+ARQ_CONFIG = caminhos.config()
 ARQ_MODO = DIR_ESTADO / "modo"
 ARQ_LOG = DIR_ESTADO / "decisoes.jsonl"
 ARQ_STATUS = DIR_ESTADO / "status.txt"
 ARQ_CATALOGO = DIR_ESTADO / "catalogo.json"
-DIR_SKILLS = RAIZ / ".context" / "skills"
-DIR_AGENTES = RAIZ / ".context" / "agents"
-ARQ_WORKFLOW = RAIZ / ".context" / "workflow" / "status.yaml"
+DIR_CATALOGO = caminhos.catalogo()
+DIR_SKILLS = DIR_CATALOGO / "skills"
+DIR_AGENTES = DIR_CATALOGO / "agents"
+ARQ_WORKFLOW = DIR_CATALOGO / "workflow" / "status.yaml"
 MODOS = ("on", "skills", "off")
 
 # Máquina que escreve o status: o mesmo repositório roda no PC e no VPS, e o
@@ -237,7 +242,7 @@ def registrar(config: dict, decisao: dict) -> None:
 
 def texto_status(config: dict, decisao: dict | None, modo: str) -> str:
     aviso = ""
-    if (CLAUDE_DIR / "skills").exists() or (RAIZ / ".agents" / "skills").exists():
+    if (RAIZ / ".claude" / "skills").exists() or (RAIZ / ".agents" / "skills").exists():
         aviso = "⚠ skills duplicadas · "
     if modo == "off":
         return aviso + "roteador: off"
@@ -744,8 +749,38 @@ INSTRUCAO_RETOMADA = (
 )
 
 
-def decisao_de_continuidade(config: dict, anterior: dict | None) -> dict:
-    """Decisão da retomada: a última da sessão, sem consultar o Jev."""
+def _nivel_do_modelo(config: dict, modelo: str | None) -> str | None:
+    """Nível cujo modelo é `modelo` (ex.: "sonnet" → "rotina"); None se nenhum."""
+    for nivel in _ORDEM:
+        if modelo and config["niveis"].get(nivel, {}).get("modelo") == modelo:
+            return nivel
+    return None
+
+
+def decisao_de_continuidade(config: dict, anterior: dict | None, despacho: dict | None = None) -> dict:
+    """Decisão da retomada, sem consultar o Jev.
+
+    Prefere o último despacho de subagente antes do limite (`limite.despacho`, gravado
+    pela continuidade no `PostToolUse` do Agent): é o trabalho que parou. Sem ele, a
+    última decisão roteada da sessão (defeito 1 do plano 49).
+    """
+    if despacho and despacho.get("subagent_type"):
+        nivel = _nivel_do_modelo(config, despacho.get("model"))
+        if nivel is None:
+            nivel = anterior["nivel_final"] if anterior and anterior.get("nivel_final") in _ORDEM else (
+                config.get("nivel_em_falha", "rotina")
+            )
+        return {
+            "nivel_final": nivel,
+            "modelo": config["niveis"][nivel]["modelo"],
+            "especialista": despacho["subagent_type"],
+            "skill": (anterior or {}).get("skill"),
+            "skill_motivo": "continuidade" if (anterior or {}).get("skill") else None,
+            "retomar": True,
+            "entregavel_texto": (anterior or {}).get("entregavel_texto"),
+            "herdou_de": "despacho",
+            "despacho_agent_id": despacho.get("agent_id"),
+        }
     if anterior and anterior.get("nivel_final") in _ORDEM:
         nivel = anterior["nivel_final"]
         return {
@@ -769,6 +804,27 @@ def decisao_de_continuidade(config: dict, anterior: dict | None) -> dict:
         "entregavel_texto": None,
         "herdou_de": None,
     }
+
+
+def despacho_no_limite(session_id: str, origem: str | None) -> dict | None:
+    """Despacho de subagente gravado no limite da sessão (estado da continuidade).
+
+    Lê o JSON da continuidade sem importá-la (partida rápida); com `--fork-session`
+    a sessão é nova e o limite está na original (`origem`).
+    """
+    try:
+        estado = json.loads((caminhos.continuidade() / "estado.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    sessoes = estado.get("sessoes") if isinstance(estado, dict) else None
+    if not isinstance(sessoes, dict):
+        return None
+    for sid in (session_id, origem):
+        s = sessoes.get(sid) if sid else None
+        despacho = ((s or {}).get("limite") or {}).get("despacho") if isinstance(s, dict) else None
+        if isinstance(despacho, dict) and despacho.get("subagent_type"):
+            return despacho
+    return None
 
 
 def contexto_de_continuidade(modo: str, d: dict) -> str:
@@ -816,6 +872,15 @@ def anexar_entrega_continua(contexto: str, d: dict, registro: dict) -> str:
     return contexto
 
 
+# Stub de skill expandido (`gerar_stubs_skills.py`): o marcador só vale como
+# comentário HTML no INÍCIO do prompt, depois de outros comentários (a marca de
+# arquivo gerado vem antes). Citado no meio de um texto, o termo não desliga a
+# decisão (defeito 8 do plano 49).
+RE_STUB_SKILL = re.compile(
+    r"\s*(?:<!--(?:(?!-->).)*-->\s*)*?<!--\s*stub-skill:([a-z0-9-]+)\s*-->", re.S
+)
+
+
 # ------------------------------------------------------------------ fluxo
 def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict, str]:
     """Decide para uma mensagem. Devolve (registro, additionalContext)."""
@@ -851,12 +916,13 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
         origem = os.environ.get("ROTEADOR_CONTINUIDADE_ORIGEM")
         if anterior is None and origem and origem != session_id:
             anterior = ler_ultima_decisao(origem, so_roteadas=True)
-        d = decisao_de_continuidade(config, anterior)
+        despacho = despacho_no_limite(session_id, origem)
+        d = decisao_de_continuidade(config, anterior, despacho)
         registro = base | {"atalho": "continuidade", "jev_ms": None} | d
         registro["injetado"] = ("delegacao+" if modo == "on" else "") + "retomada+regra"
         return registro, anexar_entrega_continua(contexto_de_continuidade(modo, d), d, registro)
     cat = catalogo()
-    marcador = re.search(r"stub-skill:([a-z0-9-]+)", texto)
+    marcador = RE_STUB_SKILL.match(texto)
     if texto.startswith("/") or marcador:
         nome = marcador.group(1) if marcador else texto[1:].split(maxsplit=1)[0] if len(texto) > 1 else ""
         skill = nome if nome in cat["skills"] else None
@@ -967,13 +1033,41 @@ def cli(argv: list[str]) -> int:
     return 0
 
 
+USO = "uso: roteador.py --cli on|skills|off|status   (sem argumentos: gancho UserPromptSubmit, JSON no stdin)"
+
+
+def _entrada_do_gancho() -> dict | None:
+    """JSON do evento, ou None se não é uma chamada de gancho `UserPromptSubmit`.
+
+    Rodado à mão (terminal, sem stdin) ou com outro evento, o script não pode
+    consultar o Jev nem gravar decisão (defeito 5 do plano 49: linhas falsas com
+    mensagem vazia no log).
+    """
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return None
+        bruto = sys.stdin.buffer.read().decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return None
+    try:
+        entrada = json.loads(bruto) if bruto.strip() else None
+    except ValueError:
+        return None
+    if not isinstance(entrada, dict) or entrada.get("hook_event_name") != "UserPromptSubmit":
+        return None
+    return entrada
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--cli":
         return cli(sys.argv[2:])
     # O gancho nunca pode travar a mensagem: qualquer erro sai em silêncio.
     try:
-        bruto = sys.stdin.buffer.read().decode("utf-8", "replace")
-        entrada = json.loads(bruto or "{}")
+        entrada = _entrada_do_gancho()
+        if entrada is None:
+            # stderr: no stdout de um gancho o texto viraria contexto.
+            sys.stderr.write(USO + "\n")
+            return 0
         config = carregar_config()
         registro, contexto = processar(entrada, config)
         registro["gancho_ms"] = int((time.perf_counter() - _INICIO) * 1000)

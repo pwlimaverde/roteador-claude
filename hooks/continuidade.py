@@ -3,9 +3,12 @@
 Peça complementar do roteador (`roteador.py`). Dois papéis no mesmo arquivo:
 
 1. Gancho do Claude Code (sem argumentos, JSON no stdin), registrado em
-   `UserPromptSubmit`, `SessionStart`, `Stop`, `StopFailure` e `Notification`:
+   `UserPromptSubmit`, `SessionStart`, `Stop`, `StopFailure`, `Notification` e
+   `PreToolUse`/`PostToolUse` (Agent/Task):
    - `UserPromptSubmit` guarda o último pedido (mascarado) da sessão;
-   - `Stop` marca a tarefa como concluída;
+   - `Stop` marca a tarefa como concluída e confirma o relatório injetado no turno;
+   - `PreToolUse`/`PostToolUse` do Agent/Task guardam o último subagente despachado, que a
+     retomada reabre;
    - `StopFailure` com erro retomável (`rate_limit`, `server_error`) marca a
      sessão como parada por limite e calcula quando retomar;
    - `Notification` `quota_auto_resume_fired` indica que o próprio Claude Code
@@ -61,8 +64,10 @@ except Exception:  # noqa: BLE001 - sem o roteador, segue com máscara mínima
         return re.sub(r"\b[A-Za-z0-9_\-]{32,}\b", "<valor-longo>", texto)
 
 
-DIR_CLAUDE_USUARIO = Path(os.getenv("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
-DIR_ESTADO = Path(os.getenv("ROTEADOR_CONTINUIDADE_DIR") or (DIR_CLAUDE_USUARIO / "roteador-continuidade"))
+import caminhos  # noqa: E402 - mesmo diretório (DIR_HOOKS já está no sys.path)
+
+DIR_CLAUDE_USUARIO = caminhos.claude_usuario()
+DIR_ESTADO = caminhos.continuidade()
 ARQ_ESTADO = DIR_ESTADO / "estado.json"
 ARQ_LOG = DIR_ESTADO / "log.jsonl"
 ARQ_STATUS = DIR_ESTADO / "status.txt"
@@ -89,6 +94,13 @@ ORCAMENTO_RELATORIOS = 6000
 # Começo do texto que acorda a sessão. O Claude Code o devolve ao `UserPromptSubmit`
 # dentro de um `<task-notification>`: é por esta marca que o turno é reconhecido.
 MARCA_DESPERTAR = "[continuidade:despertar]"
+# Depois de emitir o despertar, um `StopFailure` nesta janela é do turno que só
+# mostrava o relatório (N2: o texto do `asyncRewake` chega como system reminder, não
+# como prompt, então o turno não é reconhecido pelo `UserPromptSubmit`).
+JANELA_DESPERTAR_MIN = 30
+# Relatório injetado e ainda não confirmado por um `Stop` da sessão destino volta
+# para a fila depois deste tempo (defeito 16: o turno pode cair antes de mostrá-lo).
+PRAZO_CONFIRMACAO_MIN = 30
 
 PADRAO = {
     "intervalo_min": 15,  # período do timer; base do backoff sem horário de reset
@@ -391,9 +403,10 @@ def _norm(cwd: str | None) -> str | None:
     return os.path.normcase(os.path.normpath(cwd)) if cwd else None
 
 
-# Raiz do repositório (pai de `smart-agent-config/`): só sessões abertas dentro
-# dele recebem a lista de execuções ponta a ponta, que é deste projeto.
-RAIZ_REPOSITORIO = DIR_HOOKS.parent.parent.parent
+# Raiz do repositório (pai de `smart-agent-config/` no monorepo de origem): só
+# sessões abertas dentro dela recebem a lista de execuções ponta a ponta, que é
+# deste projeto. `ROTEADOR_RAIZ_REPOSITORIO` muda (ver `caminhos.py`).
+RAIZ_REPOSITORIO = caminhos.raiz_repositorio()
 
 
 def execucoes_pendentes(cwd: str | None) -> str:
@@ -711,6 +724,13 @@ def registrar_limite(estado: dict, s: dict, cfg: dict, erro: str, texto: str | N
         "reset_em": iso(reset),
         "fonte_reset": fonte,
     }
+    despacho = s.get("ultimo_despacho") or {}
+    pedido_em = de_iso(s.get("pedido_em"))
+    despachado_em = de_iso(despacho.get("em"))
+    if despacho and (not pedido_em or (despachado_em and despachado_em >= pedido_em)):
+        # O trabalho que parou: a retomada reabre este especialista (defeito 1). Só o
+        # despacho feito depois do último pedido do dono; um anterior é de outra tarefa.
+        s["limite"]["despacho"] = dict(despacho)
     s.setdefault("primeira_deteccao", None)
     s["primeira_deteccao"] = s["primeira_deteccao"] or iso(detectado)
     s["carencia_aplicada"] = False
@@ -808,18 +828,20 @@ def enfileirar_relatorio(
 
 
 def _retirar_relatorios(estado: dict, sid: str, elegivel) -> tuple[list[str], list[dict]]:
-    """Blocos de texto dos relatórios elegíveis, dentro do orçamento, já marcados como entregues."""
+    """Blocos de texto dos relatórios elegíveis, dentro do orçamento, marcados como pendentes de confirmação."""
     blocos: list[str] = []
     retirados: list[dict] = []
     usado = 0
     for rel in estado.get("relatorios", []):
-        if rel.get("entregue_em") or not elegivel(rel):
+        if rel.get("entregue_em") or rel.get("entregue_pendente_em") or not elegivel(rel):
             continue
         texto = str(rel.get("texto") or "")
         if blocos and usado + len(texto) > ORCAMENTO_RELATORIOS:
             break  # o restante fica para a próxima entrega
         usado += len(texto)
-        rel["entregue_em"] = iso(agora())
+        # Só vira `entregue_em` no próximo `Stop` desta sessão (`confirmar_relatorios`):
+        # se o turno cair antes, o relatório volta para a fila (defeito 16).
+        rel["entregue_pendente_em"] = iso(agora())
         rel["entregue_a"] = sid
         origem = f" (fork {curto(rel.get('fork'))})" if rel.get("fork") else ""
         blocos.append(
@@ -829,8 +851,37 @@ def _retirar_relatorios(estado: dict, sid: str, elegivel) -> tuple[list[str], li
     return blocos, retirados
 
 
+def confirmar_relatorios(estado: dict, sid: str) -> list[str]:
+    """`Stop` da sessão: o turno terminou, então o relatório injetado nele foi mostrado."""
+    ids = []
+    for rel in estado.get("relatorios", []):
+        if rel.get("entregue_pendente_em") and rel.get("entregue_a") == sid and not rel.get("entregue_em"):
+            rel["entregue_em"] = iso(agora())
+            rel.pop("entregue_pendente_em", None)
+            ids.append(rel.get("id"))
+    return ids
+
+
+def devolver_pendentes(estado: dict, *, sid: str | None = None, antes_de: datetime | None = None) -> list[str]:
+    """Devolve para a fila relatórios injetados e não confirmados.
+
+    Com `sid`: os entregues a esta sessão (o turno dela falhou). Com `antes_de`: os
+    pendentes desde antes desse instante (ninguém confirmou no prazo).
+    """
+    ids = []
+    for rel in estado.get("relatorios", []):
+        pendente = de_iso(rel.get("entregue_pendente_em"))
+        if not pendente or rel.get("entregue_em"):
+            continue
+        if (sid is not None and rel.get("entregue_a") == sid) or (antes_de is not None and pendente < antes_de):
+            rel.pop("entregue_pendente_em", None)
+            rel["entregue_a"] = None
+            ids.append(rel.get("id"))
+    return ids
+
+
 def relatorios_pendentes(estado: dict, sid: str, cwd: str | None) -> str:
-    """Relatórios guardados para esta sessão, marcados como entregues ao injetar.
+    """Relatórios guardados para esta sessão, marcados como pendentes ao injetar.
 
     Vão para a própria sessão de destino; se ela não tem mais processo vivo, a
     próxima sessão aberta no mesmo projeto recebe (o dono pode ter fechado a original).
@@ -893,6 +944,7 @@ def _pode_acordar(rel: dict, sid: str, cfg: dict) -> bool:
     return (
         rel.get("destino") == sid
         and not rel.get("entregue_em")
+        and not rel.get("entregue_pendente_em")
         and rel.get("despertares", 0) < cfg["max_despertares_relatorio"]
         and (not espera or espera <= agora())
         and agora() - (de_iso(rel.get("em")) or agora()) < timedelta(hours=cfg["validade_sinal_horas"])
@@ -935,6 +987,10 @@ def texto_despertar(estado: dict, cfg: dict, s: dict) -> str:
         rel["despertares"] = rel.get("despertares", 0) + 1
     s["despertares"] = recentes + [iso(agora())]
     s["despertar_ids"] = [r.get("id") for r in retirados]
+    # Estado gravado AQUI, ao emitir o despertar (N2): o texto chega à sessão como
+    # system reminder, sem `UserPromptSubmit` que o reconheça.
+    s["situacao"] = "acordada"
+    s["despertar_em"] = iso(agora())
     registrar_log("sessao_acordada", sessao=curto(sid), ids=s["despertar_ids"])
     return (
         f"{MARCA_DESPERTAR} A retomada automática terminou e esta sessão foi acordada só para mostrar o "
@@ -951,10 +1007,54 @@ def devolver_relatorios(estado: dict, s: dict, cfg: dict, erro: str) -> None:
     espera = reset + timedelta(minutes=cfg["margem_reset_min"]) if reset and reset > agora() else None
     espera = espera or agora() + timedelta(minutes=cfg["espera_despertar_min"])
     ids = s.pop("despertar_ids", None) or []
+    s.pop("despertar_em", None)
     for rel in estado.get("relatorios", []):
         if rel.get("id") in ids:
+            rel.pop("entregue_pendente_em", None)
             rel.update(entregue_em=None, entregue_a=None, nao_acordar_antes=iso(espera))
     registrar_log("despertar_falhou", sessao=curto(s["sid"]), erro=erro, ids=ids, nova_tentativa=iso(espera))
+
+
+def despertar_recente(s: dict) -> bool:
+    """A sessão foi acordada há pouco e o dono ainda não escreveu desde então."""
+    quando = de_iso(s.get("despertar_em"))
+    return bool(quando) and timedelta(0) <= agora() - quando < timedelta(minutes=JANELA_DESPERTAR_MIN)
+
+
+def registrar_despacho(s: dict, entrada: dict) -> None:
+    """`PreToolUse`/`PostToolUse` do Agent/Task: guarda o último subagente despachado (defeito 1).
+
+    O `PreToolUse` cobre o subagente síncrono que o limite interrompe (o
+    `PostToolUse` dele nunca dispara); o `PostToolUse` acrescenta o `agentId`.
+
+    O `StopFailure` copia para `limite.despacho`, e a retomada usa esse especialista e
+    modelo no lugar da última decisão roteada da sessão. A descrição passa por
+    `mascarar` e fica em 200 caracteres.
+    """
+    entrada_ferramenta = entrada.get("tool_input") if isinstance(entrada.get("tool_input"), dict) else {}
+    resposta = entrada.get("tool_response") if isinstance(entrada.get("tool_response"), dict) else {}
+    despacho = {
+        "agent_id": resposta.get("agentId") or resposta.get("agent_id"),
+        "subagent_type": entrada_ferramenta.get("subagent_type") or "general-purpose",
+        "model": entrada_ferramenta.get("model"),
+        "description": resumo(str(entrada_ferramenta.get("description") or ""), 200),
+        "status": resposta.get("status"),
+        "tool_use_id": entrada.get("tool_use_id"),
+        "em": iso(agora()),
+    }
+    anterior = s.get("ultimo_despacho") or {}
+    if despacho["agent_id"] is None and anterior.get("tool_use_id") == despacho["tool_use_id"]:
+        return  # PreToolUse repetido: nada novo
+    if despacho["agent_id"] is None:
+        despacho["status"] = "iniciado"
+    s["ultimo_despacho"] = despacho
+    registrar_log(
+        "despacho_registrado",
+        sessao=curto(s["sid"]),
+        agent_id=despacho["agent_id"],
+        subagent_type=despacho["subagent_type"],
+        status=despacho["status"],
+    )
 
 
 def _para_a_original(estado: dict, cfg: dict, sid: str, s: dict) -> str:
@@ -997,20 +1097,27 @@ def ao_evento(entrada: dict) -> str:
         if evento == "UserPromptSubmit":
             prompt = entrada.get("prompt") or ""
             if prompt.lstrip().startswith("<task-notification") and MARCA_DESPERTAR in prompt:
-                # Turno do despertar: não é pedido do dono. Não zera tentativas nem
-                # teto (senão um limite aqui abriria outra retomada, em loop).
+                # Turno do despertar (forma antiga, mantida como alternativa à 1.6): não
+                # é pedido do dono. Não zera tentativas nem teto (senão um limite aqui
+                # abriria outra retomada, em loop).
                 s["situacao"] = "acordada"
+                s["despertar_em"] = s.get("despertar_em") or iso(agora())
+                return ""
+            if prompt.lstrip().startswith(PREFIXOS_RETORNO_INTERNO):
+                # Retorno de subagente, notificação de tarefa ou mensagem de outra sessão:
+                # o Claude Code o entrega como prompt, mas não é pedido do dono. Não muda
+                # situação, tentativas, limite nem pedido (defeito 2: antes zerava as
+                # travas anti-loop; em 07/12 um `<task-notification>` de falha virou o
+                # "último pedido" da retomada). Só a atividade (`atualizado_em`) muda.
+                registrar_log("retorno_interno_ignorado", sessao=curto(sid), situacao=s.get("situacao"))
                 return ""
             if prompt.lstrip().startswith(MARCA):
                 s["situacao"] = "retomando"
             else:
                 s.update(situacao="em_andamento", tentativas=0, limite=None, primeira_deteccao=None)
+                s.pop("despertar_em", None)  # o dono escreveu: o turno agora é dele
                 # "ok", "continue", "sim": não apagam o pedido que descreve a tarefa.
-                # Retorno de subagente/notificação de tarefa também não: o Claude Code o
-                # entrega como prompt, mas não é pedido do dono (em 07/12 um
-                # `<task-notification>` de falha virou o "último pedido" da retomada).
-                interno = prompt.lstrip().startswith(PREFIXOS_RETORNO_INTERNO)
-                if not interno and (len(prompt.strip()) >= 20 or not s.get("pedido")):
+                if len(prompt.strip()) >= 20 or not s.get("pedido"):
                     s.update(pedido=resumo(prompt), pedido_em=iso(agora()))
             if not origem:
                 contexto = _para_a_original(estado, cfg, sid, s)
@@ -1026,18 +1133,38 @@ def ao_evento(entrada: dict) -> str:
             # andamento para continuar do último passo (plano 41 §12.4).
             contexto = _juntar(contexto, execucoes_pendentes(s.get("cwd")))
         elif evento == "Stop":
+            confirmados = confirmar_relatorios(estado, sid)
+            if confirmados:
+                registrar_log(
+                    "despertar_confirmado" if s.get("situacao") == "acordada" else "relatorio_confirmado",
+                    sessao=curto(sid),
+                    ids=confirmados,
+                )
+            if s.get("situacao") == "acordada":
+                s.pop("despertar_ids", None)
+                s.pop("despertar_em", None)
             if s.get("situacao") in ("em_andamento", "retomando", "acordada"):
                 s["situacao"] = "concluida"
         elif evento == "StopFailure":
             erro = entrada.get("error") or "unknown"
             texto = " ".join(str(entrada.get(c) or "") for c in ("last_assistant_message", "error_details"))
-            if s.get("situacao") == "acordada":
-                # Só havia um relatório a mostrar: não há tarefa a retomar.
+            if s.get("situacao") == "acordada" or despertar_recente(s):
+                # Só havia um relatório a mostrar: não há tarefa a retomar (N2: decide
+                # pelo despertar emitido, não pelo texto do prompt).
                 devolver_relatorios(estado, s, cfg, erro)
+                devolvidos = devolver_pendentes(estado, sid=sid)
+                if devolvidos:
+                    registrar_log("relatorio_devolvido", sessao=curto(sid), ids=devolvidos, motivo="stop_failure")
                 s["situacao"] = "concluida"
             elif erro in cfg["erros_retomaveis"]:
+                devolvidos = devolver_pendentes(estado, sid=sid)
+                if devolvidos:
+                    registrar_log("relatorio_devolvido", sessao=curto(sid), ids=devolvidos, motivo="stop_failure")
                 registrar_limite(estado, s, cfg, erro, texto)
             else:
+                devolvidos = devolver_pendentes(estado, sid=sid)
+                if devolvidos:
+                    registrar_log("relatorio_devolvido", sessao=curto(sid), ids=devolvidos, motivo="stop_failure")
                 s["situacao"] = "falha"
                 s["historico"].append({"em": iso(agora()), "evento": "falha", "erro": erro})
                 registrar_log("falha_nao_retomavel", sessao=curto(sid), erro=erro)
@@ -1046,6 +1173,9 @@ def ao_evento(entrada: dict) -> str:
             if not origem and arq and entrada.get("event") != "unlink":
                 if Path(entrada.get("file_path") or "").name == arq.name:
                     contexto = texto_despertar(estado, cfg, s)
+        elif evento in ("PreToolUse", "PostToolUse"):
+            if entrada.get("tool_name") in ("Agent", "Task"):
+                registrar_despacho(s, entrada)
         elif evento == "Notification":
             if (
                 entrada.get("notification_type") == "quota_auto_resume_fired"
@@ -1232,6 +1362,9 @@ def _verificar(cfg: dict, seco: bool) -> int:
     with estado_travado(gravar=not seco) as estado:
         if not seco:
             estado["ultima_verificacao"] = iso(agora())
+            vencidos = devolver_pendentes(estado, antes_de=agora() - timedelta(minutes=PRAZO_CONFIRMACAO_MIN))
+            if vencidos:
+                registrar_log("relatorio_devolvido", ids=vencidos, motivo="sem_confirmacao")
         vencidas = [
             sid
             for sid, s in estado["sessoes"].items()
@@ -1491,7 +1624,15 @@ def _voltar_para_limite(s: dict, cfg: dict, texto: str) -> None:
 
 
 # ------------------------------------------------------------ instalação
-EVENTOS_GANCHO = ("UserPromptSubmit", "SessionStart", "Stop", "StopFailure", "Notification")
+EVENTOS_GANCHO = (
+    "UserPromptSubmit", "SessionStart", "Stop", "StopFailure", "Notification", "PreToolUse", "PostToolUse",
+)
+# Filtro de cada evento no registro (`matcher`); Pre/PostToolUse só interessam ao Agent/Task.
+MATCHERS_GANCHO = {
+    "Notification": "quota_auto_resume_fired",
+    "PreToolUse": "Agent|Task",
+    "PostToolUse": "Agent|Task",
+}
 
 
 def registrar_hooks(arquivo: Path) -> int:
@@ -1510,8 +1651,8 @@ def registrar_hooks(arquivo: Path) -> int:
         ja = any("continuidade.py" in json.dumps(h) for g in grupos for h in g.get("hooks", []))
         if not ja:
             grupo = {"hooks": [dict(gancho)]}
-            if evento == "Notification":
-                grupo["matcher"] = "quota_auto_resume_fired"
+            if evento in MATCHERS_GANCHO:
+                grupo["matcher"] = MATCHERS_GANCHO[evento]
             grupos.append(grupo)
             novos.append(evento)
     if not novos:
@@ -1548,8 +1689,9 @@ def mostrar_status() -> int:
     escrever(f"avisos não entregues: {pendentes}")
     for rel in estado["relatorios"]:
         if not rel.get("entregue_em"):
+            situacao = "injetado, aguardando Stop" if rel.get("entregue_pendente_em") else "pendente"
             escrever(
-                f"relatório pendente {rel.get('id')} para {curto(rel.get('destino'))} "
+                f"relatório {situacao} {rel.get('id')} para {curto(rel.get('destino'))} "
                 f"(guardado {hora_local(de_iso(rel.get('em')))}, {len(str(rel.get('texto') or ''))} caracteres)"
             )
     return 0

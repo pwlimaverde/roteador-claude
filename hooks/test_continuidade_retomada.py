@@ -12,11 +12,12 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apoio_testes  # noqa: E402,F401 - isola caminhos e estado; antes dos módulos
 import continuidade as c  # noqa: E402
 import execucao as e  # noqa: E402
 import roteador as r  # noqa: E402
@@ -586,13 +587,190 @@ class SessaoAbertaEAcordada(_ComEstadoTemporario):
         self.assertEqual((proc.returncode, proc.stderr), (0, b""))
 
     def test_ganchos_registrados_no_settings_do_projeto(self):
-        settings = Path(c.__file__).resolve().parents[1] / "settings.json"
-        ganchos = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
+        # Registro de referência do settings do projeto (antes do plugin).
+        legado = Path(c.__file__).resolve().parents[1] / "modelos" / "settings.legado.json"
+        ganchos = json.loads(legado.read_text(encoding="utf-8"))["projeto"]["hooks"]
         [grupo] = ganchos["FileChanged"]
         self.assertNotIn("matcher", grupo)  # com matcher, o arquivo da sessão não casaria
         self.assertTrue(grupo["hooks"][0]["asyncRewake"])
         self.assertIn("continuidade.py", grupo["hooks"][0]["args"][0])
         self.assertNotIn("asyncRewake", ganchos["CwdChanged"][0]["hooks"][0])
+
+
+class Fase1RetornoInternoNaoZeraTravas(_ComEstadoTemporario):
+    """Defeito 2 do plano 49: o retorno interno zerava situação, tentativas e limite."""
+
+    def test_notificacao_em_sessao_limite_mantem_estado(self):
+        with c.estado_travado() as estado:
+            estado["sessoes"]["s1"] = dict(
+                c.nova_sessao("s1"),
+                situacao="limite",
+                tentativas=3,
+                cwd=CWD,
+                primeira_deteccao="2026-12-22T10:00:00+00:00",
+                limite={"erro": "rate_limit", "detectado_em": "2026-12-22T10:00:00+00:00"},
+                pedido="implemente o módulo de campanhas",
+            )
+        for prompt in (
+            "<task-notification>\n<status>failed</status>\n<summary>Agent failed</summary>",
+            '<agent-message from="a1">\n[Subagent hand-back] relatório',
+            '<cross-session-message from="outra">\nresultado',
+        ):
+            with self.subTest(prompt=prompt[:20]):
+                self.prompt(prompt)
+                s = json.loads(c.ARQ_ESTADO.read_text(encoding="utf-8"))["sessoes"]["s1"]
+                self.assertEqual(s["situacao"], "limite")
+                self.assertEqual(s["tentativas"], 3)
+                self.assertEqual(s["limite"]["erro"], "rate_limit")
+                self.assertEqual(s["primeira_deteccao"], "2026-12-22T10:00:00+00:00")
+                self.assertEqual(s["pedido"], "implemente o módulo de campanhas")
+        self.assertIn("retorno_interno_ignorado", c.ARQ_LOG.read_text(encoding="utf-8"))
+
+    def test_pedido_do_dono_continua_zerando(self):
+        with c.estado_travado() as estado:
+            estado["sessoes"]["s1"] = dict(c.nova_sessao("s1"), situacao="limite", tentativas=3, cwd=CWD)
+        self.prompt("agora faça outra coisa, por favor")
+        s = json.loads(c.ARQ_ESTADO.read_text(encoding="utf-8"))["sessoes"]["s1"]
+        self.assertEqual((s["situacao"], s["tentativas"]), ("em_andamento", 0))
+
+
+class Fase1DespachoDoSubagente(_ComEstadoTemporario):
+    """Defeito 1 do plano 49: a retomada não sabia qual subagente parou."""
+
+    def despachar(self, tipo: str, modelo: str, agente: str, status: str = "async_launched") -> None:
+        c.ao_evento(
+            {
+                "hook_event_name": "PostToolUse",
+                "session_id": "s1",
+                "cwd": CWD,
+                "tool_name": "Agent",
+                "tool_use_id": "toolu_1",
+                "tool_input": {"subagent_type": tipo, "model": modelo, "description": "token=abc123 refatorar"},
+                "tool_response": {"agentId": agente, "status": status},
+            }
+        )
+
+    def test_post_tool_use_grava_e_stop_failure_copia(self):
+        self.prompt("implemente a fila de campanhas de ponta a ponta")
+        self.despachar("Documentation Writer", "haiku", "a1")
+        self.despachar("Backend Specialist", "opus", "a2")
+        s = json.loads(c.ARQ_ESTADO.read_text(encoding="utf-8"))["sessoes"]["s1"]
+        self.assertEqual(s["ultimo_despacho"]["agent_id"], "a2")
+        self.assertNotIn("abc123", s["ultimo_despacho"]["description"])  # mascarado
+        with mock.patch.object(c, "notificar"):
+            c.ao_evento(
+                {"hook_event_name": "StopFailure", "session_id": "s1", "cwd": CWD, "error": "rate_limit"}
+            )
+        s = json.loads(c.ARQ_ESTADO.read_text(encoding="utf-8"))["sessoes"]["s1"]
+        self.assertEqual(s["limite"]["despacho"]["subagent_type"], "Backend Specialist")
+        self.assertEqual(s["limite"]["despacho"]["model"], "opus")
+        self.assertIn("despacho_registrado", c.ARQ_LOG.read_text(encoding="utf-8"))
+
+    def test_pre_tool_use_cobre_subagente_sincrono_interrompido(self):
+        self.prompt("implemente a fila de campanhas de ponta a ponta")
+        c.ao_evento({"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": CWD, "tool_name": "Agent",
+                     "tool_use_id": "toolu_9", "tool_input": {"subagent_type": "Bug Fixer", "model": "sonnet"}})
+        with mock.patch.object(c, "notificar"):
+            c.ao_evento({"hook_event_name": "StopFailure", "session_id": "s1", "cwd": CWD, "error": "rate_limit"})
+        s = json.loads(c.ARQ_ESTADO.read_text(encoding="utf-8"))["sessoes"]["s1"]
+        self.assertEqual(s["limite"]["despacho"]["subagent_type"], "Bug Fixer")
+        self.assertEqual(s["limite"]["despacho"]["status"], "iniciado")
+
+    def test_despacho_de_tarefa_anterior_nao_vai_para_o_limite(self):
+        self.prompt("implemente a fila de campanhas de ponta a ponta")
+        self.despachar("Backend Specialist", "opus", "a2", status="completed")
+        depois = c.agora() + timedelta(minutes=5)
+        with mock.patch.object(c, "agora", return_value=depois):
+            self.prompt("agora escreva a documentação do módulo de relatórios")
+            with mock.patch.object(c, "notificar"):
+                c.ao_evento({"hook_event_name": "StopFailure", "session_id": "s1", "cwd": CWD,
+                             "error": "rate_limit"})
+        s = json.loads(c.ARQ_ESTADO.read_text(encoding="utf-8"))["sessoes"]["s1"]
+        self.assertNotIn("despacho", s["limite"])
+
+    def test_outra_ferramenta_nao_registra(self):
+        c.ao_evento({"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": CWD, "tool_name": "Bash",
+                     "tool_input": {"command": "ls"}, "tool_response": {}})
+        s = json.loads(c.ARQ_ESTADO.read_text(encoding="utf-8"))["sessoes"]["s1"]
+        self.assertNotIn("ultimo_despacho", s)
+
+
+class Fase1DespertarERelatorioPendente(SessaoAbertaEAcordada):
+    """N2/15 e defeito 16 do plano 49."""
+
+    def test_despertar_grava_acordada_ao_emitir(self):
+        self.guardar()
+        self.assertTrue(self.mudou().startswith(c.MARCA_DESPERTAR))
+        s = self.estado()["sessoes"]["df41"]
+        self.assertEqual(s["situacao"], "acordada")
+        self.assertTrue(s["despertar_em"])
+        self.assertEqual(len(s["despertar_ids"]), 1)
+
+    def test_stop_failure_depois_do_despertar_nao_registra_limite(self):
+        self.guardar()
+        self.mudou()
+        with mock.patch.object(c, "registrar_limite", side_effect=AssertionError("não pode")):
+            c.ao_evento(self.LIMITE)
+        estado = self.estado()
+        self.assertEqual(estado["sessoes"]["df41"]["situacao"], "concluida")
+        rel = estado["relatorios"][0]
+        self.assertIsNone(rel["entregue_em"])
+        self.assertNotIn("entregue_pendente_em", rel)  # volta para a fila
+
+    def test_despertar_recente_vale_mesmo_sem_situacao_acordada(self):
+        # O turno do despertar não passa pelo UserPromptSubmit (N2); se outra coisa
+        # mudou a situação, vale o `despertar_em` recente.
+        self.guardar()
+        self.mudou()
+        with c.estado_travado() as estado:
+            estado["sessoes"]["df41"]["situacao"] = "concluida"
+        with mock.patch.object(c, "registrar_limite", side_effect=AssertionError("não pode")):
+            c.ao_evento(self.LIMITE)
+
+    def test_pedido_do_dono_depois_do_despertar_volta_a_registrar_limite(self):
+        self.guardar()
+        self.mudou()
+        c.ao_evento({"hook_event_name": "UserPromptSubmit", "session_id": "df41", "cwd": CWD,
+                     "prompt": "agora implemente a parte que faltou"})
+        with mock.patch.object(c, "notificar"):
+            c.ao_evento(self.LIMITE)
+        self.assertEqual(self.estado()["sessoes"]["df41"]["situacao"], "limite")
+
+    def test_relatorio_injetado_so_confirma_no_stop(self):
+        self.guardar(situacao="concluida")
+        contexto = c.ao_evento({"hook_event_name": "UserPromptSubmit", "session_id": "df41", "cwd": CWD,
+                                "prompt": "e aí, como ficou?"})
+        self.assertIn("- comparativo pronto", contexto)
+        rel = self.estado()["relatorios"][0]
+        self.assertIsNone(rel["entregue_em"])
+        self.assertTrue(rel["entregue_pendente_em"])
+        c.ao_evento({"hook_event_name": "Stop", "session_id": "df41", "cwd": CWD})
+        rel = self.estado()["relatorios"][0]
+        self.assertTrue(rel["entregue_em"])
+        self.assertNotIn("entregue_pendente_em", rel)
+
+    def test_relatorio_injetado_volta_no_stop_failure(self):
+        self.guardar(situacao="concluida")
+        c.ao_evento({"hook_event_name": "UserPromptSubmit", "session_id": "df41", "cwd": CWD,
+                     "prompt": "e aí, como ficou?"})
+        with mock.patch.object(c, "notificar"):
+            c.ao_evento(self.LIMITE)
+        rel = self.estado()["relatorios"][0]
+        self.assertIsNone(rel["entregue_em"])
+        self.assertNotIn("entregue_pendente_em", rel)
+        self.assertIn("relatorio_devolvido", c.ARQ_LOG.read_text(encoding="utf-8"))
+
+    def test_verificador_devolve_pendente_sem_confirmacao(self):
+        self.guardar(situacao="concluida")
+        c.ao_evento({"hook_event_name": "UserPromptSubmit", "session_id": "df41", "cwd": CWD,
+                     "prompt": "e aí, como ficou?"})
+        depois = c.agora() + timedelta(minutes=c.PRAZO_CONFIRMACAO_MIN + 1)
+        with mock.patch.object(c, "agora", return_value=depois), mock.patch.object(c, "escrever"), \
+                mock.patch.object(c, "sinalizar"):
+            c.verificar()
+        rel = self.estado()["relatorios"][0]
+        self.assertNotIn("entregue_pendente_em", rel)
+        self.assertIsNone(rel["entregue_em"])
 
 
 if __name__ == "__main__":
