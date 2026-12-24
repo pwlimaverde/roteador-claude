@@ -90,9 +90,32 @@ impl Caminhos {
 }
 
 /// Pasta do plugin: o binário fica em `<raiz>/bin/`.
+///
+/// No Linux o `current_exe` segue links; se `bin/roteador` for um link para outro
+/// lugar (ex.: `rust/target/release`), a raiz certa vem do caminho de invocação.
+/// Vale a primeira candidata que tem `hooks/execucao.py`; sem nenhuma, a do executável.
 pub fn raiz_plugin() -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
-    exe.parent()?.parent().map(Path::to_path_buf)
+    let do_exe = env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.parent()?.to_path_buf()));
+    let da_invocacao = env::args_os().next().map(PathBuf::from).and_then(|a| {
+        // Só caminho com pasta (`roteador` puro foi achado pelo PATH: já é o `do_exe`).
+        if a.components().count() < 2 {
+            return None;
+        }
+        let a = if a.is_absolute() {
+            a
+        } else {
+            env::current_dir().ok()?.join(a)
+        };
+        Some(a.parent()?.parent()?.to_path_buf())
+    });
+    let eh_plugin = |r: &PathBuf| r.join("hooks").join("execucao.py").is_file();
+    match (do_exe, da_invocacao) {
+        (Some(e), _) if eh_plugin(&e) => Some(e),
+        (_, Some(i)) if eh_plugin(&i) => Some(i),
+        (e, i) => e.or(i),
+    }
 }
 
 pub fn resolver() -> Caminhos {
