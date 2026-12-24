@@ -95,10 +95,11 @@ vale por variável (`ROTEADOR_DESLIGADO=1`) e para o verificador do timer.
 
 ## Segunda etapa (M5.5 com o motor Rust)
 
-Só depois do porte do `hook` para Rust (pendência da fase 5): o `hooks/hooks.json` passa
-a chamar `${CLAUDE_PLUGIN_ROOT}/bin/roteador hook`, uma semana no VPS e depois na máquina
-local. Até lá o binário serve `tarefa`, `modo`, `status-linha` e `politica` e delega o
-`hook` ao Python, então trocar o `hooks.json` agora não traria ganho de tempo.
+O porte do `hook` para Rust está feito (`docs/plano-porte-hook-rust.md`: paridade 100/100
+e p50 de 5,9 ms). Falta, com aprovação do dono: o `hooks/hooks.json` passa a chamar
+`${CLAUDE_PLUGIN_ROOT}/bin/roteador hook`, uma semana no VPS e depois na máquina local.
+O timer da continuidade pode seguir com `entrada.py verificar` (ainda em Python) nessa
+semana; o binário também atende `roteador verificar` repassando ao Python.
 
 ## Testado
 

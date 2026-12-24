@@ -9,8 +9,13 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
 - Motor em Rust (`rust/`): crate `nucleo` (política, máscara, retorno interno, tarefas,
   configuração v2, datas) e crate `cli` (binário `roteador`) com `politica`, `tarefa`,
   `modo`, `status-linha`, `mascarar` e `versao`; mesmos arquivos e mesmo JSON do Python.
-- `hook` nativo em Rust para kill switch, evento sem nome e evento fora da lista
-  (p50 2,1 ms); os demais eventos são delegados ao Python com o mesmo stdin.
+- `hook` inteiro em Rust, sem o motor Python: roteador (`UserPromptSubmit`, com
+  classificador `gravado`, `regras` e HTTP por `ureq` 3 + rustls/`ring`) e continuidade
+  (todos os outros eventos), com o mesmo JSON, os mesmos arquivos e a mesma trava do
+  Python; `hook UserPromptSubmit` com p50 de 5,9 ms (Python: 72 ms). `execucao` e
+  `config migrar` também nativos; `verificar` e `instalar` seguem delegados ao Python.
+- `ferramentas/paridade_arquivos.py`: compara byte a byte os arquivos gravados pelo
+  `hook` nos dois motores e testa a concorrência Python × Rust na mesma trava.
 - Paridade Python × Rust: `ferramentas/paridade_cli.py` e o corpus pelo binário; CI com
   jobs `rust`, `paridade` e `binarios` (musl e Windows, teste de tamanho < 6 MB).
 - `ferramentas/medir_partida.py` e `ferramentas/simular_segundo_projeto.sh`.

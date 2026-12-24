@@ -78,8 +78,21 @@ Regras para usar as duas cópias sem perder trabalho:
 
 Os itens abertos ficam em `docs/checklist.md` (caixas `[ ]` e `[~]`). Hoje, em resumo:
 
-- porte do resto do `hook` para Rust, passos H1 a H7 de `docs/plano-porte-hook-rust.md`,
-  e o aceite `hook` p50 < 10 ms que depende dele;
+- `verificar` e `instalar` em Rust (os únicos comandos ainda delegados ao Python; o
+  `hook` inteiro já é Rust). Passos exatos em `docs/plano-porte-hook-rust.md`, seção
+  "O que falta do H7". Para conferir o estado no PC:
+  ```bash
+  cargo build --release --manifest-path rust/Cargo.toml
+  B=rust/target/release/roteador
+  python3 ferramentas/corpus.py conferir --motor "$B"          # 100/100
+  python3 ferramentas/paridade_arquivos.py "$B" --concorrencia 12  # 79/79
+  python3 ferramentas/paridade_cli.py "$B"                     # 43/43
+  python3 ferramentas/medir_partida.py "$B" --python           # hook p50 < 10 ms
+  ```
+  No Windows, a trava do Python é `msvcrt.locking` sobre o byte 0 e a do Rust é o
+  `File::try_lock` (`LockFileEx` sobre o arquivo inteiro); as faixas se sobrepõem, então
+  devem se excluir, mas isso só foi provado no Linux: rodar o
+  `paridade_arquivos.py --concorrencia 12` no PC antes da troca dos ganchos lá;
 - primeira execução do CI no GitHub (builds musl e Windows, paridade);
 - troca dos ganchos no VPS e o commit no monorepo que tira `CwdChanged`/`FileChanged`
   do `settings.json` rastreado (pendentes de aprovação do dono);

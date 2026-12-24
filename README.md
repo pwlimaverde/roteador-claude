@@ -26,9 +26,9 @@ limite de uso, a continuidade retoma a sessão no ponto certo.
 | `config/roteador.config.json` | Configuração v1 do projeto de origem (referência e testes) |
 | `corpus/casos.json` | 100 casos sintéticos de contrato (política e ganchos), com a saída esperada |
 | `corpus/catalogo/` | Biblioteca sintética de skills e agentes para os testes |
-| `rust/` | Motor em Rust: crate `nucleo` (puro: política, máscara, tarefas, configuração v2) e crate `cli` (binário `roteador`: `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `versao` e `hook` nativo sem efeito colateral; o resto delegado ao Python) |
+| `rust/` | Motor em Rust: crate `nucleo` (puro: política, máscara, tarefas, configuração v2) e crate `cli` (binário `roteador`: `hook` inteiro, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `config migrar` e `versao` em Rust; só `verificar` e `instalar` delegados ao Python) |
 | `instalar/trocar-ganchos-vps.sh` | Troca reversível dos ganchos do VPS para o plugin (seco por padrão; **não executada**) |
-| `ferramentas/` | `corpus.py` (executor e paridade), `paridade_cli.py` (Python × Rust na CLI), `medir_partida.py`, `simular_segundo_projeto.sh`, `checar_camadas.py` |
+| `ferramentas/` | `corpus.py` (executor e paridade), `paridade_cli.py` (Python × Rust na CLI), `paridade_arquivos.py` (arquivos gravados pelo `hook`, byte a byte, e concorrência na mesma trava), `medir_partida.py`, `simular_segundo_projeto.sh`, `checar_camadas.py` |
 | `docs/` | Plano 49, checklist, decisões, migração do VPS, plano de porte do `hook`, simulação do segundo projeto, notas das bibliotecas Rust |
 
 A chave do classificador vem de `TYPESAFE_API_KEY` ou do `userConfig` do plugin
@@ -74,10 +74,9 @@ Progresso em `docs/checklist.md`, decisões em `docs/decisoes.md` e
 mudanças em `CHANGELOG.md`.
 
 - Fases 1 a 4 do plano 49 em Python: feitas.
-- Fase 5 (Rust): núcleo e CLI com paridade (corpus 100/100, CLI 21/21); partida
-  ~2 ms contra ~45-60 ms do Python. O porte do resto do `hook` (estado da
-  continuidade e `UserPromptSubmit`) está planejado em `docs/plano-porte-hook-rust.md`;
-  até lá o binário delega ao Python com o mesmo stdin.
+- Fase 5 (Rust): o `hook` inteiro roda em Rust, sem o Python (corpus 100/100, arquivos
+  79/79, CLI 43/43); `hook UserPromptSubmit` com p50 de 5,9 ms contra 72 ms do Python.
+  Só `verificar` e `instalar` ainda delegam ao Python (`docs/plano-porte-hook-rust.md`).
 - Fase 6: segundo projeto simulado (`docs/simulacao-segundo-projeto.md`).
 - Os ganchos que rodam de verdade no VPS continuam sendo os do monorepo. A troca está
   pronta e é reversível (`docs/migracao-vps.md`), mas aguarda a aprovação do dono e um
