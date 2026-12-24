@@ -62,19 +62,19 @@ Aceite: caso de 22/12 simulado (duas tarefas, limite na B, retomada instrui espe
 `agent_id` de B); "ok", "pode seguir", "commita" ficam na tarefa aberta; pedido sem relação
 cria tarefa nova.
 
-- [ ] 3.1 `tarefas.py`: criar, ler, listar, transicionar; índice com contador diário sob trava (`T-AAAAMMDD-NNNN`)
-- [ ] 3.2 Pergunta `tarefa` (choice entre até 5 abertas + `nova`, limiar 0,6), atalho `@T-…`, `tarefa_corrente` na sessão, linha `tarefa: T-…` no contexto; `>>` e `/comando` não zeram a tarefa (defeito 7)
-- [ ] 3.3 `PostToolUse(Agent|Task)` liga `agentId` à tarefa corrente; `SubagentStop` atualiza estado e guarda 500 caracteres
-- [ ] 3.4 `StopFailure` → `tarefa_no_limite`; instrução de retomada cita `T-…`, decisão e `agent_id`
-- [ ] 3.5 `execucao.py iniciar --tarefa T-…` (opcional); `execucao_slug` volta para a tarefa
-- [ ] 3.6 Comando `/tarefas` e `--cli tarefas listar|mostrar|fechar`
-- [ ] 3.7 Migração: execuções em aberto sem tarefa ganham `T-migr-<slug>`
-- [ ] Tarefa `em_andamento` sem atividade há 7 dias volta a `aberta`
-- [ ] Teste de concorrência do contador (`multiprocessing`)
-- [ ] Testes do aceite (caso 22/12, continuações curtas, pedido novo)
-- [ ] Suíte completa verde
-- [ ] Revisão `code-review` e correção dos achados
-- [ ] Merge na `dev`
+- [x] 3.1 `tarefas.py`: criar, ler, listar, transicionar; índice com contador diário sob trava (`T-AAAAMMDD-NNNN`) — 8536c12
+- [x] 3.2 Pergunta `tarefa` (choice entre até 5 abertas + `nova`, limiar 0,6), atalho `@T-…`, `tarefa_corrente` na sessão, linha `tarefa: T-…` no contexto; `>>` e `/comando` não zeram a tarefa (defeito 7) — 8536c12
+- [x] 3.3 `PostToolUse(Agent|Task)` liga `agentId` à tarefa corrente; `SubagentStop` atualiza estado e guarda 500 caracteres — 8536c12
+- [x] 3.4 `StopFailure` → `tarefa_no_limite`; instrução de retomada cita `T-…`, decisão e `agent_id` — 8536c12
+- [x] 3.5 `execucao.py iniciar --tarefa T-…` (opcional); `execucao_slug` volta para a tarefa — 8536c12
+- [x] 3.6 Comando `/tarefas` e `--cli tarefas listar|mostrar|fechar` — 8536c12
+- [x] 3.7 Migração: execuções em aberto sem tarefa ganham `T-migr-<slug>` — 8536c12
+- [x] Tarefa `em_andamento` sem atividade há 7 dias volta a `aberta` — 8536c12
+- [x] Teste de concorrência do contador (`multiprocessing`) — 8536c12
+- [x] Testes do aceite (caso 22/12, continuações curtas, pedido novo) — 8536c12
+- [x] Suíte completa verde — 0d65dce (215 testes OK)
+- [x] Revisão `code-review` e correção dos achados — 0d65dce (4 achados corrigidos)
+- [x] Merge na `dev` — a3fe7ff
 
 ## Fase 4 — modularização e plugin (Python)
 
