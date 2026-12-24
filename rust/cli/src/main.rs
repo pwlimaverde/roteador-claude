@@ -1,10 +1,9 @@
 //! CLI do roteador (plano 49, fase 5).
 //!
-//! Nativos em Rust: `hook` (todos os eventos: roteador + continuidade, sem o motor
-//! Python), `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`,
-//! `config migrar` e `versao`. Ainda vão ao motor Python (`python/entrada.py`), com o
-//! mesmo stdin: `verificar` (agendador da continuidade) e `instalar`
-//! (ver `docs/plano-porte-hook-rust.md`, passo H7).
+//! Todos os comandos em Rust, sem o motor Python: `hook` (todos os eventos: roteador +
+//! continuidade), `verificar` (agendador da continuidade), `instalar` (projeto e
+//! agendador), `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`,
+//! `config migrar` e `versao` (ver `docs/plano-porte-hook-rust.md`, passo H7).
 
 mod armazem;
 mod caminhos;
@@ -12,18 +11,20 @@ mod catalogo;
 mod classificador;
 mod continuidade;
 mod execucao;
+mod instalar;
 mod relogio;
 mod roteador;
 mod status;
 mod tarefa;
 mod tarefas;
+mod verificador;
 
 use clap::{Parser, Subcommand};
 use roteador_nucleo::{config, mascarar::mascarar, politica};
 use serde_json::{json, Value};
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -72,9 +73,17 @@ enum Comando {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Comandos ainda servidos pelo motor Python (verificar, instalar).
-    #[command(external_subcommand)]
-    Delegado(Vec<String>),
+    /// Verificador da continuidade: `verificar [--seco] [--sessao <sid>]`.
+    Verificar {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Prepara um projeto e, se pedido, o agendador (systemd, cron ou schtasks).
+    #[command(disable_help_flag = true)]
+    Instalar {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -392,58 +401,6 @@ fn codigo_do_gancho(evento: &str, codigo: i32) -> i32 {
     }
 }
 
-/// Repassa ao motor Python, com o mesmo stdin, um comando ainda não portado
-/// (`verificar`, `instalar`; ver `docs/plano-porte-hook-rust.md`, passo H7).
-fn delegar(args: &[String]) -> i32 {
-    // `ROTEADOR_PYTHON` é a PASTA do pacote Python (contrato de `hooks/caminhos.py`,
-    // herdado pelos ganchos e pelo agendador), nunca o interpretador.
-    let pasta = |nome: &str| {
-        std::env::var_os(nome)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let script = [
-        pasta("ROTEADOR_PYTHON_ENTRADA"),
-        pasta("ROTEADOR_PYTHON").map(|p| p.join("entrada.py")),
-        caminhos::raiz_plugin().map(|r| r.join("python").join("entrada.py")),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|s| s.is_file());
-    let Some(script) = script else {
-        eprintln!(
-            "roteador: motor Python não encontrado para `{}`",
-            args.join(" ")
-        );
-        return 2;
-    };
-    let interpretador = std::env::var("ROTEADOR_PYTHON_BIN")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                "py".into()
-            } else {
-                "python3".into()
-            }
-        });
-    let estado = Command::new(interpretador)
-        .arg("-I")
-        .arg(script)
-        .args(args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status();
-    match estado {
-        Ok(s) => s.code().unwrap_or(1),
-        Err(erro) => {
-            eprintln!("roteador: falha ao chamar o motor Python: {erro}");
-            2
-        }
-    }
-}
-
 fn executar(cli: Cli) -> i32 {
     match cli.comando {
         Comando::Politica => comando_politica(),
@@ -499,7 +456,10 @@ fn executar(cli: Cli) -> i32 {
         Comando::Hook { .. } => comando_hook(),
         Comando::Execucao { args } => execucao::main(&caminhos::resolver(), &args),
         Comando::Config { args } => comando_config(&args),
-        Comando::Delegado(args) => delegar(&args),
+        Comando::Verificar { args } => {
+            verificador::comando(&caminhos::resolver(), &args, desligado())
+        }
+        Comando::Instalar { args } => instalar::main(&args),
     }
 }
 

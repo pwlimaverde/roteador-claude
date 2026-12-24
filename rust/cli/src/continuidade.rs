@@ -3,7 +3,7 @@
 //! Mesmo estado (`estado.json` sob a trava `estado.lock`, 5 s, gravação atômica com o
 //! temporário `estado.<pid>.tmp` e sem `\n` no fim), mesmo log privado (`log.jsonl`, girado
 //! em 1 MB para `log.1.jsonl`), mesma linha de status e os mesmos textos. O verificador do
-//! agendador (`verificar`) segue no motor Python nesta etapa (ver `docs/plano-porte-hook-rust.md`).
+//! agendador (`verificar`) fica em `verificador.rs`, sobre este mesmo estado.
 
 use crate::armazem::{acrescentar_linha, gravar_atomico, nome_do_erro, travar};
 use crate::caminhos::Caminhos;
@@ -79,11 +79,11 @@ fn padrao() -> Map<String, Value> {
 }
 
 /// Número da configuração em segundos a partir de minutos/horas (`timedelta(minutes=x)`).
-fn minutos(cfg: &Map<String, Value>, chave: &str) -> f64 {
+pub(crate) fn minutos(cfg: &Map<String, Value>, chave: &str) -> f64 {
     cfg.get(chave).and_then(numero).unwrap_or(0.0) * 60.0
 }
 
-fn num(cfg: &Map<String, Value>, chave: &str) -> f64 {
+pub(crate) fn num(cfg: &Map<String, Value>, chave: &str) -> f64 {
     cfg.get(chave).and_then(numero).unwrap_or(0.0)
 }
 
@@ -95,7 +95,7 @@ pub fn iso(t: Option<i64>) -> Value {
     t.map(|s| json!(escrever_iso(s))).unwrap_or(Value::Null)
 }
 
-fn agora_iso() -> Value {
+pub(crate) fn agora_iso() -> Value {
     json!(escrever_iso(agora()))
 }
 
@@ -268,7 +268,7 @@ impl<'a> Continuidade<'a> {
         }
     }
 
-    fn dir(&self) -> &Path {
+    pub(crate) fn dir(&self) -> &Path {
         &self.c.continuidade
     }
 
@@ -408,7 +408,7 @@ impl<'a> Continuidade<'a> {
         );
     }
 
-    fn avisar(
+    pub(crate) fn avisar(
         &mut self,
         estado: &mut Map<String, Value>,
         cfg: &Map<String, Value>,
@@ -478,7 +478,7 @@ impl<'a> Continuidade<'a> {
     }
 
     // ------------------------------------------------------------ projeto
-    fn no_projeto(&self, cwd: &Value) -> bool {
+    pub(crate) fn no_projeto(&self, cwd: &Value) -> bool {
         let (Some(alvo), Some(raiz)) = (
             norm(cwd),
             norm(&json!(self.c.raiz_repositorio.to_string_lossy())),
@@ -741,7 +741,7 @@ impl<'a> Continuidade<'a> {
         vec![arq.to_string_lossy().into_owned()]
     }
 
-    fn pode_acordar(&self, rel: &Value, sid: &str, cfg: &Map<String, Value>) -> bool {
+    pub(crate) fn pode_acordar(&self, rel: &Value, sid: &str, cfg: &Map<String, Value>) -> bool {
         let momento = agora();
         let espera = de_iso(campo(rel, "nao_acordar_antes"));
         let despertares = numero(campo(rel, "despertares")).unwrap_or(0.0);
@@ -959,7 +959,7 @@ impl<'a> Continuidade<'a> {
         (None, Value::Null)
     }
 
-    fn calcular_proxima(&self, s: &Map<String, Value>, cfg: &Map<String, Value>) -> i64 {
+    pub(crate) fn calcular_proxima(&self, s: &Map<String, Value>, cfg: &Map<String, Value>) -> i64 {
         let momento = agora();
         let limite = s.get("limite").unwrap_or(&Value::Null);
         if let Some(reset) = de_iso(campo(limite, "reset_em")) {

@@ -144,6 +144,23 @@ pub fn ativas(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// A retomada já entregou a instrução de continuar a esta execução desde `desde`?
+pub fn encaminhada_desde(estado: &Value, desde: Option<i64>) -> bool {
+    let enviada = campo(campo(estado, "retomada"), "em")
+        .as_str()
+        .and_then(roteador_nucleo::tempo::ler_iso);
+    matches!((enviada, desde), (Some(e), Some(d)) if e >= d)
+}
+
+/// Execuções que a retomada automática precisa reencaminhar a um subagente: só as
+/// `em_andamento` que ainda não receberam a instrução nesta janela.
+pub fn para_retomar(dir: &Path, desde: Option<i64>) -> Vec<Value> {
+    listar(dir)
+        .into_iter()
+        .filter(|e| situacao(e) == Some("em_andamento") && !encaminhada_desde(e, desde))
+        .collect()
+}
+
 /// `str(x)` dos campos impressos no resumo (`None` para nulo, como o f-string do Python).
 fn t(v: &Value) -> String {
     roteador_nucleo::json::texto_py(v)
