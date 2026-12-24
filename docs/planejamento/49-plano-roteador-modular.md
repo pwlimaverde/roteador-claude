@@ -1,6 +1,14 @@
 # 49 — Plano: roteador modular, identidade de tarefa e motor em Rust
 
-> **Status:** rascunho para análise do dono (2026-12-24). Nada foi implementado.
+> **Status de implementação (2026-12-24, repositório `roteador-claude`, versão 0.5.0):**
+> fases 1 a 4 feitas; fase 5 parcial (M5.1, M5.3 e M5.4 feitos; M5.2 com a CLI em Rust e o
+> `hook` nativo só no que não tem efeito colateral, porte do resto planejado em
+> `docs/plano-porte-hook-rust.md`; M5.5 e M5.6 aguardam o dono); fase 6 simulada. A troca
+> do VPS (4.7) está pronta e não foi executada (`docs/migracao-vps.md`). Acompanhamento:
+> `docs/checklist.md`; decisões: `docs/decisoes.md`. A cópia deste plano no monorepo não
+> foi atualizada (o monorepo não podia mudar nesta etapa).
+>
+> **Status original:** rascunho para análise do dono (2026-12-24).
 > **Canonização:** depois da aprovação, seguir a etapa 5 da skill `plan-restructuring`
 > (`.context/plans/roteador-modular.md` + `.context/plans/roteador-modular/`). Ficou para
 > depois porque o pedido é "trazer o projeto para análise" e a regra desta rodada era gravar só

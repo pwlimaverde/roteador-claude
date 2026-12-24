@@ -1,0 +1,58 @@
+# Changelog
+
+Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
+plano 49 (uma por fase entregue). Ainda não há tag publicada.
+
+## [Não lançado] — 0.5.0
+
+### Acrescentado
+- Motor em Rust (`rust/`): crate `nucleo` (política, máscara, retorno interno, tarefas,
+  configuração v2, datas) e crate `cli` (binário `roteador`) com `politica`, `tarefa`,
+  `modo`, `status-linha`, `mascarar` e `versao`; mesmos arquivos e mesmo JSON do Python.
+- `hook` nativo em Rust para kill switch, evento sem nome e evento fora da lista
+  (p50 2,1 ms); os demais eventos são delegados ao Python com o mesmo stdin.
+- Paridade Python × Rust: `ferramentas/paridade_cli.py` e o corpus pelo binário; CI com
+  jobs `rust`, `paridade` e `binarios` (musl e Windows, teste de tamanho < 6 MB).
+- `ferramentas/medir_partida.py` e `ferramentas/simular_segundo_projeto.sh`.
+- Kill switch no gancho e no verificador (`ROTEADOR_DESLIGADO=1` ou
+  `~/.claude/roteador-desligado`).
+- `instalar/trocar-ganchos-vps.sh`: troca reversível dos ganchos do VPS para o plugin
+  (seco por padrão, backup com sha256, `--reverter`, `--status`); não executada.
+- Comando `mascarar` no ponto de entrada Python.
+- Documentação: migração do VPS, plano de porte do `hook`, simulação do segundo projeto,
+  notas de clap, serde e ureq.
+
+### Corrigido
+- Paridade fina do Rust com o Python apontada na revisão: gatilhos sobrepostos, estado
+  de tarefa desconhecido, separadores de linha do `splitlines`, motivo de falha não
+  textual, pasta de estado padrão, `ROTEADOR_PYTHON` como pasta (interpretador em
+  `ROTEADOR_PYTHON_BIN`), retentativa do rename no Windows.
+
+## 0.4.0 — fase 4 (2026-12-24)
+
+### Acrescentado
+- Pacote `python/roteador_motor/` em camadas (`nucleo`, `portas`, `adaptadores`,
+  `extensoes`), ponto de entrada único `python/entrada.py`, plugin (`.claude-plugin/`,
+  `hooks/hooks.json`, `commands/`, `skills/roteador-uso/`), configuração v2 com migração
+  v1→v2 e backup `.v1.bak`, `roteador instalar` (projeto e agendadores), corpus de 100
+  casos sintéticos e verificador de camadas.
+
+## 0.3.0 — fase 3 (2026-12-24)
+
+### Acrescentado
+- Identidade de tarefa `T-AAAAMMDD-NNNN`: índice, escolha entre tarefas abertas
+  (limiar 0,6), atalho `@T-…`, ligação de subagentes, `execucao.py --tarefa`, `/tarefas`
+  e migração das execuções antigas (`T-migr-<slug>`).
+
+## 0.2.0 — fase 2 (2026-12-24)
+
+### Acrescentado
+- Política v2, regras do dono no `SessionStart` com lembrete por mensagem, estado por
+  sessão, `status-linha`, verificador com trabalhador destacado (no máximo 2) e timeout.
+
+## 0.1.0 — fase 1 (2026-12-24)
+
+### Corrigido
+- Desacoplamento dos caminhos do monorepo (`ROTEADOR_HOME`, `ROTEADOR_ESTADO`,
+  `ROTEADOR_CATALOGO`, `ROTEADOR_RAIZ` e afins) e remendos dos defeitos 1, 2, 5, 8,
+  15/N2, 16 e N1 do plano 49.
