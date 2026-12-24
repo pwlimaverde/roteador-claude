@@ -22,7 +22,7 @@ Um conjunto de ganchos (hooks) do Claude Code, em Python só com biblioteca padr
 | `docs/planejamento/49-plano-roteador-modular.md` | Plano de evolução (fases 1 a 6) |
 | `docs/tooling-roteador.md` | Trecho do `tooling.md` do monorepo sobre o roteador |
 | `docs/ganchos-registrados.md` | Como os ganchos estão registrados hoje no VPS |
-| `corpus/exemplos.jsonl` | 30 decisões reais anonimizadas (mensagem mascarada, sem sessão, horário, modelo nem máquina) |
+| `corpus/exemplos.jsonl` | 30 decisões reais anonimizadas (mensagem mascarada, sessão só como rótulo `s01`..`s30`, sem horário, modelo nem máquina) |
 
 A chave do classificador vem da variável de ambiente `TYPESAFE_API_KEY`. Nunca
 grave o valor em arquivo deste repositório.
@@ -87,7 +87,10 @@ Pontos que ainda prendem o código ao layout do monorepo (alvo da fase 1/4):
 - `hooks/execucao.py:358-475`: pipeline fixo do Smart Core (`ci.yml`, `deploy-dev.yml`,
   `origin/dev`, tags `v*-beta.*`).
 - `hooks/gerar_stubs_skills.py:20-23`, `:41-42`: `.claude/commands` e `.context/skills`.
-- `hooks/validar_skills.py:135`: caminhos do roteador.
+- `hooks/validar_skills.py:105`, `:134-135`: cópias de skills em `.claude/skills` e `.agents/skills`; config e caminhos do roteador.
+- `hooks/continuidade.py:1498-1521` (`--registrar-hooks`): grava os ganchos no `settings.json` do projeto/usuário; o texto de uso e os docstrings (`:25-31`) citam `.claude/`.
+- Docstrings de uso em `hooks/*.py` e `hooks/test_*.py` (`python3 .claude/hooks/...`, "a partir de `smart-agent-config/`"): só texto, mas ficam desatualizados com a mudança de layout.
+- `docs/ganchos-registrados.md` e `docs/tooling-roteador.md`: caminhos absolutos do VPS (`/opt/smartcore/...`, `/root/.claude/...`), registro histórico da máquina.
 - `hooks/test_decidir_roteador.py:22`: lê `r.ARQ_CONFIG`.
 - `hooks/test_continuidade_retomada.py:589`: lê o `settings.json` do projeto.
 - `hooks/test_continuidade_*.py`: `RAIZ_REPOSITORIO / "smart-agent-config"`.
