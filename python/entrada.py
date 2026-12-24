@@ -9,6 +9,7 @@
     python3 entrada.py instalar --projeto <dir> [--agendador systemd|cron|schtasks] [...]
     python3 entrada.py config migrar
     python3 entrada.py politica              < {"config", "respostas", "texto", "anterior", ...}
+    python3 entrada.py mascarar              < texto        (segredos trocados por marcadores)
     python3 entrada.py versao
 
 É a raiz de composição: liga o pacote `roteador_motor` (núcleo, portas,
@@ -247,6 +248,11 @@ def main(argv: list[str] | None = None) -> int:
         return comando_config(argv[1:])
     if comando == "politica":
         return comando_politica()
+    if comando == "mascarar":
+        from roteador_motor.nucleo.mascarar import mascarar
+
+        print(mascarar(sys.stdin.read() if sys.stdin is not None else ""), end="")
+        return 0
     if comando == "versao":
         from roteador_motor import VERSAO_MOTOR
 

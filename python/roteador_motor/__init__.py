@@ -11,4 +11,4 @@ A aplicação em transição (os ganchos de `hooks/`) usa o pacote; a verificaç
 das camadas fica em `ferramentas/checar_camadas.py`.
 """
 
-VERSAO_MOTOR = "0.4.0"
+VERSAO_MOTOR = "0.5.0"

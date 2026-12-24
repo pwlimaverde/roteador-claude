@@ -47,3 +47,81 @@ jobs:
           python3 -I python/entrada.py instalar --projeto "$projeto"
           test -f "$projeto/.claude/roteador/config.json"
           test -f "$projeto/.claude/roteador/regras.md"
+
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Formatação
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Testes
+        run: cargo test
+
+  # M5.3: Python e Rust sobre o mesmo corpus; os comandos ainda delegados ao
+  # Python (hook, execucao...) passam pelo binário e conferem a delegação.
+  paridade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: cargo build --release --manifest-path rust/Cargo.toml
+      - name: Corpus (Python)
+        run: python ferramentas/corpus.py conferir
+      - name: Corpus (Rust)
+        env:
+          ROTEADOR_PYTHON_ENTRADA: ${{ github.workspace }}/python/entrada.py
+        run: python ferramentas/corpus.py conferir --motor "$PWD/rust/target/release/roteador"
+      - name: Paridade da CLI (tarefa, modo, status-linha, mascarar, falha)
+        run: python ferramentas/paridade_cli.py "$PWD/rust/target/release/roteador"
+
+  # M5.4: binários estáticos para Linux (musl) e Windows (msvc), com tamanho e partida.
+  binarios:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - alvo: x86_64-unknown-linux-musl
+            so: ubuntu-latest
+            binario: roteador
+          - alvo: x86_64-pc-windows-msvc
+            so: windows-latest
+            binario: roteador.exe
+    runs-on: ${{ matrix.so }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.alvo }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ferramentas musl
+        if: matrix.alvo == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --target ${{ matrix.alvo }}
+      - name: Tamanho (< 6 MB) e partida
+        shell: bash
+        run: |
+          b="rust/target/${{ matrix.alvo }}/release/${{ matrix.binario }}"
+          tamanho=$(wc -c < "$b")
+          echo "tamanho: $tamanho bytes"
+          test "$tamanho" -lt 6291456
+          python ferramentas/medir_partida.py "$b"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roteador-${{ matrix.alvo }}
+          path: rust/target/${{ matrix.alvo }}/release/${{ matrix.binario }}
