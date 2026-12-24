@@ -113,7 +113,7 @@ Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binár
   - [ ] **Pendente:** aceite `hook` p50 < 10 ms, depende do porte do `hook` (D41)
 - [x] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (16 ok), build release com `systemd-run MemoryMax=2G CPUQuota=100%`, pico 393 MB (41df0c8)
 - [x] Revisão `code-review` (10 achados: 5 importantes, 5 menores) e correção de todos (c2f18bc, 41df0c8, 80cdd7f, 40b88c4)
-- [ ] Merge na `dev`
+- [x] Merge na `dev` (88bc8e9)
 - [ ] M5.5 Troca dos ganchos no VPS — **pendente de aprovação do dono** (script reversível pronto)
 - [ ] M5.6 Aposentadoria do Python — **pendente** (depende do porte do `hook`, de M5.5 + 2 semanas + segundo projeto)
 
