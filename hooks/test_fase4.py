@@ -139,6 +139,15 @@ class CatalogoEExtensoes(unittest.TestCase):
             self.assertIn("minha-skill", ambos.skills())
             self.assertIn("general-purpose", ambos.especialistas())
 
+    def test_skills_do_claude_como_fonte_nao_sao_duplicadas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".claude" / "skills").mkdir(parents=True)
+            with mock.patch.object(r, "RAIZ", Path(tmp)):
+                v1 = nc.normalizar(V1)
+                self.assertTrue(r.texto_status(v1, None, "on").startswith("⚠ skills duplicadas"))
+                com_claude = dict(v1, catalogo={"fontes": ["dotcontext", "claude"]})
+                self.assertEqual(r.texto_status(com_claude, None, "on"), "roteador: on")
+
     def test_extensoes_desligadas(self):
         config = nc.normalizar(nc.migrar_v1_para_v2(V1))
         for nome in ("prevc", "entrega_continua", "regras_projeto"):

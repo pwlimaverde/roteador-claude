@@ -288,7 +288,9 @@ def registrar(config: dict, decisao: dict) -> None:
 
 def texto_status(config: dict, decisao: dict | None, modo: str) -> str:
     aviso = ""
-    if (RAIZ / ".claude" / "skills").exists() or (RAIZ / ".agents" / "skills").exists():
+    # `.claude/skills` só é cópia duplicada quando não é fonte do catálogo (no plugin pode ser).
+    copia_claude = (RAIZ / ".claude" / "skills").exists() and "claude" not in fontes_catalogo(config)
+    if copia_claude or (RAIZ / ".agents" / "skills").exists():
         aviso = "⚠ skills duplicadas · "
     if modo == "off":
         return aviso + "roteador: off"
