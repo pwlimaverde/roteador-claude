@@ -365,10 +365,18 @@ WantedBy=timers.target
 }
 
 // ------------------------------------------------------------ gravação
-fn gravar(caminho: &Path, texto: &str, forcar: bool, relatorio: &mut Vec<String>, utf16: bool) {
+/// Grava um arquivo gerado. Falha de escrita interrompe o comando (o Python levantava
+/// `OSError`): nada de relatar sucesso nem rodar os comandos de ativação depois dela.
+fn gravar(
+    caminho: &Path,
+    texto: &str,
+    forcar: bool,
+    relatorio: &mut Vec<String>,
+    utf16: bool,
+) -> Result<(), String> {
     if caminho.exists() && !forcar {
         relatorio.push(format!("mantido  {}", exibir(caminho)));
-        return;
+        return Ok(());
     }
     let texto = com_fim_de_linha(texto);
     let bytes: Vec<u8> = if utf16 {
@@ -386,10 +394,9 @@ fn gravar(caminho: &Path, texto: &str, forcar: bool, relatorio: &mut Vec<String>
         .map(std::fs::create_dir_all)
         .unwrap_or(Ok(()))
         .and_then(|()| std::fs::write(caminho, bytes));
-    match resultado {
-        Ok(()) => relatorio.push(format!("gravado  {}", exibir(caminho))),
-        Err(e) => relatorio.push(format!("erro     {}: {e}", exibir(caminho))),
-    }
+    resultado.map_err(|e| format!("falha ao gravar {}: {e}", exibir(caminho)))?;
+    relatorio.push(format!("gravado  {}", exibir(caminho)));
+    Ok(())
 }
 
 fn detectar_catalogo(projeto: &Path) -> Vec<&'static str> {
@@ -433,21 +440,21 @@ fn instalar_projeto(projeto: &Path, forcar: bool) -> Result<Vec<String>, String>
         forcar,
         &mut relatorio,
         false,
-    );
+    )?;
     gravar(
         &destino.join("regras.md"),
         &regras,
         forcar,
         &mut relatorio,
         false,
-    );
+    )?;
     gravar(
         &destino.join(".gitignore"),
         GITIGNORE_ESTADO,
         forcar,
         &mut relatorio,
         false,
-    );
+    )?;
     relatorio.push(format!("catálogo: {}", fontes.join(", ")));
     Ok(relatorio)
 }
@@ -529,25 +536,31 @@ fn instalar_agendador(
     for (arquivo, texto) in ag.arquivos(&executavel, &ambiente_do_agendador(projeto), intervalo_min)
     {
         let utf16 = arquivo.ends_with(".xml");
-        gravar(&pasta.join(&arquivo), &texto, true, &mut relatorio, utf16);
+        gravar(&pasta.join(&arquivo), &texto, true, &mut relatorio, utf16)?;
     }
     let (feito, codigo) = comandos(&ag.comandos_ativar(&pasta), aplicar);
     relatorio.extend(feito);
     Ok((relatorio, codigo))
 }
 
-fn remover_agendador(ag: Agendador, destino: Option<&Path>, aplicar: bool) -> (Vec<String>, i32) {
+fn remover_agendador(
+    ag: Agendador,
+    destino: Option<&Path>,
+    aplicar: bool,
+) -> Result<(Vec<String>, i32), String> {
     let pasta = destino
         .map(Path::to_path_buf)
         .unwrap_or_else(|| ag.destino_padrao());
     let (mut relatorio, codigo) = comandos(&ag.comandos_remover(), aplicar);
     for (arquivo, _) in ag.arquivos(&[], &[], 5) {
         let caminho = pasta.join(arquivo);
-        if caminho.exists() && std::fs::remove_file(&caminho).is_ok() {
+        if caminho.exists() {
+            std::fs::remove_file(&caminho)
+                .map_err(|e| format!("falha ao remover {}: {e}", exibir(&caminho)))?;
             relatorio.push(format!("removido {}", exibir(&caminho)));
         }
     }
-    (relatorio, codigo)
+    Ok((relatorio, codigo))
 }
 
 // ------------------------------------------------------------ argumentos
@@ -703,9 +716,16 @@ pub fn main(argv: &[String]) -> i32 {
         let Some(ag) = Agendador::de_nome(nome, a.usuario) else {
             return erro_uso("agendador desconhecido");
         };
-        let (feito, c) = remover_agendador(ag, a.destino.as_deref(), a.aplicar);
-        linhas.extend(feito);
-        codigo = c;
+        match remover_agendador(ag, a.destino.as_deref(), a.aplicar) {
+            Ok((feito, c)) => {
+                linhas.extend(feito);
+                codigo = c;
+            }
+            Err(e) => {
+                eprintln!("roteador instalar: {e}");
+                return 1;
+            }
+        }
     }
     println!("{}", linhas.join("\n"));
     codigo
@@ -715,6 +735,20 @@ pub fn main(argv: &[String]) -> i32 {
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn falha_de_escrita_interrompe() {
+        let base = std::env::temp_dir().join(format!("roteador-gravar-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let arquivo = base.join("arquivo");
+        std::fs::write(&arquivo, "x").unwrap();
+        let mut relatorio = Vec::new();
+        // Pasta-mãe é um arquivo: a escrita falha e nada é relatado como gravado.
+        let r = gravar(&arquivo.join("filho"), "y", true, &mut relatorio, false);
+        assert!(r.unwrap_err().starts_with("falha ao gravar "));
+        assert!(relatorio.is_empty());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn quote_como_o_shlex() {

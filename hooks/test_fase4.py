@@ -294,12 +294,33 @@ class Plugin(unittest.TestCase):
                     # Motor Rust do plugin quando o binário existe; senão, o Python.
                     self.assertIn('r="${CLAUDE_PLUGIN_ROOT}/bin/roteador"', gancho["command"])
                     self.assertIn('exec "$r" hook', gancho["command"])
+                    # Sonda antes do exec: binário que não roda nesta máquina cai no Python.
+                    self.assertIn('"$r" versao </dev/null >/dev/null 2>&1', gancho["command"])
                     self.assertIn("${CLAUDE_PLUGIN_ROOT}/python/entrada.py", gancho["command"])
                     self.assertTrue(gancho["command"].rstrip().endswith("fi"))
         self.assertEqual(hooks["PostToolUse"][0]["matcher"], "Agent|Task")
         self.assertTrue(hooks["FileChanged"][0]["hooks"][0]["asyncRewake"])
         # Um gancho só por evento: o N9 (dois UserPromptSubmit) não volta.
         self.assertEqual(len(hooks["UserPromptSubmit"]), 1)
+
+    @unittest.skipIf(os.name == "nt", "comando de gancho em sh")
+    def test_hooks_json_recua_para_o_python_se_o_binario_nao_roda(self):
+        comando = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))[
+            "hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            (raiz / "bin").mkdir()
+            binario = raiz / "bin" / "roteador"
+            binario.write_bytes(b"\x7fELF\x00lixo")  # executável que o kernel recusa
+            binario.chmod(0o755)
+            (raiz / "python").mkdir()
+            (raiz / "python" / "entrada.py").write_text(
+                "import sys\nprint('recuo ' + ' '.join(sys.argv[1:]) + ' ' + sys.stdin.read())\n",
+                encoding="utf-8")
+            feito = subprocess.run(["sh", "-c", comando], input="{}", capture_output=True, text=True,
+                                   env={**os.environ, "CLAUDE_PLUGIN_ROOT": str(raiz)}, check=False)
+        self.assertEqual(feito.returncode, 0, feito.stderr)
+        self.assertEqual(feito.stdout.strip(), "recuo hook {}")
 
     def test_manifesto(self):
         manifesto = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))

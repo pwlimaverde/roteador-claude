@@ -276,7 +276,11 @@ def conferir_plugin(plugin: Path) -> str:
     # ele. Binário presente e quebrado deixaria as sessões sem gancho: recusa a troca.
     binario = binario_do_plugin(plugin)
     if binario is not None:
-        feito = subprocess.run([str(binario), "versao"], capture_output=True, text=True, timeout=30, check=False)
+        try:
+            feito = subprocess.run([str(binario), "versao"], capture_output=True, text=True, timeout=30,
+                                   check=False)
+        except (OSError, subprocess.SubprocessError) as erro:
+            raise ErroTroca(f"{binario} versao não executou: {erro}") from erro
         if feito.returncode != 0:
             raise ErroTroca(f"{binario} versao falhou: {feito.stderr.strip()[:300]}")
         versao += f"; ganchos pelo binário {binario} ({feito.stdout.strip()})"
