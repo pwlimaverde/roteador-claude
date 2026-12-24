@@ -110,8 +110,8 @@ class TesteTransformacoes(unittest.TestCase):
 
     def test_unit_troca_execstart_e_mantem_o_resto(self):
         nova = troca.unit_nova(UNIT, Path("/plug"), Path("/proj"))
-        self.assertIn("ExecStart=/usr/bin/python3 -I /plug/python/entrada.py verificar", nova)
-        self.assertIn("Environment=CLAUDE_PROJECT_DIR=/proj", nova)
+        self.assertIn('ExecStart=/usr/bin/python3 -I "/plug/python/entrada.py" verificar', nova)
+        self.assertIn('Environment="CLAUDE_PROJECT_DIR=/proj"', nova)
         self.assertEqual(nova.count("KillMode=process"), 1)
         self.assertIn("TimeoutStartSec=5h", nova)
         self.assertEqual(troca.unit_nova(nova, Path("/plug"), Path("/proj")), nova)  # idempotente
@@ -194,7 +194,7 @@ class TesteScript(unittest.TestCase):
         self.assertEqual(troca.contar_legados(json.loads(self.proj.read_text(encoding="utf-8"))), 0)
         local = json.loads(self.local.read_text(encoding="utf-8"))
         self.assertTrue(local["enabledPlugins"]["roteador@roteador-claude"])
-        self.assertIn("entrada.py verificar", self.unit.read_text(encoding="utf-8"))
+        self.assertIn('entrada.py" verificar', self.unit.read_text(encoding="utf-8"))
         self.assertFalse((self.claude / "roteador-desligado").exists())
         backup = troca.ultimo_backup(self.claude / "roteador-troca-backups")
         self.assertTrue(all((p.stat().st_mode & 0o777) == 0o600 for p in backup.iterdir()))
@@ -292,6 +292,42 @@ class TesteScript(unittest.TestCase):
         (self.claude / "roteador-desligado").touch()
         self.assertEqual(self._rodar("--aplicar")[0], 0)
         self.assertTrue((self.claude / "roteador-desligado").exists())
+
+    def test_reverter_local_mantem_permissoes_gravadas_depois(self):
+        self.assertEqual(self._rodar("--aplicar")[0], 0)
+        local = json.loads(self.local.read_text(encoding="utf-8"))
+        local["permissions"] = {"allow": ["Bash(ls)"]}
+        self.local.write_text(troca.texto_json(local), encoding="utf-8")
+        codigo, saida = self._rodar("--reverter")
+        self.assertEqual(codigo, 0, saida)
+        self.assertEqual(json.loads(self.local.read_text(encoding="utf-8")), {"permissions": {"allow": ["Bash(ls)"]}})
+        self.assertEqual({p: _sha(p) for p in self.antes}, self.antes)
+
+    def test_reverter_preserva_kill_switch_ligado_antes(self):
+        (self.claude / "roteador-desligado").touch()
+        self.assertEqual(self._rodar("--aplicar")[0], 0)
+        self.assertEqual(self._rodar("--reverter")[0], 0)
+        self.assertTrue((self.claude / "roteador-desligado").exists())
+
+    def test_reverter_escolhe_o_backup_mais_recente(self):
+        backups = self.claude / "roteador-troca-backups"
+        for nome in ("20261224T100000000001Z-999", "20261224T100000000002Z-1000"):
+            (backups / nome).mkdir(parents=True)
+            (backups / nome / "manifesto.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(troca.ultimo_backup(backups).name, "20261224T100000000002Z-1000")
+
+    def test_claude_json_malformado_nao_derruba(self):
+        for conteudo in ('{"projects": []}', '{"projects": {"/": true}}', "[]", "não é json"):
+            self.claude_json.write_text(conteudo, encoding="utf-8")
+            self.assertFalse(troca.pasta_confiavel(self.claude_json, self.projeto))
+        self.assertEqual(self._rodar("--status")[0], 0)
+
+    def test_erro_do_git_nao_e_tratado_como_nao_rastreado(self):
+        (self.projeto / ".git").write_text("gitdir: /caminho/que/nao/existe\n", encoding="utf-8")
+        codigo, saida = self._rodar("--aplicar")
+        self.assertEqual(codigo, 1)
+        self.assertIn("git", saida)
+        self._intacto()
 
     def test_status(self):
         codigo, saida = self._rodar("--status")

@@ -84,8 +84,10 @@ instalar/trocar-ganchos-vps.sh --reverter          # restaura o último backup (
 instalar/trocar-ganchos-vps.sh --reverter <pasta>  # um backup específico
 ```
 
-O `--reverter` confere todas as cópias antes de tocar em qualquer arquivo e recusa
-restaurar um arquivo que mudou depois da troca (para não perder, em silêncio, uma
+O `--reverter` confere todas as cópias antes de tocar em qualquer arquivo. O
+`settings.local.json` volta só nas chaves que a troca pôs (o Claude Code grava ali as
+permissões aprovadas, que ficam). Os outros arquivos voltam byte a byte, e a reversão
+recusa um arquivo que mudou depois da troca (para não perder, em silêncio, uma
 edição feita depois; `--forcar` restaura assim mesmo). Ele para e religa o timer, roda
 `systemctl daemon-reload` e apaga o kill switch. Depois, abra
 uma sessão nova e confira `/hooks` (os ganchos manuais de volta). O kill switch também
@@ -100,13 +102,16 @@ local. Até lá o binário serve `tarefa`, `modo`, `status-linha` e `politica` e
 
 ## Testado
 
-- `hooks/test_migracao.py` (21 testes): kill switch no gancho e no verificador;
+- `hooks/test_migracao.py` (26 testes): kill switch no gancho e no verificador;
   transformações dos settings e da unit (inclusive unit com vários `ExecStart`); modo
   seco sem gravação; aplicar + reverter byte a byte; idempotência; recusa com retomada
   em curso, com pasta não confiável e com `settings.json` rastreado; erro no meio
   restaura o backup; falha no backup não deixa o kill switch ligado; reversão recusa
   arquivo mudado depois e não toca em nada com cópia corrompida; settings só com outra
-  formatação não é regravado; diff sem segredo.
+  formatação não é regravado; `settings.local.json` revertido só nas chaves da troca
+  (permissões gravadas depois ficam); kill switch ligado antes da troca continua ligado
+  depois da reversão; backup mais recente pelo instante; `.claude.json` malformado e
+  `.git` quebrado não derrubam nem enganam; diff sem segredo.
 - Modo seco, `--aplicar`, `--status` e `--reverter` sobre **cópias** dos três arquivos
   reais (num `CLAUDE_CONFIG_DIR` temporário, projeto sem git, `--sem-recarregar`): 6
   ganchos manuais saem do global e 2 do projeto, o `settings.local.json` é criado com o
