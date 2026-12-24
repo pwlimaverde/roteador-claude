@@ -83,6 +83,8 @@ jobs:
         env:
           ROTEADOR_PYTHON_ENTRADA: ${{ github.workspace }}/python/entrada.py
         run: python ferramentas/corpus.py conferir --motor "$PWD/rust/target/release/roteador"
+      - name: Paridade da CLI (tarefa, modo, status-linha, mascarar, falha)
+        run: python ferramentas/paridade_cli.py "$PWD/rust/target/release/roteador"
 
   # M5.4: binários estáticos para Linux (musl) e Windows (msvc), com tamanho e partida.
   binarios:
