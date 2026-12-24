@@ -1,7 +1,8 @@
 //! CLI do roteador (plano 49, fase 5).
 //!
-//! Portados para Rust, com paridade conferida no corpus: `politica`, `tarefa`,
-//! `modo`, `status-linha`, `mascarar` e `versao`. Os demais (`hook`, `execucao`,
+//! Portados para Rust: `politica` (paridade no corpus, `ferramentas/corpus.py`),
+//! `tarefa`, `modo`, `status-linha` e `mascarar` (paridade em
+//! `ferramentas/paridade_cli.py`) e `versao`. Os demais (`hook`, `execucao`,
 //! `verificar`, `instalar`, `config`) ainda são delegados ao motor Python
 //! (`python/entrada.py`) com os mesmos argumentos e o mesmo stdin, até o porte
 //! completo do gancho (pendência registrada em `docs/checklist.md`).
@@ -101,13 +102,7 @@ fn comando_politica() -> i32 {
         .get("falha")
         .filter(|f| roteador_nucleo::json::verdadeiro(f))
     {
-        Some(falha) => {
-            let motivo = falha
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| falha.to_string());
-            politica::decisao_de_falha(&cfg, &motivo, skill_forcada, fase_skill)
-        }
+        Some(falha) => politica::decisao_de_falha(&cfg, falha, skill_forcada, fase_skill),
         None => {
             let respostas = dados
                 .get("respostas")
@@ -140,28 +135,32 @@ fn carregar_config(c: &caminhos::Caminhos) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn raiz_plugin() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()?
-        .parent()?
-        .parent()
-        .map(PathBuf::from)
-}
-
 /// Repassa o comando ao motor Python, com o mesmo stdin. Um gancho nunca derruba a sessão.
 fn delegar(args: &[String]) -> i32 {
     let gancho = args.first().map(String::as_str) == Some("hook");
-    let script = std::env::var_os("ROTEADOR_PYTHON_ENTRADA")
-        .map(PathBuf::from)
-        .or_else(|| raiz_plugin().map(|r| r.join("python").join("entrada.py")));
-    let Some(script) = script.filter(|s| s.exists()) else {
+    // `ROTEADOR_PYTHON` é a PASTA do pacote Python (contrato de `hooks/caminhos.py`,
+    // herdado pelos ganchos e pelo agendador), nunca o interpretador.
+    let pasta = |nome: &str| {
+        std::env::var_os(nome)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let script = [
+        pasta("ROTEADOR_PYTHON_ENTRADA"),
+        pasta("ROTEADOR_PYTHON").map(|p| p.join("entrada.py")),
+        caminhos::raiz_plugin().map(|r| r.join("python").join("entrada.py")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|s| s.is_file());
+    let Some(script) = script else {
         eprintln!(
             "roteador: motor Python não encontrado para `{}`",
             args.join(" ")
         );
         return if gancho { 0 } else { 2 };
     };
-    let interpretador = std::env::var("ROTEADOR_PYTHON")
+    let interpretador = std::env::var("ROTEADOR_PYTHON_BIN")
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
@@ -206,11 +205,12 @@ fn executar(cli: Cli) -> i32 {
         Comando::Modo { acao } => {
             let c = caminhos::resolver();
             let cfg = carregar_config(&c);
-            let raiz = std::env::var_os("ROTEADOR_RAIZ")
-                .or_else(|| std::env::var_os("CLAUDE_PROJECT_DIR"))
+            let raiz = std::env::var("ROTEADOR_RAIZ")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_else(|| PathBuf::from("."));
+                .unwrap_or_else(|| c.projeto.clone());
             let acao = acao.unwrap_or_else(|| "status".into());
             status::modo(&c, &cfg, &raiz, &acao)
         }
@@ -224,9 +224,19 @@ fn executar(cli: Cli) -> i32 {
             0
         }
         Comando::Versao => {
+            // Como `preparar_ambiente`: sem a variável, lê o manifesto do plugin.
             let plugin = std::env::var("ROTEADOR_VERSAO_PLUGIN")
                 .ok()
-                .filter(|v| !v.is_empty());
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    let m = caminhos::raiz_plugin()?
+                        .join(".claude-plugin")
+                        .join("plugin.json");
+                    armazem::ler_json(&m)?
+                        .get("version")?
+                        .as_str()
+                        .map(str::to_string)
+                });
             println!(
                 "motor {VERSAO_MOTOR} (rust) · plugin {}",
                 plugin.as_deref().unwrap_or("?")

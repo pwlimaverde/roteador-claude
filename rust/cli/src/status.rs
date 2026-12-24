@@ -64,7 +64,7 @@ pub fn ler_modo(c: &Caminhos, config: &Value) -> String {
         .to_string();
     match fs::read_to_string(c.estado.join("modo")) {
         Ok(t) => {
-            let m = t.trim().to_lowercase();
+            let m = t.trim().to_string();
             if MODOS.contains(&m.as_str()) {
                 m
             } else {

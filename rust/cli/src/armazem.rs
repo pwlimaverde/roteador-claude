@@ -83,6 +83,17 @@ pub fn gravar_json(caminho: &Path, dado: &Value) -> io::Result<()> {
         arquivo.write_all(texto_json(dado, 1).as_bytes())?;
         arquivo.write_all(b"\n")?;
         arquivo.sync_all()?;
+        drop(arquivo);
+        // Windows: um leitor com o destino aberto dá "acesso negado"; tenta de novo com
+        // espera crescente, como o `armazem_arquivos.gravar_json` do Python.
+        for tentativa in 0..20u64 {
+            match fs::rename(&temporario, caminho) {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    sleep(Duration::from_millis(50 * (tentativa + 1)))
+                }
+                outro => return outro,
+            }
+        }
         fs::rename(&temporario, caminho)
     })();
     if resultado.is_err() {

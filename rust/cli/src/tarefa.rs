@@ -139,8 +139,7 @@ pub fn fechar(c: &Caminhos, id: &str, abandonar: bool) -> i32 {
         };
         let momento = agora();
         let de = campo(&tarefa, "estado").clone();
-        let de_estado = de.as_str().and_then(Estado::de_nome);
-        if !pode_transicionar(de_estado, destino) {
+        if !pode_transicionar(de.as_str(), destino) {
             return Err(format!(
                 "transição inválida: {} → {}",
                 de.as_str().unwrap_or("?"),
