@@ -67,8 +67,8 @@ jobs:
       - name: Testes
         run: cargo test
 
-  # M5.3 e porte H1–H7: Python e Rust sobre o mesmo corpus. O `hook` é todo em Rust; um
-  # motor Python falso denuncia qualquer delegação (só `verificar` e `instalar` delegam).
+  # M5.3 e porte H1–H7: Python e Rust sobre o mesmo corpus. Todos os comandos são em Rust
+  # (nenhum delega); o motor Python falso fica como guarda contra uma delegação nova.
   paridade:
     runs-on: ubuntu-latest
     steps:
@@ -91,8 +91,11 @@ jobs:
         run: |
           saida="$(echo '{"hook_event_name":"SessionStart","session_id":"x"}' | ROTEADOR_DESLIGADO=1 rust/target/release/roteador hook)"
           test -z "$saida"
-      - name: Paridade de arquivos do hook (corpus + extras, byte a byte) e concorrência na mesma trava
-        run: python ferramentas/paridade_arquivos.py "$PWD/rust/target/release/roteador" --concorrencia 12
+      - name: Paridade de arquivos (hook, verificar e instalar, byte a byte) e concorrência na mesma trava
+        # O binário vai para `bin/`, como no plugin: o `instalar` lê `modelos/` da raiz do plugin.
+        run: |
+          mkdir -p bin && cp rust/target/release/roteador bin/roteador
+          python ferramentas/paridade_arquivos.py "$PWD/bin/roteador" --concorrencia 12
       - name: Paridade da CLI (tarefa, modo, status-linha, mascarar, falha, execucao, config)
         run: python ferramentas/paridade_cli.py "$PWD/rust/target/release/roteador"
 
