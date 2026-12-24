@@ -53,6 +53,10 @@ pub const LIMIAR_ESCOLHA: f64 = 0.6;
 
 /// `T-AAAAMMDD-NNNN` ou `T-migr-<slug>`.
 pub fn valido(id: &str) -> bool {
+    // Filtro barato antes de compilar o regex (`\d` Unicode custa na partida do processo).
+    if !id.starts_with("T-") {
+        return false;
+    }
     static RE: OnceLock<Option<regex::Regex>> = OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r"^T-(?:\d{8}-\d{4,}|migr-[a-z0-9][a-z0-9-]{0,79})$").ok())
         .as_ref()

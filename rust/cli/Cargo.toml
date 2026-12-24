@@ -1,6 +1,6 @@
 [package]
 name = "roteador"
-description = "CLI do roteador: politica, tarefa, modo, status-linha, mascarar e versao."
+description = "CLI do roteador: hook, politica, tarefa, modo, status-linha, mascarar, execucao, config e versao."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,9 @@ regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
+jiff.workspace = true
+ureq.workspace = true
+rustls.workspace = true
 
 [lints]
 workspace = true
