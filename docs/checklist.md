@@ -158,3 +158,10 @@ ganchos ativos e o settings global não podem mudar.
 
 - [x] Fases 5 e 6 e o Remote Control mesclados na `dev` e publicados em `origin/dev` (base conferida: 8f67cf6 + este commit)
 - [ ] **Em andamento, não publicado:** `feature/migracao-vps` (script reversível e checklist pós-troca), fora desta publicação
+
+## Estado em 2026-12-24 (fim da etapa)
+
+- [ ] **Pendente, não publicado:** `feature/migracao-vps` (a9bd6f1: kill switch, `trocar-ganchos-vps.sh`, testes em diretório temporário e `docs/migracao-vps.md`) ainda local, sem revisão final nem merge na `dev`
+- [ ] **Pendente:** porte do `hook` para Rust (roteador + continuidade com `ureq`), depois `execucao`, `verificar`, `config` e `instalar`; hoje delegados ao Python (D34, D35, D41). Plano: `feature/hook-rust` a partir da `dev`, paridade dos 62 casos de gancho do corpus em Rust puro e `paridade_cli.py`, medição p50 < 10 ms com `ferramentas/medir_partida.py`
+- [ ] **Pendente:** README, CHANGELOG e plano 49 deste repositório, a atualizar depois da migração e do porte
+- [ ] **Pendente do dono:** aceitar a confiança da pasta e reiniciar `claude-rc-roteador` (ver `docs/remote-control.md`)
