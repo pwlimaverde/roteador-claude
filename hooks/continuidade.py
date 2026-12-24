@@ -69,6 +69,7 @@ else:
 
 import armazem  # noqa: E402 - mesmo diretório (DIR_HOOKS já está no sys.path)
 import caminhos  # noqa: E402
+import tarefas  # noqa: E402 - identidade de tarefa (fase 3)
 
 DIR_CLAUDE_USUARIO = caminhos.claude_usuario()
 DIR_ESTADO = caminhos.continuidade()
@@ -499,6 +500,37 @@ def sem_avanco(antes: dict[str, tuple], desde: datetime | None) -> list[str]:
     return parados
 
 
+def _bloco_tarefa(tarefa_id: str | None, fork: bool = False) -> str:
+    """Tarefa que parou, com a decisão e os subagentes (item 3.4)."""
+    tarefa = tarefas.ler(tarefa_id) if tarefas.valido(tarefa_id) else None
+    if not tarefa:
+        return ""
+    dec = tarefa.get("decisao") or {}
+    linhas = [
+        f"\n\nTarefa que parou: {tarefa['id']} ({tarefa.get('titulo') or 'sem título'}); especialista "
+        f"`{dec.get('especialista') or 'general-purpose'}`, modelo `{dec.get('modelo') or 'o mesmo'}`"
+        + (f", skill `{dec.get('skill')}`" if dec.get("skill") else "") + "."
+    ]
+    subagentes = [x for x in (tarefa.get("subagentes") or [])[-5:] if x.get("agent_id")]
+    if subagentes:
+        lista = "; ".join(
+            f"`{x['agent_id']}` ({x.get('agent_type') or '?'}, {x.get('modelo') or '?'}, {x.get('estado') or '?'})"
+            for x in subagentes
+        )
+        if fork:
+            # Fork: os subagentes são da sessão original; SendMessage não os alcança daqui.
+            linhas.append(
+                f"Subagentes da tarefa (na sessão original, não retomáveis daqui): {lista}. Abra um novo com o "
+                "mesmo especialista e modelo e passe o contexto."
+            )
+        else:
+            linhas.append(
+                f"Subagentes da tarefa: {lista}. Retome-os com SendMessage pelo agent_id antes de abrir outro."
+            )
+    linhas.append(f"Repasse `tarefa: {tarefa['id']}` a quem continuar o trabalho.")
+    return "\n".join(linhas)
+
+
 def _bloco_execucoes(execucoes: list[dict]) -> str:
     """Instrução explícita por execução pendente (caso de 10/12: só o último pedido seguiu)."""
     if not execucoes:
@@ -718,6 +750,9 @@ def registrar_limite(estado: dict, s: dict, cfg: dict, erro: str, texto: str | N
         # O trabalho que parou: a retomada reabre este especialista (defeito 1). Só o
         # despacho feito depois do último pedido do dono; um anterior é de outra tarefa.
         s["limite"]["despacho"] = dict(despacho)
+    tid = pausar_tarefa(s)
+    if tid:
+        s["limite"]["tarefa_id"] = tid
     s.setdefault("primeira_deteccao", None)
     s["primeira_deteccao"] = s["primeira_deteccao"] or iso(detectado)
     s["carencia_aplicada"] = False
@@ -1039,6 +1074,7 @@ def registrar_despacho(s: dict, entrada: dict) -> None:
     if despacho["agent_id"] is None:
         despacho["status"] = "iniciado"
     s["ultimo_despacho"] = despacho
+    ligar_a_tarefa(s, despacho)
     registrar_log(
         "despacho_registrado",
         sessao=curto(s["sid"]),
@@ -1046,6 +1082,61 @@ def registrar_despacho(s: dict, entrada: dict) -> None:
         subagent_type=despacho["subagent_type"],
         status=despacho["status"],
     )
+
+
+def tarefa_corrente_do_roteador(s: dict) -> str | None:
+    """Tarefa corrente da sessão no estado do roteador (só em sessão deste projeto)."""
+    if roteador is None or not no_projeto(_proj(s) or s.get("cwd")):
+        return None
+    try:
+        return roteador.tarefa_corrente(s.get("sid"))
+    except Exception:  # noqa: BLE001 - o gancho não pode falhar por causa disso
+        return None
+
+
+def ligar_a_tarefa(s: dict, despacho: dict) -> None:
+    """`PostToolUse` do Agent/Task: o `agentId` entra na tarefa corrente (item 3.3)."""
+    tid = tarefa_corrente_do_roteador(s)
+    if not tid:
+        return
+    try:
+        tarefas.ligar_subagente(
+            tid, despacho.get("agent_id"), despacho.get("subagent_type"), modelo=despacho.get("model"),
+            tool_use_id=despacho.get("tool_use_id"), estado=despacho.get("status"),
+        )
+    except (OSError, TimeoutError, ValueError):
+        return
+    if despacho.get("agent_id"):
+        registrar_log("subagente_ligado", sessao=curto(s.get("sid")), tarefa_id=tid, agent_id=despacho["agent_id"])
+
+
+def subagente_parou(s: dict, entrada: dict) -> None:
+    """`SubagentStop`: estado e resumo do subagente na tarefa dele (item 3.3)."""
+    agent_id = entrada.get("agent_id")
+    if not agent_id or roteador is None or not no_projeto(_proj(s) or s.get("cwd")):
+        return
+    try:
+        tid = tarefas.tarefa_do_subagente(agent_id, s.get("sid")) or tarefa_corrente_do_roteador(s)
+        if tid and tarefas.parar_subagente(tid, agent_id, str(entrada.get("last_assistant_message") or "")):
+            registrar_log("subagente_parado", sessao=curto(s.get("sid")), tarefa_id=tid, agent_id=agent_id)
+    except (OSError, TimeoutError, ValueError):
+        return
+
+
+def pausar_tarefa(s: dict) -> str | None:
+    """`StopFailure` por limite: a tarefa corrente vira `tarefa_no_limite` e `pausada_limite`."""
+    tid = tarefa_corrente_do_roteador(s)
+    if not tid or (tarefas.ler(tid) or {}).get("estado") in (None, *tarefas.FINAIS):
+        # Tarefa fechada (ou sumida) não volta a abrir por causa de um limite.
+        return None
+    s["tarefa_corrente"] = tid
+    s["tarefa_no_limite"] = tid
+    try:
+        tarefas.transicionar(tid, "pausada_limite", "pausada_limite")
+    except (OSError, TimeoutError, ValueError):
+        pass
+    registrar_log("tarefa_pausada_limite", sessao=curto(s.get("sid")), tarefa_id=tid)
+    return tid
 
 
 def _para_a_original(estado: dict, cfg: dict, sid: str, s: dict, ocupado: int = 0) -> str:
@@ -1177,6 +1268,8 @@ def ao_evento(entrada: dict) -> str:
         elif evento in ("PreToolUse", "PostToolUse"):
             if entrada.get("tool_name") in ("Agent", "Task"):
                 registrar_despacho(s, entrada)
+        elif evento == "SubagentStop":
+            subagente_parou(s, entrada)
         elif evento == "Notification":
             if (
                 entrada.get("notification_type") == "quota_auto_resume_fired"
@@ -1219,7 +1312,7 @@ def instrucao(
     explícita de reabrir o subagente, com confirmação pelo registro `retomada`.
     """
     limite = s.get("limite") or {}
-    bloco = _bloco_execucoes(execucoes or [])
+    bloco = _bloco_tarefa(limite.get("tarefa_id"), fork=bool(origem)) + _bloco_execucoes(execucoes or [])
     texto = (
         f"{MARCA} Retomada automática: esta sessão parou por {limite.get('erro', 'limite')} em "
         f"{hora_local(de_iso(limite.get('detectado_em')))} e o horário de retomada chegou "
@@ -1794,6 +1887,7 @@ def _voltar_para_limite(s: dict, cfg: dict, texto: str) -> None:
 # ------------------------------------------------------------ instalação
 EVENTOS_GANCHO = (
     "UserPromptSubmit", "SessionStart", "Stop", "StopFailure", "Notification", "PreToolUse", "PostToolUse",
+    "SubagentStop",
 )
 # Filtro de cada evento no registro (`matcher`); Pre/PostToolUse só interessam ao Agent/Task.
 MATCHERS_GANCHO = {

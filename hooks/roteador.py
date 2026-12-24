@@ -34,6 +34,7 @@ _INICIO = time.perf_counter()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import armazem  # noqa: E402 - mesmo diretório; só biblioteca padrão
 import caminhos  # noqa: E402
+import tarefas  # noqa: E402 - identidade de tarefa (fase 3)
 
 # Caminhos resolvidos a partir do script (ou do ambiente), nunca do CWD.
 # Variáveis e padrões em `caminhos.py`.
@@ -231,6 +232,8 @@ def registrar_sessao(registro: dict, status: str | None) -> None:
                 indicadas.append(registro["skill"])
         if registro.get("regras_injetadas"):
             estado["regras"] = {"modo": registro.get("modo"), "em": registro.get("horario")}
+        if tarefas.valido(registro.get("tarefa_id")):
+            estado["tarefa_corrente"] = registro["tarefa_id"]
 
     atualizar_sessao(registro.get("session_id"), mudar)
 
@@ -395,7 +398,9 @@ def _criterios_choice(itens: dict, limite: int = 400) -> dict:
     return {nome: (desc or nome)[:limite] for nome, desc in itens.items()}
 
 
-def montar_perguntas(cat: dict, elegiveis: dict, anterior: dict | None) -> dict:
+def montar_perguntas(
+    cat: dict, elegiveis: dict, anterior: dict | None, abertas: list[dict] | None = None
+) -> dict:
     perguntas = {
         "nivel": {
             "type": "choice",
@@ -481,6 +486,21 @@ def montar_perguntas(cat: dict, elegiveis: dict, anterior: dict | None) -> dict:
                 "making a small edit needs no skill: choose `nenhuma`."
             ),
             "criteria": criterios,
+        }
+    if abertas:
+        # Fase 3: a continuação vira a escolha entre as tarefas abertas da sessão.
+        criterios = {
+            a["id"]: f"{a.get('titulo') or ''} — {(tarefas.ler(a['id']) or {}).get('pedido', '')[:300]}"
+            for a in abertas
+        }
+        criterios["nova"] = "A new request, unrelated to the open tasks listed"
+        perguntas["tarefa"] = {
+            "type": "choice",
+            "instructions": (
+                "Which open task does `mensagem` continue or confirm (e.g. 'yes', 'go on', 'commit it', "
+                "an adjustment to that task)? Choose `nova` when it starts a new, unrelated subject."
+            ),
+            "criteria": _criterios_choice(criterios),
         }
     if anterior:
         perguntas["continuacao"] = {
@@ -767,7 +787,8 @@ REGRA_DELEGACAO = (
     "[delegação] Ao delegar: passe a mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) "
     "e o contexto necessário (arquivos citados, decisões recentes e regras de memória relevantes: "
     "gitflow, sem testes na máquina local, comentários pt-br, commits sem auto-referência, e a regra "
-    "do dono, de autonomia por pesquisa e conclusão só depois de conferir e revisar). Skills citadas "
+    "do dono, de autonomia por pesquisa e conclusão só depois de conferir e revisar) e a linha "
+    "`tarefa: T-…` da decisão, que o subagente usa em `execucao.py iniciar --tarefa T-…`. Skills citadas "
     "por uma skill ficam em `.context/skills/<slug>/SKILL.md`. Continuação: se já houver subagente da "
     "tarefa, continue com SendMessage em vez de abrir outro. Ao final: se o entregável for texto, "
     "entregue ao usuário o texto completo do subagente; se for código, responda com um resumo do que "
@@ -839,6 +860,8 @@ def contexto_para_claude(modo: str, d: dict, ja_indicada: bool, config: dict | N
     caminho = f".context/skills/{skill}/SKILL.md" if skill else None
     regra = _regra(config)
     if modo == "skills":
+        if d.get("tarefa_id"):
+            regra = f"[tarefa] {d['tarefa_id']} (use `--tarefa {d['tarefa_id']}` no `execucao.py iniciar`).\n{regra}"
         if not skill:
             return regra
         if ja_indicada:
@@ -855,7 +878,8 @@ def contexto_para_claude(modo: str, d: dict, ja_indicada: bool, config: dict | N
         "[roteador] Decisão para esta mensagem:",
         f"- nível: {d.get('nivel_final')} · modelo: {d.get('modelo')} · especialista: {d.get('especialista')}",
         f"- retomar: {'sim' if d.get('retomar') else 'não'} · entregável em texto: "
-        f"{'sim' if d.get('entregavel_texto') else 'não'}",
+        f"{'sim' if d.get('entregavel_texto') else 'não'}"
+        + (f" · tarefa: {d['tarefa_id']}" if d.get("tarefa_id") else ""),
         f"- skill: {skill or 'nenhuma'}",
     ]
     if d.get("falha"):
@@ -885,6 +909,10 @@ def contexto_para_claude(modo: str, d: dict, ja_indicada: bool, config: dict | N
         linhas.append(
             f"Instrua o subagente a ler e seguir `{caminho}` antes de começar; skills citadas por "
             "ela ficam em `.context/skills/<slug>/SKILL.md`."
+        )
+    if d.get("tarefa_id"):
+        linhas.append(
+            f"Repasse ao subagente `tarefa: {d['tarefa_id']}` (ele usa em `execucao.py iniciar --tarefa`)."
         )
     if d.get("retomar"):
         linhas.append(
@@ -934,13 +962,34 @@ def _nivel_do_modelo(config: dict, modelo: str | None) -> str | None:
     return None
 
 
-def decisao_de_continuidade(config: dict, anterior: dict | None, despacho: dict | None = None) -> dict:
+def decisao_de_continuidade(
+    config: dict, anterior: dict | None, despacho: dict | None = None, tarefa: dict | None = None
+) -> dict:
     """Decisão da retomada, sem consultar o Jev.
 
-    Prefere o último despacho de subagente antes do limite (`limite.despacho`, gravado
-    pela continuidade no `PostToolUse` do Agent): é o trabalho que parou. Sem ele, a
-    última decisão roteada da sessão (defeito 1 do plano 49).
+    Ordem: o último despacho de subagente antes do limite (`limite.despacho`, o
+    trabalho que parou), a decisão da tarefa gravada no limite (fase 3) e, sem
+    nenhum dos dois, a última decisão roteada da sessão (defeito 1 do plano 49).
     """
+    if tarefa is not None:
+        da_tarefa = anterior_da_tarefa(tarefa)
+        if da_tarefa.get("nivel_final") in _ORDEM or da_tarefa.get("especialista"):
+            anterior = dict(anterior or {}, **{k: v for k, v in da_tarefa.items() if v})
+        d = _decisao_de_continuidade(config, anterior, despacho)
+        d["tarefa_id"] = tarefa["id"]
+        d["tarefa_titulo"] = tarefa.get("titulo")
+        d["subagentes"] = [
+            {"agent_id": s.get("agent_id"), "agent_type": s.get("agent_type"), "estado": s.get("estado")}
+            for s in (tarefa.get("subagentes") or [])[-5:]
+            if s.get("agent_id")
+        ]
+        if d.get("herdou_de") != "despacho":
+            d["herdou_de"] = "tarefa"
+        return d
+    return _decisao_de_continuidade(config, anterior, despacho)
+
+
+def _decisao_de_continuidade(config: dict, anterior: dict | None, despacho: dict | None) -> dict:
     if despacho and despacho.get("subagent_type"):
         nivel = _nivel_do_modelo(config, despacho.get("model"))
         if nivel is None:
@@ -983,8 +1032,8 @@ def decisao_de_continuidade(config: dict, anterior: dict | None, despacho: dict 
     }
 
 
-def despacho_no_limite(session_id: str, origem: str | None) -> dict | None:
-    """Despacho de subagente gravado no limite da sessão (estado da continuidade).
+def limite_da_continuidade(session_id: str, origem: str | None) -> dict:
+    """`limite` gravado pela continuidade (despacho e tarefa que pararam), ou {}.
 
     Lê o JSON da continuidade sem importá-la (partida rápida); com `--fork-session`
     a sessão é nova e o limite está na original (`origem`).
@@ -992,22 +1041,48 @@ def despacho_no_limite(session_id: str, origem: str | None) -> dict | None:
     try:
         estado = json.loads((caminhos.continuidade() / "estado.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
+        return {}
     sessoes = estado.get("sessoes") if isinstance(estado, dict) else None
     if not isinstance(sessoes, dict):
-        return None
+        return {}
     for sid in (session_id, origem):
         s = sessoes.get(sid) if sid else None
-        despacho = ((s or {}).get("limite") or {}).get("despacho") if isinstance(s, dict) else None
-        if isinstance(despacho, dict) and despacho.get("subagent_type"):
-            return despacho
-    return None
+        limite = s.get("limite") if isinstance(s, dict) else None
+        if isinstance(limite, dict) and (limite.get("despacho") or limite.get("tarefa_id")):
+            return limite
+    return {}
+
+
+def despacho_no_limite(session_id: str, origem: str | None) -> dict | None:
+    """Despacho de subagente gravado no limite da sessão (compatibilidade com a fase 1)."""
+    despacho = limite_da_continuidade(session_id, origem).get("despacho")
+    return despacho if isinstance(despacho, dict) and despacho.get("subagent_type") else None
+
+
+def linha_tarefa_retomada(d: dict) -> str:
+    """Tarefa que parou e os subagentes dela, para a retomada continuar o trabalho certo."""
+    if not d.get("tarefa_id"):
+        return ""
+    texto = f"[tarefa] A retomada é da tarefa {d['tarefa_id']}"
+    if d.get("tarefa_titulo"):
+        texto += f" ({d['tarefa_titulo']})"
+    subagentes = d.get("subagentes") or []
+    if subagentes:
+        lista = ", ".join(f"`{s['agent_id']}` ({s.get('agent_type') or '?'})" for s in subagentes)
+        if d.get("fork"):
+            # Retomada em fork: os subagentes são da sessão original (SendMessage não os alcança).
+            texto += f". Subagentes dela, na sessão original: {lista}; abra um novo com o mesmo especialista"
+        else:
+            texto += f". Subagentes dela: {lista}; retome-os com SendMessage pelo agent_id antes de abrir outro"
+    return texto + "."
 
 
 def contexto_de_continuidade(modo: str, d: dict, config: dict | None = None) -> str:
+    tarefa = linha_tarefa_retomada(d)
     if modo == "on":
-        return contexto_para_claude("on", d, False, config) + "\n" + INSTRUCAO_RETOMADA
-    partes = []
+        partes_on = [contexto_para_claude("on", d, False, config), INSTRUCAO_RETOMADA]
+        return "\n".join(partes_on + ([tarefa] if tarefa else []))
+    partes = [tarefa] if tarefa else []
     if d.get("skill"):
         partes.append(
             f"[seletor de skill] Continue seguindo a skill `{d['skill']}` "
@@ -1087,21 +1162,32 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
         return base | {"atalho": "off"}, ""
 
     texto = prompt.strip()
+    corrente = tarefa_corrente(session_id)
     if texto.startswith(">>"):
-        return base | {"atalho": "direto"}, ""
+        # `>>` e `/comando` não passam pelo Jev, mas não trocam a tarefa (defeito 7).
+        return base | {"atalho": "direto", "tarefa_id": corrente}, ""
     if texto.startswith(MARCA_CONTINUIDADE):
         # Retomada automática (continuidade.py): não é pedido novo e não passa pelo
-        # Jev. Herda a última decisão da sessão sem limite de janela: um limite de
-        # uso costuma durar horas, mais que `janela_tarefa_anterior_min`. Com
-        # `--fork-session` a sessão é nova; a original vem no ambiente.
+        # Jev. Herda da tarefa gravada no limite (com o subagente que parou) ou, sem
+        # ela, da última decisão da sessão, sem limite de janela: um limite de uso
+        # costuma durar horas. Com `--fork-session` a sessão é nova; a original vem
+        # no ambiente.
         anterior = ler_ultima_decisao(session_id, so_roteadas=True) if session_id else None
         origem = os.environ.get("ROTEADOR_CONTINUIDADE_ORIGEM")
         if anterior is None and origem and origem != session_id:
             anterior = ler_ultima_decisao(origem, so_roteadas=True)
-        despacho = despacho_no_limite(session_id, origem)
-        d = decisao_de_continuidade(config, anterior, despacho)
+        limite = limite_da_continuidade(session_id, origem)
+        despacho = limite.get("despacho") if isinstance(limite.get("despacho"), dict) else None
+        tarefa = tarefas.ler(limite["tarefa_id"]) if tarefas.valido(limite.get("tarefa_id")) else None
+        if tarefa is None and corrente:
+            tarefa = tarefas.ler(corrente)
+        d = decisao_de_continuidade(config, anterior, despacho, tarefa)
+        if origem and origem != session_id:
+            d["fork"] = True
         registro = base | {"atalho": "continuidade", "jev_ms": None} | d
         registro["injetado"] = ("delegacao+" if modo == "on" else "") + "retomada+regra"
+        if tarefa is not None and not seco:
+            tarefas.tocar(tarefa["id"], session_id, evento="retomada")
         contexto = anexar_entrega_continua(contexto_de_continuidade(modo, d, config), d, registro, config)
         return registro, _com_regras_se_faltam(config, modo, session_id, registro, contexto)
     cat = catalogo()
@@ -1109,24 +1195,30 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
     if texto.startswith("/") or marcador:
         nome = marcador.group(1) if marcador else texto[1:].split(maxsplit=1)[0] if len(texto) > 1 else ""
         skill = nome if nome in cat["skills"] else None
-        return base | {"atalho": "comando", "comando": nome, "skill": skill,
+        return base | {"atalho": "comando", "comando": nome, "skill": skill, "tarefa_id": corrente,
                        "skill_motivo": "comando" if skill else None}, ""
 
+    texto, tarefa_forcada = ler_atalho_tarefa(texto)
     texto, nivel_forcado, skill_forcada = ler_atalhos(texto, config, cat["skills"])
-    atalho = "manual" if (nivel_forcado or skill_forcada) else None
+    atalho = "manual" if (nivel_forcado or skill_forcada or tarefa_forcada) else None
 
     fase = fase_ativa()
     fase_skill = config["fase_para_skill"].get(fase) if fase else None
 
-    anterior = ler_ultima_decisao(session_id) if session_id else None
-    if anterior:
-        try:
-            quando = datetime.fromisoformat(anterior["horario"])
-            janela = timedelta(minutes=config.get("janela_tarefa_anterior_min", 120))
-            if agora - quando > janela or anterior.get("atalho") in ("direto", "comando", "off"):
+    por_escolha = modo_tarefas(config) == "escolha"
+    abertas = tarefas.abertas(session_id) if por_escolha and not tarefa_forcada else []
+    anterior = None
+    if not por_escolha:
+        # Modo antigo (`tarefas.modo: "continuacao"`): sim/não contra a linha anterior.
+        anterior = ler_ultima_decisao(session_id) if session_id else None
+        if anterior:
+            try:
+                quando = datetime.fromisoformat(anterior["horario"])
+                janela = timedelta(minutes=config.get("janela_tarefa_anterior_min", 120))
+                if agora - quando > janela or anterior.get("atalho") in ("direto", "comando", "off"):
+                    anterior = None
+            except (KeyError, ValueError):
                 anterior = None
-        except (KeyError, ValueError):
-            anterior = None
 
     elegiveis = skills_elegiveis(config, cat["skills"])
     if skill_forcada or fase_skill:
@@ -1142,10 +1234,12 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
             "especialista": anterior.get("especialista"),
             "skill": anterior.get("skill"),
         }
-    perguntas = montar_perguntas(cat, elegiveis, anterior)
+    if abertas:
+        state["tarefas_abertas"] = [{"id": a["id"], "titulo": a.get("titulo")} for a in abertas]
+    perguntas = montar_perguntas(cat, elegiveis, anterior, abertas)
     if modo == "skills":
-        # Sem delegação: só a skill (e a continuação, para herdá-la).
-        perguntas = {k: v for k, v in perguntas.items() if k in ("skill", "continuacao")}
+        # Sem delegação: só a skill (e a tarefa/continuação, para herdá-la).
+        perguntas = {k: v for k, v in perguntas.items() if k in ("skill", "continuacao", "tarefa")}
 
     if not perguntas:
         respostas, jev_ms, falha = {}, None, None
@@ -1155,6 +1249,15 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
             falha = None
         except FalhaJev as exc:
             respostas, jev_ms, falha = {}, None, exc.motivo
+
+    # Tarefa da mensagem: atalho, escolha do Jev acima do limiar, ou nova.
+    escolha = escolher_tarefa(config, respostas, abertas, tarefa_forcada, corrente if falha else None)
+    if escolha["tarefa"] is not None and por_escolha:
+        anterior = anterior_da_tarefa(escolha["tarefa"])
+        # A escolha já passou do limiar: para a política, é continuação com a
+        # confiança da escolha (o atalho conta como certeza).
+        if isinstance(escolha.get("confianca"), (int, float)):
+            respostas = dict(respostas, continuacao={"noul": float(escolha["confianca"])})
 
     if falha:
         d = decisao_de_falha(config, falha, skill_forcada, fase_skill)
@@ -1184,6 +1287,9 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
         # Sem pergunta de nível no modo `skills`: nível e especialista seriam fictícios (N6).
         for chave in CAMPOS_SO_DO_MODO_ON:
             d.pop(chave, None)
+    if not por_escolha and escolha["tarefa"] is None and d.get("retomar") and corrente:
+        escolha = {"tarefa": tarefas.ler(corrente), "motivo": "continuacao", "confianca": d.get("continuacao")}
+    d.update(aplicar_tarefa(escolha, texto, session_id, d, seco))
     registro = base | {"atalho": atalho, "fase": fase, "jev_ms": jev_ms} | d
     registro["injetado"] = (
         "caminho" if d.get("skill") and not ja else "ja_indicada" if ja else "nada"
@@ -1193,6 +1299,92 @@ def processar(entrada: dict, config: dict, *, seco: bool = False) -> tuple[dict,
         registro["injetado"] = "delegacao+" + registro["injetado"]
     contexto = anexar_entrega_continua(contexto, d, registro, config)
     return registro, _com_regras_se_faltam(config, modo, session_id, registro, contexto)
+
+
+# ----------------------------------------------------------- tarefas (fase 3)
+_RE_ATALHO_TAREFA = re.compile(r"^\s*@(T-[A-Za-z0-9-]+)\b\s*")
+
+
+def modo_tarefas(config: dict) -> str:
+    """`tarefas.modo`: "escolha" (padrão, pergunta `tarefa`) ou "continuacao" (sim/não antigo)."""
+    return (config.get("tarefas") or {}).get("modo", "escolha")
+
+
+def tarefa_corrente(session_id: str | None) -> str | None:
+    tid = (ler_sessao(session_id) or {}).get("tarefa_corrente") if session_id else None
+    return tid if tarefas.valido(tid) else None
+
+
+def ler_atalho_tarefa(texto: str) -> tuple[str, str | None]:
+    """`@T-AAAAMMDD-NNNN` no início força a tarefa; devolve (texto sem o atalho, id)."""
+    m = _RE_ATALHO_TAREFA.match(texto)
+    if not m or not tarefas.valido(m.group(1)) or tarefas.ler(m.group(1)) is None:
+        return texto, None
+    return texto[m.end():].strip(), m.group(1)
+
+
+def escolher_tarefa(config: dict, respostas: dict, abertas: list[dict], forcada: str | None,
+                    em_falha: str | None) -> dict:
+    """Tarefa desta mensagem: {tarefa (dict|None = nova), motivo, confianca}.
+
+    Ordem (plano 49, 4.3): atalho `@T-…`; escolha do classificador entre as abertas
+    com confiança ≥ `limiares.tarefa_min` (0,6); abaixo disso, nova. Se o
+    classificador falhou, fica a tarefa corrente da sessão (não cria uma por falha).
+    """
+    if forcada:
+        return {"tarefa": tarefas.ler(forcada), "motivo": "atalho", "confianca": 1.0}
+    if em_falha:
+        tarefa = tarefas.ler(em_falha)
+        if tarefa is not None and tarefa.get("estado") not in tarefas.FINAIS:
+            return {"tarefa": tarefa, "motivo": "falha", "confianca": None}
+    r_tarefa = respostas.get("tarefa") or {}
+    escolhida = r_tarefa.get("choice")
+    conf = r_tarefa.get("confidence")
+    minimo = config["limiares"].get("tarefa_min", 0.6)
+    ids = {a["id"] for a in abertas}
+    if escolhida in ids and isinstance(conf, (int, float)) and conf >= minimo:
+        tarefa = tarefas.ler(escolhida)
+        if tarefa is not None:
+            return {"tarefa": tarefa, "motivo": "escolha", "confianca": conf}
+    return {"tarefa": None, "motivo": "nova", "confianca": conf if escolhida == "nova" else None}
+
+
+def anterior_da_tarefa(tarefa: dict) -> dict:
+    """A decisão gravada na tarefa, no formato de `anterior` que a política espera."""
+    dec = tarefa.get("decisao") or {}
+    return {
+        "nivel_final": dec.get("nivel"),
+        "especialista": dec.get("especialista"),
+        "skill": dec.get("skill"),
+        "mensagem": tarefa.get("titulo") or "",
+    }
+
+
+def decisao_da_tarefa(d: dict) -> dict:
+    """Resumo da decisão que fica na tarefa (seção 4.3 do plano 49)."""
+    entregavel = d.get("entregavel_texto")
+    return {k: v for k, v in {
+        "nivel": d.get("nivel_final"), "modelo": d.get("modelo"), "especialista": d.get("especialista"),
+        "skill": d.get("skill"),
+        "entregavel": None if entregavel is None else ("texto" if entregavel else "codigo"),
+    }.items() if v is not None}
+
+
+def aplicar_tarefa(escolha: dict, texto: str, session_id: str, d: dict, seco: bool) -> dict:
+    """Cria ou atualiza a tarefa da mensagem; devolve os campos `tarefa_*` do registro."""
+    tarefa = escolha.get("tarefa")
+    campos = {"tarefa_motivo": escolha.get("motivo"), "tarefa_confianca": escolha.get("confianca")}
+    if seco:
+        return campos | {"tarefa_id": tarefa["id"] if tarefa else None}
+    try:
+        if tarefa is not None:
+            tarefas.tocar(tarefa["id"], session_id, decisao_da_tarefa(d))
+            return campos | {"tarefa_id": tarefa["id"]}
+        nova = tarefas.criar(texto, session_id or None, decisao_da_tarefa(d))
+        return campos | {"tarefa_id": nova["id"], "tarefa_nova": True}
+    except (OSError, TimeoutError, ValueError):
+        # Sem tarefa por erro de disco: a decisão segue (o gancho não pode falhar por isso).
+        return campos | {"tarefa_id": None, "tarefa_falha": True}
 
 
 # Chaves que só existem quando o nível foi perguntado (modo `on`).
@@ -1250,6 +1442,28 @@ def status_linha(entrada: dict) -> str:
     return linha + ("\n" + extra if extra else "")
 
 
+def cli_tarefas(argv: list[str]) -> int:
+    """`--cli tarefas [listar [--todas] | mostrar <id> | fechar <id> [--abandonar]]`."""
+    acao = argv[0] if argv else "listar"
+    if acao == "listar":
+        itens = tarefas.listar(incluir_finais="--todas" in argv)
+        print("\n".join(tarefas.linha(i) for i in itens) if itens else "nenhuma tarefa aberta")
+        return 0
+    if acao in ("mostrar", "fechar") and len(argv) > 1:
+        tid = argv[1]
+        if tarefas.ler(tid) is None:
+            print(f"tarefa {tid} não existe", file=sys.stderr)
+            return 1
+        if acao == "fechar":
+            estado = "abandonada" if "--abandonar" in argv else "concluida"
+            tarefas.transicionar(tid, estado, f"fechada_{estado}")
+        print(json.dumps(tarefas.ler(tid), ensure_ascii=False, indent=2))
+        return 0
+    print("uso: roteador.py --cli tarefas [listar [--todas] | mostrar <id> | fechar <id> [--abandonar]]",
+          file=sys.stderr)
+    return 2
+
+
 def cli(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     config = carregar_config()
@@ -1262,6 +1476,8 @@ def cli(argv: list[str]) -> int:
             entrada = {}
         print(status_linha(entrada if isinstance(entrada, dict) else {}))
         return 0
+    if acao == "tarefas":
+        return cli_tarefas(argv[1:])
     if acao in MODOS:
         DIR_ESTADO.mkdir(parents=True, exist_ok=True)
         ARQ_MODO.write_text(acao + "\n", encoding="utf-8")
@@ -1280,7 +1496,7 @@ def cli(argv: list[str]) -> int:
 
 
 USO = (
-    "uso: roteador.py --cli on|skills|off|status|status-linha   "
+    "uso: roteador.py --cli on|skills|off|status|status-linha|tarefas   "
     "(sem argumentos: gancho UserPromptSubmit, JSON no stdin)"
 )
 

@@ -18,6 +18,11 @@ Comandos (no Windows, `py -3` no lugar de `python3`):
     python3 .claude/hooks/execucao.py verificar <slug>
     python3 .claude/hooks/execucao.py grupo <slug> <grupo> --especialista "..." --modelo opus
     python3 .claude/hooks/execucao.py retomada <slug> --especialista "..." --modelo opus [--sessao ...]
+    python3 .claude/hooks/execucao.py migrar-tarefas
+
+`iniciar --tarefa T-AAAAMMDD-NNNN` liga a execução à tarefa do roteador (plano 49,
+fase 3; opcional na transição). `migrar-tarefas` dá às execuções em aberto sem
+tarefa uma tarefa sintética `T-migr-<slug>` (idempotente).
 
 `passo` grava o passo concluído e calcula o próximo; chame logo depois de
 concluir cada passo e antes de começar o seguinte. `verificar` confere o estado
@@ -48,6 +53,7 @@ from pathlib import Path
 DIR_HOOKS = Path(__file__).resolve().parent
 sys.path.insert(0, str(DIR_HOOKS))
 import caminhos  # noqa: E402 - mesmo diretório; só biblioteca padrão
+import tarefas  # noqa: E402 - identidade de tarefa (fase 3)
 
 RAIZ = caminhos.raiz()  # smart-agent-config/ no monorepo de origem
 DIR_EXECUCAO = Path(os.getenv("ROTEADOR_EXECUCAO_DIR") or (caminhos.estado() / "execucao"))
@@ -257,6 +263,7 @@ def resumo_pendentes(limite: int | None = 5) -> str:
 def novo_estado(slug: str, pedido: str, branch: str, **extra) -> dict:
     return {
         "slug": slug,
+        "tarefa_id": extra.get("tarefa_id"),
         "pedido": mascarar(pedido or "")[:400],
         "session_id": extra.get("session_id"),
         "subagente": {
@@ -288,10 +295,50 @@ def iniciar(slug: str, pedido: str, branch: str, **extra) -> tuple[dict, bool]:
     existente = ler(slug)
     if existente is not None:
         return existente, False
+    tarefa_id = extra.get("tarefa_id")
+    if tarefa_id is not None and not tarefas.valido(tarefa_id):
+        raise ValueError(f"tarefa inválida: {tarefa_id!r} (formato T-AAAAMMDD-NNNN)")
     estado = novo_estado(slug, pedido, branch, **extra)
     gravar(estado)
-    registrar_log("iniciar", slug, branch=branch, pedido=estado["pedido"])
+    registrar_log("iniciar", slug, branch=branch, pedido=estado["pedido"], tarefa_id=tarefa_id)
+    if tarefa_id:
+        ligar_tarefa(tarefa_id, slug)
     return estado, True
+
+
+def ligar_tarefa(tarefa_id: str, slug: str) -> bool:
+    """A tarefa ganha `execucao_slug` (o caminho de volta da execução para a tarefa)."""
+    try:
+        return tarefas.definir_execucao(tarefa_id, slug) is not None
+    except (OSError, TimeoutError, ValueError):
+        return False
+
+
+# Situação da execução → estado da tarefa sintética da migração.
+_ESTADO_MIGRADO = {"em_andamento": "em_andamento", "bloqueado": "aguardando_dono", "aguardando_dono": "aguardando_dono"}
+
+
+def migrar_tarefas() -> list[tuple[str, str]]:
+    """Execuções em aberto sem `tarefa_id` ganham `T-migr-<slug>` (item 3.7). Devolve (slug, id)."""
+    migradas = []
+    for estado in pendentes():
+        slug = estado.get("slug")
+        if not slug or estado.get("tarefa_id") or not RE_SLUG.match(str(slug)):
+            continue
+        tid = f"T-migr-{slug}"
+        if tarefas.ler(tid) is None:
+            tarefas.criar(
+                str(estado.get("pedido") or slug), estado.get("session_id"),
+                {"especialista": (estado.get("subagente") or {}).get("tipo"),
+                 "modelo": (estado.get("subagente") or {}).get("modelo")},
+                tarefa_id=tid, estado=_ESTADO_MIGRADO.get(str(estado.get("situacao")), "aberta"),
+                execucao_slug=slug,
+            )
+        estado["tarefa_id"] = tid
+        gravar(estado)
+        registrar_log("tarefa_migrada", slug, tarefa_id=tid)
+        migradas.append((slug, tid))
+    return migradas
 
 
 def aplicar_passo(estado: dict, passo: str, **campos) -> dict:
@@ -511,6 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--subagente-id")
     p.add_argument("--session-id")
     p.add_argument("--base-sha")
+    p.add_argument("--tarefa", help="id da tarefa do roteador (T-AAAAMMDD-NNNN)")
 
     p = sub.add_parser("passo")
     p.add_argument("slug")
@@ -546,6 +594,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--modelo")
     p.add_argument("--subagente-id")
     p.add_argument("--sessao")
+    sub.add_parser("migrar-tarefas", help="dá T-migr-<slug> às execuções em aberto sem tarefa")
 
     args = parser.parse_args(argv)
     try:
@@ -553,7 +602,7 @@ def main(argv: list[str] | None = None) -> int:
             estado, criado = iniciar(
                 args.slug, args.pedido, args.branch, fase=args.fase, especialista=args.especialista,
                 modelo=args.modelo, subagente_id=args.subagente_id, session_id=args.session_id,
-                base_sha=args.base_sha,
+                base_sha=args.base_sha, tarefa_id=args.tarefa,
             )
             print("criado" if criado else "já existia (nada alterado)")
             _imprimir(estado)
@@ -573,6 +622,9 @@ def main(argv: list[str] | None = None) -> int:
                       "pare e relate ao dono com o log resumido e mascarado.", file=sys.stderr)
         elif args.comando == "status":
             _imprimir(ler(args.slug) if args.slug else listar())
+        elif args.comando == "migrar-tarefas":
+            migradas = migrar_tarefas()
+            print("\n".join(f"{slug} → {tid}" for slug, tid in migradas) or "nada a migrar")
         elif args.comando == "pendentes":
             texto = resumo_pendentes(limite=None)
             print(texto or "nenhuma execução pendente")
