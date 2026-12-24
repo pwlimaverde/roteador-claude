@@ -1,0 +1,20 @@
+[package]
+name = "roteador"
+description = "CLI do roteador: politica, tarefa, modo, status-linha, mascarar e versao."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "roteador"
+path = "src/main.rs"
+
+[dependencies]
+roteador-nucleo = { path = "../nucleo" }
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true
