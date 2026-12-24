@@ -2,12 +2,12 @@
 
 ## Estado em 2026-12-24 (branch `feature/hook-rust-completo`, mesclada na `dev`)
 
-O binário `roteador` faz **todo o `hook` em Rust**, sem chamar o motor Python: roteador
-(`UserPromptSubmit`) e continuidade (todos os outros eventos), além de `politica`,
-`tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `config migrar` e `versao`.
-Continuam delegados ao `python/entrada.py`, com o mesmo stdin, só **`verificar`** (o
-agendador da continuidade, que lança `claude -p`) e **`instalar`**. Nenhum dos dois roda
-no caminho do gancho.
+O binário `roteador` faz **todos os comandos em Rust**, sem chamar o motor Python: o
+`hook` (roteador no `UserPromptSubmit` e continuidade nos outros eventos), `verificar`
+(agendador da continuidade, que lança `claude -p`), `instalar`, `politica`, `tarefa`,
+`modo`, `status-linha`, `mascarar`, `execucao`, `config migrar` e `versao`. A tabela
+abaixo é a medição do `hook`; as provas de `verificar` e `instalar` estão em
+"H7 concluído".
 
 Paridade (binário de release, motor Python falso no lugar do real, de modo que qualquer
 delegação apareceria como diferença):
@@ -47,57 +47,36 @@ Binário de release glibc: 5,0 MB (o limite de 6 MB vale para o musl e é confer
 | H5 | Classificador: porta, `gravado`, `regras` e HTTP (`ureq` 3.6, rustls 0.23 com `ring`, `timeout_global`) | feito | `6659663` |
 | H6 | `UserPromptSubmit` inteiro: catálogo, perguntas, atalhos, política, tarefa, estado por sessão, `decisoes.jsonl`, contexto injetado, status | feito | `c0a4f50` |
 | H7 | `hook` sem delegação, `execucao`, `config migrar` | feito | `2cf034e`, `fe19934` (provas) |
-| H7 | `verificar` e `instalar` | **pendente** (delegados) | ver abaixo |
+| H7 | `verificar` e `instalar` | feito (nenhum comando delega) | ver "H7 concluído" |
 
 Os commits de H1 a H6 agrupam arquivos por passo; o `main.rs` que declara os módulos
 entra no commit de H7, então só a partir dele a árvore compila (D52).
 
-## O que falta do H7 (passos executáveis)
+## H7 concluído: `verificar` e `instalar` em Rust
 
-Nenhum dos dois está no caminho do gancho; o ganho é poder aposentar o Python (M5.6),
-não tempo de resposta.
+Nenhum comando delega mais ao Python: o `Delegado` saiu do `main.rs` (D55 a D59).
 
-### `verificar` (agendador da continuidade)
-
-Origem: `hooks/continuidade.py` 1368-1892 (`localizar_claude`, `executar_retomada`,
-`verificar`, `_verificar`, `_retomar_em_threads`, `_retomar_com_trava`, `_soltar_pid`,
-`retomar`, `ajustar_oom`, `lancar_trabalhador`, `unidade_systemd`, `modo_de_lancamento`,
-`_tratar`, `_apos_falha`, `_reagendar_encaminhamento`, `_voltar_para_limite`) e
-`python/entrada.py` `comando_verificar` (`--seco`, `--sessao`).
-
-1. Criar `rust/cli/src/verificador.rs` reaproveitando o que já existe em
-   `continuidade.rs` (estado travado, `registrar_log`, `processo_vivo`, sinais,
-   `devolver_pendentes`, `sessoes_a_sinalizar`, `instrucao`).
-2. Porta `Executor` para o `claude -p --resume`: adaptador real com
-   `std::process::Command` e prazo (`timeout_retomada_min`, matar o grupo ao vencer) e
-   adaptador falso que lê a resposta de um arquivo, como o executor falso dos testes
-   Python (`hooks/test_continuidade_retomada.py`).
-3. Trabalhador destacado: o próprio binário com `verificar --retomar <sid>`
-   (`setsid` via `std::os::unix::process::CommandExt::process_group(0)`; no Windows
-   `creation_flags` DETACHED|NEW_GROUP|NO_WINDOW), no máximo `max_retomadas_paralelas`
-   (padrão 2), PID gravado em `retomada_pid`, `oom_score_adj_trabalhador`.
-4. Trava global `TRAVA_VERIFICACAO` com espera 0 e trava por sessão `retomar-<sid>.lock`
-   (`armazem::travar`, já compatível com a `flock` do Python).
-5. Paridade: estender `ferramentas/paridade_arquivos.py` com casos de `verificar --seco`
-   e `verificar` com executor falso (estado em `limite` vencido, `retomando` com PID
-   morto, vagas esgotadas), comparando saída, `estado.json` e `log.jsonl` (normalizando
-   `em` e PIDs). Reescrever os cenários de `test_continuidade_retomada.py` como casos.
-6. Só então trocar o `ExecStart` do timer para `roteador verificar` (VPS, M5.5).
-
-### `instalar` (agendadores)
-
-Origem: `python/instalar.py` (165 linhas) e
-`python/roteador_motor/adaptadores/agendadores.py` (158 linhas: systemd, cron, schtasks).
-
-1. `rust/cli/src/instalar.rs`: mesmos argumentos (`--projeto`, `--agendador`, `--seco`,
-   etc.), gerando os mesmos arquivos de unit/timer, linha de cron e XML do schtasks.
-2. Paridade: instalação em diretório temporário (`HOME` e `CLAUDE_CONFIG_DIR`
-   falsos, `--seco` ou agendador falso que só grava os arquivos) com os dois motores e
-   comparação byte a byte, como em `hooks/test_fase4.py`.
-3. Nunca chamar `systemctl`/`crontab`/`schtasks` reais nos testes.
-
-Ao fechar os dois: tirar o `Delegado` do `main.rs` e o motor falso do CI passa a valer
-para a CLI inteira.
+- `verificar` (`rust/cli/src/verificador.rs`): seleção sob a trava global
+  (`verificar.lock`, espera 0), recuperação de `retomando` com PID morto ou vencido, vagas
+  (`max_retomadas_paralelas`), trabalhador destacado (o próprio binário com
+  `verificar --sessao <sid>`, PID em `retomada_pid`, `oom_score_adj_trabalhador`) ou
+  threads sob unit systemd com `KillMode` que mataria o filho, trava por sessão
+  (`retomar-<sid>.lock`), `claude -p --resume` pela porta `Executor` (real com prazo,
+  falso nos testes), relatório para a sessão original, sinal de despertar, reagendamento
+  de execuções não encaminhadas e volta para o limite com o reset do texto.
+- `instalar` (`rust/cli/src/instalar.rs`): projeto (`config.json`, `regras.md`,
+  `.gitignore`) e os três agendadores (unit + timer do systemd, crontab, XML UTF-16 do
+  schtasks), com `--aplicar` e `--remover-agendador`; o agendador grava o próprio binário.
+- Provas: `cargo test` (40, com executor falso: retomada ok, seco, limite de novo, prazo,
+  2 vagas e a 3ª esperando, trava global ocupada; executor real com prazo e captura);
+  `ferramentas/paridade_arquivos.py` 79/79 casos de gancho + 29/29 de `verificar` (18,
+  com um `claude` falso que grava argumentos, inclusive trabalhador destacado, fork com
+  relatório, execução não encaminhada, carência de sessão interativa, kill switch) e
+  `instalar` (11, sem `--aplicar`), concorrência 12/12; `paridade_cli.py` 43/43;
+  simulação do segundo projeto com o binário; `hook UserPromptSubmit` p50 6,5 ms.
+- Ganchos do plugin: `bin/roteador hook` quando o binário existe, Python como recuo (D60).
+  O timer segue em `entrada.py verificar` na observação; trocar para
+  `<plugin>/bin/roteador verificar` é um passo do M5.6.
 
 ## Critérios do fim do porte e próximos marcos
 
