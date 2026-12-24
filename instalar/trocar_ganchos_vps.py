@@ -271,7 +271,27 @@ def conferir_plugin(plugin: Path) -> str:
                            capture_output=True, text=True, timeout=30, check=False)
     if feito.returncode != 0:
         raise ErroTroca(f"entrada.py versao falhou: {feito.stderr.strip()[:300]}")
-    return feito.stdout.strip()
+    versao = feito.stdout.strip()
+    # Os ganchos do plugin preferem `bin/roteador` (motor Rust) e recuam para o Python sem
+    # ele. Binário presente e quebrado deixaria as sessões sem gancho: recusa a troca.
+    binario = binario_do_plugin(plugin)
+    if binario is not None:
+        feito = subprocess.run([str(binario), "versao"], capture_output=True, text=True, timeout=30, check=False)
+        if feito.returncode != 0:
+            raise ErroTroca(f"{binario} versao falhou: {feito.stderr.strip()[:300]}")
+        versao += f"; ganchos pelo binário {binario} ({feito.stdout.strip()})"
+    else:
+        versao += "; sem bin/roteador: ganchos pelo motor Python"
+    return versao
+
+
+def binario_do_plugin(plugin: Path) -> Path | None:
+    """`bin/roteador` (ou `.exe`) executável do plugin, que os ganchos usam quando existe."""
+    for nome in ("roteador", "roteador.exe"):
+        candidato = plugin / "bin" / nome
+        if candidato.is_file() and os.access(candidato, os.X_OK):
+            return candidato
+    return None
 
 
 def pasta_confiavel(claude_json: Path, projeto: Path) -> bool:
@@ -606,6 +626,9 @@ def status(a) -> int:
     if not a.sem_timer and a.unit.exists():
         exec_ = next((ln for ln in a.unit.read_text(encoding="utf-8").splitlines() if ln.startswith("ExecStart=")), "?")
         print(f"timer    {a.unit}: {exec_}")
+    binario = binario_do_plugin(a.plugin)
+    print(f"binário  {binario or a.plugin / 'bin' / 'roteador'}: "
+          f"{'presente (ganchos do plugin pelo Rust)' if binario else 'AUSENTE (ganchos do plugin pelo Python)'}")
     print(f"confiança da pasta: {'sim' if pasta_confiavel(a.claude_json, a.projeto) else 'NÃO'} ({a.claude_json})")
     print(f"kill switch: {'LIGADO' if kill_switch().exists() else 'desligado'} ({kill_switch()})")
     print(f"último backup: {ultimo_backup(a.backups) or 'nenhum'}")
