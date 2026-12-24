@@ -149,7 +149,7 @@ ganchos ativos e o settings global não podem mudar.
 - [x] README atualizado (layout, Rust, verificação, kill switch, estado) (8553180)
 - [x] CHANGELOG (8553180)
 - [ ] LICENSE — **pendente de decisão do dono** (licença não escolhida)
-- [ ] Revisão final do repositório inteiro (`code-review`)
+- [~] Revisão: `code-review` em cada fase e na migração, com todos os achados corrigidos antes do merge; **pendente:** uma passada única sobre o repositório inteiro (recomendada antes da primeira tag)
 - [x] Varredura de segredos e dados em `dev` 8f67cf6 (2026-12-24): `git grep` de padrões de chave vazio; `git ls-files` só com código e o corpus sintético mascarado (`corpus/exemplos.jsonl`)
 - [x] Varredura repetida no fechamento (136 arquivos): sem chave real (a única "chave privada" é o caso sintético `MIIabc` do teste de máscara), sem `.env`, `settings.local.json` nem estado de execução; nome da máquina tirado de um comentário herdado (`hooks/roteador.py:68`)
 - [~] Remoto e CI — remoto `origin` publicado (`main` e `dev`, privado); **pendente de CI:** primeira execução do `.github/workflows/ci.yml` no GitHub (musl, Windows, paridade)
