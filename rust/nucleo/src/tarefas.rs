@@ -59,17 +59,20 @@ pub fn valido(id: &str) -> bool {
         .is_some_and(|r| r.is_match(id))
 }
 
-/// Transições permitidas (ficar no mesmo estado sempre vale).
-pub fn pode_transicionar(de: Option<Estado>, para: Estado) -> bool {
+/// Transições permitidas a partir do estado gravado (texto bruto). Sem estado, ou o
+/// mesmo estado, sempre vale; um estado desconhecido não transiciona (como o
+/// `TRANSICOES.get(de, set())` do Python).
+pub fn pode_transicionar(de: Option<&str>, para: Estado) -> bool {
     use Estado::*;
     let Some(de) = de else { return true };
-    if de == para {
+    if de == para.nome() {
         return true;
     }
-    match de {
-        Concluida => matches!(para, EmAndamento | Abandonada),
-        Abandonada => matches!(para, EmAndamento | Concluida),
-        _ => true,
+    match Estado::de_nome(de) {
+        None => false,
+        Some(Concluida) => matches!(para, EmAndamento | Abandonada),
+        Some(Abandonada) => matches!(para, EmAndamento | Concluida),
+        Some(_) => true,
     }
 }
 
@@ -82,15 +85,40 @@ pub fn estado_efetivo(estado: Option<&str>, atualizada_em: Option<i64>, agora: i
     estado.into()
 }
 
+/// Separadores de linha do `str.splitlines()` do Python.
+fn separador_de_linha(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\x0b'
+            | '\x0c'
+            | '\x1c'
+            | '\x1d'
+            | '\x1e'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Espaço para o `str.strip()` e o `\s` do Python (inclui `\x1c`–`\x1f`, que o Rust não conta).
+fn espaco_python(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
 /// Primeira linha não vazia do pedido mascarado, cortada em 80 caracteres.
 pub fn titulo_de(pedido: &str) -> String {
     let mascarado = mascarar(pedido);
     let linha = mascarado
-        .lines()
-        .map(str::trim)
+        .split(separador_de_linha)
+        .map(|l| l.trim_matches(espaco_python))
         .find(|l| !l.is_empty())
         .unwrap_or("");
-    let linha = linha.split_whitespace().collect::<Vec<_>>().join(" ");
+    let linha = linha
+        .split(espaco_python)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     if linha.chars().count() <= LIMITE_TITULO {
         return linha;
     }
@@ -148,18 +176,15 @@ mod testes {
         assert!(valido("T-20261224-0001"));
         assert!(valido("T-migr-minha-feature"));
         assert!(!valido("T-1-2"));
-        assert!(!pode_transicionar(
-            Some(Estado::Concluida),
+        assert!(!pode_transicionar(Some("concluida"), Estado::PausadaLimite));
+        assert!(pode_transicionar(Some("concluida"), Estado::Abandonada));
+        assert!(pode_transicionar(
+            Some("em_andamento"),
             Estado::PausadaLimite
         ));
-        assert!(pode_transicionar(
-            Some(Estado::Concluida),
-            Estado::Abandonada
-        ));
-        assert!(pode_transicionar(
-            Some(Estado::EmAndamento),
-            Estado::PausadaLimite
-        ));
+        assert!(pode_transicionar(None, Estado::Concluida));
+        assert!(pode_transicionar(Some("concluida"), Estado::Concluida));
+        assert!(!pode_transicionar(Some("pausada"), Estado::Concluida));
     }
 
     #[test]
@@ -179,6 +204,8 @@ mod testes {
         // Palavras curtas: uma sequência longa sem espaço seria mascarada como token.
         assert_eq!(titulo_de(&"ab ".repeat(100)).chars().count(), LIMITE_TITULO);
         assert!(titulo_de(&"ab ".repeat(100)).ends_with('…'));
+        assert_eq!(titulo_de("corrige o bug\rdetalhes"), "corrige o bug");
+        assert_eq!(titulo_de("um\u{2028}dois"), "um");
     }
 
     #[test]

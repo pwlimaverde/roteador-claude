@@ -65,7 +65,11 @@ pub fn tem_gatilho(texto: &str, gatilhos: &[String]) -> bool {
             continue;
         }
         let curto = g.chars().count() <= TAMANHO_GATILHO_CURTO;
-        for (inicio, _) in baixo.match_indices(&g) {
+        // Todo início possível, inclusive ocorrências sobrepostas (o `re.search` do Python
+        // testa cada posição; `match_indices` pularia as sobrepostas).
+        let mut busca = 0;
+        while let Some(rel) = baixo[busca..].find(&g) {
+            let inicio = busca + rel;
             let antes_ok = baixo[..inicio]
                 .chars()
                 .next_back()
@@ -78,6 +82,8 @@ pub fn tem_gatilho(texto: &str, gatilhos: &[String]) -> bool {
             if antes_ok && depois_ok {
                 return true;
             }
+            // Avança um caractere (não um byte) a partir do início rejeitado.
+            busca = inicio + baixo[inicio..].chars().next().map_or(1, char::len_utf8);
         }
     }
     false
@@ -341,7 +347,7 @@ pub fn decidir(config: &Value, respostas: &Value, e: &Entrada<'_>) -> Map<String
 /// Decisão quando o classificador falhou.
 pub fn decisao_de_falha(
     config: &Value,
-    motivo: &str,
+    motivo: &Value,
     skill_forcada: Option<&str>,
     fase_skill: Option<&str>,
 ) -> Map<String, Value> {
@@ -357,7 +363,7 @@ pub fn decisao_de_falha(
         None => "falha",
     };
     let mut d = Map::new();
-    d.insert("falha".into(), json!(motivo));
+    d.insert("falha".into(), motivo.clone());
     d.insert("modelo".into(), modelo_do_nivel(config, &nivel));
     d.insert("nivel_final".into(), json!(nivel));
     d.insert("especialista".into(), json!("general-purpose"));
@@ -385,6 +391,13 @@ mod testes {
                                     "gatilhos": ["pr", "pull request"]}],
             "skill_para_especialista": {"code-review": "Code Reviewer"}
         })
+    }
+
+    #[test]
+    fn gatilho_com_ocorrencias_sobrepostas() {
+        // `zx-x-x`: a 1ª ocorrência de `x-x` é rejeitada (antes vem `z`); a sobreposta casa.
+        assert!(tem_gatilho("zx-x-x", &["x-x".to_string()]));
+        assert!(!tem_gatilho("zx-x", &["x-x".to_string()]));
     }
 
     #[test]
@@ -470,7 +483,7 @@ mod testes {
 
     #[test]
     fn falha() {
-        let d = decisao_de_falha(&config(), "timeout", None, Some("prevc-planning"));
+        let d = decisao_de_falha(&config(), &json!("timeout"), None, Some("prevc-planning"));
         assert_eq!(d["skill_motivo"], "fase");
         assert_eq!(d["modelo"], "sonnet");
         assert_eq!(nivel_do_modelo(&config(), Some("opus")), Some("dificil"));
