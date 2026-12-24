@@ -126,7 +126,7 @@ instalação, e uma tarefa roteada e retomada (simulada, sem Jev).
 - [x] Registro do resultado em `docs/simulacao-segundo-projeto.md` (d38b5d8, 5c344d4)
 - [x] Simulação no CI (job `plugin`)
 - [x] Revisão `code-review` (7 achados: 3 importantes, 4 menores) e correção de todos (5c344d4)
-- [ ] Merge na `dev`
+- [x] Merge na `dev` (d17c4b4)
 
 ## Migração do VPS (M5.5 / 4.7) — preparada, NÃO executada
 
