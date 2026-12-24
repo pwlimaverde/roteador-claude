@@ -56,7 +56,8 @@ def main() -> int:
         ("hook Stop", next(c for c in casos if c["tipo"] == "gancho"
                            and c["evento"].get("hook_event_name") == "Stop")),
     ]
-    motores = [("rust", [a.binario])]
+    # Caminho absoluto: o `hook` roda com `cwd` na pasta do projeto temporário.
+    motores = [("rust", [str(Path(a.binario).resolve())])]
     if a.python:
         motores.append(("python", corpus.MOTOR_PYTHON))
     for nome, base in motores:
