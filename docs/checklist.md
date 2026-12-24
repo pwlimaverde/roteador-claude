@@ -133,8 +133,12 @@ instalação, e uma tarefa roteada e retomada (simulada, sem Jev).
 Motivo: a troca mexe nos ganchos que atendem as sessões reais do dono; nesta etapa os
 ganchos ativos e o settings global não podem mudar.
 
-- [ ] Script de troca reversível (`instalar/trocar-ganchos-vps.sh`) com backup do settings, kill switch e modo seco
-- [ ] Checklist de validação pós-troca (`docs/migracao-vps.md`)
+- [x] Kill switch no gancho e no verificador (`ROTEADOR_DESLIGADO=1` ou `~/.claude/roteador-desligado`) (403f9f5)
+- [x] Script de troca reversível (`instalar/trocar-ganchos-vps.sh`): modo seco por padrão, backup com sha256 antes e depois, kill switch durante a troca, timer parado, restauração automática em erro, `--reverter` (settings local por chave, resto byte a byte) e `--status` (3c75320, 552e021, 274b5ae)
+- [x] Testes: `hooks/test_migracao.py` (26) e conferência com cópias dos arquivos reais num `CLAUDE_CONFIG_DIR` temporário, sem `systemctl` (274b5ae)
+- [x] Checklist de validação pós-troca e de reversão (`docs/migracao-vps.md`) (a9bd6f1, 274b5ae)
+- [x] Revisão `code-review` em duas passadas (10 + 9 achados) e correção de todos (552e021, 274b5ae)
+- [ ] **Pendente do dono:** commit no monorepo tirando `CwdChanged`/`FileChanged` de `smart-agent-config/.claude/settings.json` (o script recusa editar arquivo rastreado; o monorepo não pode mudar nesta etapa)
 - [ ] **Execução da troca — pendente de aprovação do dono**
 
 ## Fechamento
@@ -157,11 +161,11 @@ ganchos ativos e o settings global não podem mudar.
 ## Publicação (2026-12-24)
 
 - [x] Fases 5 e 6 e o Remote Control mesclados na `dev` e publicados em `origin/dev` (base conferida: 8f67cf6 + este commit)
-- [ ] **Em andamento, não publicado:** `feature/migracao-vps` (script reversível e checklist pós-troca), fora desta publicação
+- [x] `feature/migracao-vps` revisada e mesclada na `dev` (ver seção da migração)
 
 ## Estado em 2026-12-24 (fim da etapa)
 
-- [ ] **Pendente, não publicado:** `feature/migracao-vps` (a9bd6f1: kill switch, `trocar-ganchos-vps.sh`, testes em diretório temporário e `docs/migracao-vps.md`) ainda local, sem revisão final nem merge na `dev`
+- [x] `feature/migracao-vps` revisada (duas passadas) e mesclada na `dev`; troca NÃO executada
 - [ ] **Pendente:** porte do `hook` para Rust (roteador + continuidade com `ureq`), depois `execucao`, `verificar`, `config` e `instalar`; hoje delegados ao Python (D34, D35, D41). Plano: `feature/hook-rust` a partir da `dev`, paridade dos 62 casos de gancho do corpus em Rust puro e `paridade_cli.py`, medição p50 < 10 ms com `ferramentas/medir_partida.py`
 - [ ] **Pendente:** README, CHANGELOG e plano 49 deste repositório, a atualizar depois da migração e do porte
 - [ ] **Pendente do dono:** aceitar a confiança da pasta e reiniciar `claude-rc-roteador` (ver `docs/remote-control.md`)

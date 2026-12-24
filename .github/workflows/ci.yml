@@ -22,9 +22,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Sintaxe
-        run: python -m py_compile hooks/*.py python/*.py python/roteador_motor/*.py python/roteador_motor/*/*.py ferramentas/*.py
+        run: python -m py_compile hooks/*.py python/*.py python/roteador_motor/*.py python/roteador_motor/*/*.py ferramentas/*.py instalar/*.py
       - name: Checagem estática (pyflakes)
-        run: pipx run ruff==0.8.6 check --select F,E9 --target-version py310 hooks python ferramentas
+        run: pipx run ruff==0.8.6 check --select F,E9 --target-version py310 hooks python ferramentas instalar
       - name: Camadas (nucleo sem portas/adaptadores/E/S)
         run: python ferramentas/checar_camadas.py
       - name: Testes

@@ -138,7 +138,25 @@ def _ler_stdin() -> dict:
     return dados if isinstance(dados, dict) else {}
 
 
+ARQ_DESLIGADO = "roteador-desligado"
+
+
+def desligado() -> bool:
+    """Kill switch: `ROTEADOR_DESLIGADO=1` ou o arquivo `<CLAUDE_CONFIG_DIR ou ~/.claude>/roteador-desligado`.
+
+    Com ele, o gancho sai com 0 sem ler nem gravar nada e o verificador não retoma
+    sessões. Serve para a troca dos ganchos no VPS e para desligar tudo em segundos.
+    """
+    if (os.environ.get("ROTEADOR_DESLIGADO") or "").strip().lower() in ("1", "true", "sim", "on"):
+        return True
+    base = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    pasta = Path(base).expanduser() if base else Path.home() / ".claude"
+    return (pasta / ARQ_DESLIGADO).exists()
+
+
 def comando_hook() -> int:
+    if desligado():
+        return 0
     entrada = _ler_stdin()
     if not entrada.get("hook_event_name"):
         sys.stderr.write("uso: entrada.py hook < JSON do evento do Claude Code\n")
@@ -157,6 +175,9 @@ def comando_hook() -> int:
 
 
 def comando_verificar(argv: list[str]) -> int:
+    if desligado():
+        sys.stderr.write("roteador: desligado (kill switch); nada verificado\n")
+        return 0
     import continuidade
 
     if "--sessao" in argv:
@@ -210,6 +231,8 @@ USO = __doc__.split("\n\n")[1] if __doc__ else ""
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     comando = argv[0] if argv else ""
+    if comando == "hook" and desligado():
+        return 0
     # Gancho: nem a preparação nem o import podem derrubar a sessão.
     try:
         preparar_ambiente()
