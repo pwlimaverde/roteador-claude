@@ -46,12 +46,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DIR_HOOKS = Path(__file__).resolve().parent
-RAIZ = DIR_HOOKS.parent.parent  # smart-agent-config/
-DIR_EXECUCAO = Path(
-    os.getenv("ROTEADOR_EXECUCAO_DIR") or (DIR_HOOKS.parent / "roteador" / "execucao")
-)
-
 sys.path.insert(0, str(DIR_HOOKS))
+import caminhos  # noqa: E402 - mesmo diretório; só biblioteca padrão
+
+RAIZ = caminhos.raiz()  # smart-agent-config/ no monorepo de origem
+DIR_EXECUCAO = Path(os.getenv("ROTEADOR_EXECUCAO_DIR") or (caminhos.estado() / "execucao"))
+
 try:
     from roteador import mascarar
 except Exception:  # noqa: BLE001 - sem o roteador, máscara mínima

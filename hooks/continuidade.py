@@ -391,9 +391,12 @@ def _norm(cwd: str | None) -> str | None:
     return os.path.normcase(os.path.normpath(cwd)) if cwd else None
 
 
-# Raiz do repositório (pai de `smart-agent-config/`): só sessões abertas dentro
-# dele recebem a lista de execuções ponta a ponta, que é deste projeto.
-RAIZ_REPOSITORIO = DIR_HOOKS.parent.parent.parent
+# Raiz do repositório (pai de `smart-agent-config/` no monorepo de origem): só
+# sessões abertas dentro dela recebem a lista de execuções ponta a ponta, que é
+# deste projeto. `ROTEADOR_RAIZ_REPOSITORIO` muda (ver `caminhos.py`).
+import caminhos  # noqa: E402 - mesmo diretório (DIR_HOOKS já está no sys.path)
+
+RAIZ_REPOSITORIO = caminhos.raiz_repositorio()
 
 
 def execucoes_pendentes(cwd: str | None) -> str:

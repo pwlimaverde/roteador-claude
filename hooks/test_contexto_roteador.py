@@ -21,6 +21,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apoio_testes  # noqa: E402,F401 - isola caminhos e estado; antes dos módulos
 import roteador as r  # noqa: E402
 
 NIVEIS = {"simples": "haiku", "rotina": "sonnet", "dificil": "opus"}

@@ -30,18 +30,23 @@ from pathlib import Path
 
 _INICIO = time.perf_counter()
 
-# Caminhos resolvidos a partir do script, nunca do CWD.
-CLAUDE_DIR = Path(__file__).resolve().parent.parent
-RAIZ = CLAUDE_DIR.parent  # smart-agent-config/
-DIR_ESTADO = CLAUDE_DIR / "roteador"
-ARQ_CONFIG = CLAUDE_DIR / "roteador.config.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import caminhos  # noqa: E402 - mesmo diretório; só biblioteca padrão
+
+# Caminhos resolvidos a partir do script (ou do ambiente), nunca do CWD.
+# Variáveis e padrões em `caminhos.py`.
+CLAUDE_DIR = caminhos.home()
+RAIZ = caminhos.raiz()  # smart-agent-config/ no monorepo de origem
+DIR_ESTADO = caminhos.estado()
+ARQ_CONFIG = caminhos.config()
 ARQ_MODO = DIR_ESTADO / "modo"
 ARQ_LOG = DIR_ESTADO / "decisoes.jsonl"
 ARQ_STATUS = DIR_ESTADO / "status.txt"
 ARQ_CATALOGO = DIR_ESTADO / "catalogo.json"
-DIR_SKILLS = RAIZ / ".context" / "skills"
-DIR_AGENTES = RAIZ / ".context" / "agents"
-ARQ_WORKFLOW = RAIZ / ".context" / "workflow" / "status.yaml"
+DIR_CATALOGO = caminhos.catalogo()
+DIR_SKILLS = DIR_CATALOGO / "skills"
+DIR_AGENTES = DIR_CATALOGO / "agents"
+ARQ_WORKFLOW = DIR_CATALOGO / "workflow" / "status.yaml"
 MODOS = ("on", "skills", "off")
 
 # Máquina que escreve o status: o mesmo repositório roda no PC e no VPS, e o
@@ -237,7 +242,7 @@ def registrar(config: dict, decisao: dict) -> None:
 
 def texto_status(config: dict, decisao: dict | None, modo: str) -> str:
     aviso = ""
-    if (CLAUDE_DIR / "skills").exists() or (RAIZ / ".agents" / "skills").exists():
+    if (RAIZ / ".claude" / "skills").exists() or (RAIZ / ".agents" / "skills").exists():
         aviso = "⚠ skills duplicadas · "
     if modo == "off":
         return aviso + "roteador: off"

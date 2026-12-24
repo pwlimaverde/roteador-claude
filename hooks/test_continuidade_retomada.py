@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apoio_testes  # noqa: E402,F401 - isola caminhos e estado; antes dos módulos
 import continuidade as c  # noqa: E402
 import execucao as e  # noqa: E402
 import roteador as r  # noqa: E402
@@ -586,8 +587,9 @@ class SessaoAbertaEAcordada(_ComEstadoTemporario):
         self.assertEqual((proc.returncode, proc.stderr), (0, b""))
 
     def test_ganchos_registrados_no_settings_do_projeto(self):
-        settings = Path(c.__file__).resolve().parents[1] / "settings.json"
-        ganchos = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
+        # Registro de referência do settings do projeto (antes do plugin).
+        legado = Path(c.__file__).resolve().parents[1] / "modelos" / "settings.legado.json"
+        ganchos = json.loads(legado.read_text(encoding="utf-8"))["projeto"]["hooks"]
         [grupo] = ganchos["FileChanged"]
         self.assertNotIn("matcher", grupo)  # com matcher, o arquivo da sessão não casaria
         self.assertTrue(grupo["hooks"][0]["asyncRewake"])
