@@ -6,55 +6,65 @@ Claude Code, extraído do monorepo Smart Core Assistant v2
 
 ## O que é
 
-Um conjunto de ganchos (hooks) do Claude Code, em Python só com biblioteca padrão:
+Um plugin do Claude Code (`.claude-plugin/`) com um ponto de entrada único em Python
+só com biblioteca padrão. A cada mensagem, uma chamada ao classificador (TypeSafe/Jev)
+decide nível, modelo, especialista, skill e a tarefa (`T-AAAAMMDD-NNNN`); depois de um
+limite de uso, a continuidade retoma a sessão no ponto certo.
 
-| Arquivo | Papel |
+| Caminho | Papel |
 |---|---|
-| `hooks/roteador.py` | Gancho `UserPromptSubmit`: pergunta ao Jev (TypeSafe) nível, especialista e skill e injeta a decisão no contexto. Também `--cli on\|skills\|off\|status` |
-| `hooks/continuidade.py` | Ganchos `SessionStart`, `Stop`, `StopFailure`, `Notification`, `CwdChanged`, `FileChanged` e o verificador do agendador: retoma a sessão depois de limite de uso |
-| `hooks/execucao.py` | Estado da execução ponta a ponta (pedido → merge → deploy dev → relatório), usado pela retomada |
-| `hooks/avaliar_roteador.py` + `avaliar_casos.json` | Calibração do roteador em modo seco |
-| `hooks/validar_skills.py` | Valida a biblioteca de skills e a configuração do roteador |
-| `hooks/gerar_stubs_skills.py` | Gera os stubs de `.claude/commands/` das skills manuais |
-| `hooks/test_*.py` | Testes (unittest, sem rede) |
-| `config/roteador.config.json` | Limiares, níveis, pares de skills, texto do projeto. Sem segredo |
-| `commands/roteador.md` | Comando `/roteador` |
-| `docs/planejamento/49-plano-roteador-modular.md` | Plano de evolução (fases 1 a 6) |
-| `docs/tooling-roteador.md` | Trecho do `tooling.md` do monorepo sobre o roteador |
-| `docs/ganchos-registrados.md` | Como os ganchos estão registrados hoje no VPS |
-| `corpus/exemplos.jsonl` | 30 decisões reais anonimizadas (mensagem mascarada, sessão só como rótulo `s01`..`s30`, sem horário, modelo nem máquina) |
+| `.claude-plugin/plugin.json`, `marketplace.json` | Manifesto do plugin (`userConfig.chave_classificador`, sensível) e marketplace de um plugin só |
+| `hooks/hooks.json` | Todos os eventos apontam para `python/entrada.py hook` (`${CLAUDE_PLUGIN_ROOT}`) |
+| `python/entrada.py` | Ponto de entrada único: `hook`, `tarefa`, `modo`, `status-linha`, `verificar`, `execucao`, `instalar`, `config migrar`, `politica`, `versao` |
+| `python/instalar.py` | `roteador instalar`: prepara o projeto e o agendador da máquina |
+| `python/roteador_motor/` | Pacote em camadas: `nucleo/` (puro), `portas/` (contratos), `adaptadores/` (arquivos, catálogo, classificadores, agendadores), `extensoes/` (`prevc`, `execucao`, `entrega_continua`, `regras_projeto`) |
+| `hooks/*.py` | Aplicação em transição: `roteador.py`, `continuidade.py`, `execucao.py`, `tarefas.py` (usam o pacote; continuam executáveis no layout antigo) |
+| `hooks/test_*.py` | Testes (unittest, sem rede, sem tocar no estado da máquina) |
+| `commands/`, `skills/roteador-uso/` | `/roteador`, `/tarefas` e a skill de uso do coordenador |
+| `modelos/` | `config.json` (esquema v2), `regras.md`, modelos da continuidade e `legado/` (forma antiga dos ganchos) |
+| `config/roteador.config.json` | Configuração v1 do projeto de origem (referência e testes) |
+| `corpus/casos.json` | 100 casos sintéticos de contrato (política e ganchos), com a saída esperada |
+| `corpus/catalogo/` | Biblioteca sintética de skills e agentes para os testes |
+| `ferramentas/` | `corpus.py` (executor e paridade), `checar_camadas.py` |
+| `docs/` | Plano 49, checklist, decisões e o registro de como os ganchos estão hoje no VPS |
 
-A chave do classificador vem da variável de ambiente `TYPESAFE_API_KEY`. Nunca
-grave o valor em arquivo deste repositório.
+A chave do classificador vem de `TYPESAFE_API_KEY` ou do `userConfig` do plugin
+(cofre de credenciais do Claude Code). Nunca grave o valor em arquivo.
+
+## Instalação
+
+```bash
+claude plugin marketplace add <repositório deste plugin>
+claude plugin install roteador@roteador-claude --scope project
+python3 python/entrada.py instalar --projeto . [--agendador systemd|cron|schtasks [--aplicar]]
+```
+
+O estado do projeto fica em `.claude/roteador/` (só `config.json` e `regras.md` vão
+para o git) e o da continuidade em `~/.claude/roteador-continuidade/`. Depois de
+`claude plugin update`, rode o `instalar --agendador` de novo: o timer grava o caminho
+resolvido do plugin. Desligar: `/roteador off`.
+
+## Verificação
+
+```bash
+python3 -I -m unittest discover -s hooks -p 'test_*.py'   # testes
+python3 ferramentas/corpus.py conferir                     # corpus pelo ponto de entrada
+python3 ferramentas/checar_camadas.py                      # regra de dependência
+claude plugin validate --strict .                          # manifesto e marketplace
+```
 
 ## Estado atual
 
-- **Cópia fiel** do monorepo na `dev` em `73f9037c` (2026-12-24); o plano 49 veio da
-  cópia de trabalho, onde ainda não estava versionado. Nenhuma linha de código foi
-  alterada.
-- Os ganchos que rodam de verdade continuam sendo os do monorepo
-  (`smart-agent-config/.claude/hooks/`). Este repositório ainda **não** está ligado a
-  nenhum Claude Code.
-- Os testes estão em `hooks/` junto do código porque importam os módulos pelo
-  próprio diretório. **Ainda não rodam aqui sem ajuste**: o código procura a
-  configuração em `<pai de hooks>/roteador.config.json` (aqui ela está em
-  `config/`), a biblioteca de skills em `<raiz>/.context/` e o `settings.json` do
-  projeto em `<pai de hooks>/settings.json`. Desacoplar esses caminhos é o primeiro
-  trabalho da fase 1 (lista completa no histórico da extração, abaixo).
-
-## Instalação (futuro)
-
-O destino é um plugin do Claude Code (plano 49, seção 5.2):
-`claude plugin marketplace add <repo>` e
-`claude plugin install roteador@<marketplace> --scope project`, com o estado em
-`.claude/roteador/` (projeto) e `${CLAUDE_PLUGIN_DATA}` (máquina). Na fase 5 o
-motor vira um binário Rust `roteador`.
+- Fases 1 a 4 do plano 49 em Python, no repositório próprio; progresso em
+  `docs/checklist.md` e decisões em `docs/decisoes.md`.
+- Os ganchos que rodam de verdade no VPS continuam sendo os do monorepo; a troca
+  (`docs/migracao-vps.md`) aguarda aprovação do dono.
 
 ## Fluxo de trabalho
 
 - `main`: linha estável. `dev`: desenvolvimento. Branches `feature/*` a partir da `dev`.
 - Commits em pt-br (`feat:`, `fix:`, `docs:`, `chore:`), comentários em pt-br.
-- Ainda sem remoto e sem CI.
+- Ainda sem remoto: o CI (`.github/workflows/ci.yml`) roda quando houver.
 
 ## O que ficou de fora, de propósito
 
@@ -72,7 +82,7 @@ Extraído em 2026-12-24 a pedido do dono, para desenvolver o plano 49 fora do
 monorepo. O plano previa começar em `smart-agent-config/ferramentas/roteador/` e
 extrair só no segundo projeto (seção 5.1); a decisão do dono antecipou a extração.
 
-Pontos que ainda prendem o código ao layout do monorepo (alvo da fase 1/4):
+Pontos que prendiam o código ao layout do monorepo na extração (resolvidos nas fases 1 e 4 por `hooks/caminhos.py`, `python/entrada.py` e a configuração v2; mantidos como registro):
 
 - `hooks/roteador.py:34-44`: `CLAUDE_DIR` = pai de `hooks/`; config, estado
   (`roteador/`), skills, agentes e `status.yaml` derivados dele e de `RAIZ`.

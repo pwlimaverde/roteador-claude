@@ -588,7 +588,7 @@ class SessaoAbertaEAcordada(_ComEstadoTemporario):
 
     def test_ganchos_registrados_no_settings_do_projeto(self):
         # Registro de referência do settings do projeto (antes do plugin).
-        legado = Path(c.__file__).resolve().parents[1] / "modelos" / "settings.legado.json"
+        legado = Path(c.__file__).resolve().parents[1] / "modelos" / "legado" / "settings.json"
         ganchos = json.loads(legado.read_text(encoding="utf-8"))["projeto"]["hooks"]
         [grupo] = ganchos["FileChanged"]
         self.assertNotIn("matcher", grupo)  # com matcher, o arquivo da sessão não casaria

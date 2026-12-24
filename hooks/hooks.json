@@ -1,0 +1,119 @@
+{
+  "description": "Roteador: decisão por mensagem, tarefas e continuidade após limite de uso (ponto de entrada único).",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 12
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "quota_auto_resume_fired",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "FileChanged": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 15,
+            "asyncRewake": true
+          }
+        ]
+      }
+    ],
+    "CwdChanged": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v py >/dev/null 2>&1; then exec py -3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; else exec python3 \"${CLAUDE_PLUGIN_ROOT}/python/entrada.py\" hook; fi",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

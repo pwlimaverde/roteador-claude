@@ -1,0 +1,49 @@
+# CI do roteador (plano 49, seção 9). Pronto para quando o repositório tiver remoto.
+# O classificador nunca é chamado: as respostas ficam gravadas no corpus e não há chave no CI.
+name: ci
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Sintaxe
+        run: python -m py_compile hooks/*.py python/*.py python/roteador_motor/*.py python/roteador_motor/*/*.py ferramentas/*.py
+      - name: Checagem estática (pyflakes)
+        run: pipx run ruff==0.8.6 check --select F,E9 --target-version py310 hooks python ferramentas
+      - name: Camadas (nucleo sem portas/adaptadores/E/S)
+        run: python ferramentas/checar_camadas.py
+      - name: Testes
+        run: python -I -m unittest discover -s hooks -p 'test_*.py'
+      - name: Corpus pelo ponto de entrada
+        run: python ferramentas/corpus.py conferir
+
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validar plugin e marketplace (estrito)
+        run: npx --yes @anthropic-ai/claude-code plugin validate --strict .
+      - name: Instalação num projeto vazio
+        run: |
+          projeto="$(mktemp -d)"
+          python3 -I python/entrada.py instalar --projeto "$projeto"
+          test -f "$projeto/.claude/roteador/config.json"
+          test -f "$projeto/.claude/roteador/regras.md"

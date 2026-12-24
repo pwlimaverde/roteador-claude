@@ -49,26 +49,20 @@ from pathlib import Path
 
 DIR_HOOKS = Path(__file__).resolve().parent
 sys.path.insert(0, str(DIR_HOOKS))
+import caminhos  # noqa: E402 - põe o pacote `roteador_motor` no sys.path
+from roteador_motor.nucleo.interno import PREFIXOS_RETORNO_INTERNO  # noqa: E402
+from roteador_motor.nucleo.mascarar import mascarar  # noqa: E402
+
 try:
-    from roteador import MACHINE_PREFIX, PREFIXOS_RETORNO_INTERNO, mascarar
-except Exception:  # noqa: BLE001 - sem o roteador, segue com máscara mínima
+    from roteador import MACHINE_PREFIX
+except Exception:  # noqa: BLE001 - sem o roteador, a continuidade segue sozinha
     MACHINE_PREFIX = os.getenv("ROTEADOR_MACHINE") or "LOCAL"
     roteador = None
-    PREFIXOS_RETORNO_INTERNO = (
-        "<agent-message",
-        "<task-notification",
-        "[Subagent hand-back]",
-        "<cross-session-message",
-    )
-
-    def mascarar(texto: str) -> str:
-        return re.sub(r"\b[A-Za-z0-9_\-]{32,}\b", "<valor-longo>", texto)
 else:
     import roteador
 
 
 import armazem  # noqa: E402 - mesmo diretório (DIR_HOOKS já está no sys.path)
-import caminhos  # noqa: E402
 import tarefas  # noqa: E402 - identidade de tarefa (fase 3)
 
 DIR_CLAUDE_USUARIO = caminhos.claude_usuario()
@@ -2010,13 +2004,31 @@ def main() -> int:
     # Gancho: nunca pode travar nem derrubar a sessão.
     try:
         entrada = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")
+    except Exception:  # noqa: BLE001
+        return 0
+    codigo, saida, aviso = gancho(entrada if isinstance(entrada, dict) else {})
+    try:
+        if aviso:
+            sys.stderr.buffer.write(aviso.encode("utf-8"))
+            sys.stderr.buffer.flush()
+        if saida:
+            sys.stdout.buffer.write(json.dumps(saida, ensure_ascii=False).encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        pass
+    return codigo
+
+
+def gancho(entrada: dict) -> tuple[int, dict | None, str | None]:
+    """Trata um evento já lido: (código de saída, saída JSON ou None, texto do stderr ou None).
+
+    Código 2 só no `FileChanged` com despertar (contrato do `asyncRewake`: o
+    stderr acorda a sessão); em qualquer outro caso, 0.
+    """
+    try:
         contexto = ao_evento(entrada)
         evento = entrada.get("hook_event_name")
         if contexto and evento == "FileChanged":
-            # `asyncRewake`: a saída 2 acorda a sessão com o que está no stderr.
-            sys.stderr.buffer.write(contexto.encode("utf-8"))
-            sys.stderr.buffer.flush()
-            return 2
+            return 2, None, contexto
         especifico = {}
         if contexto and evento in ("UserPromptSubmit", "SessionStart"):
             especifico["additionalContext"] = contexto
@@ -2026,15 +2038,13 @@ def main() -> int:
             if vigiados:
                 especifico["watchPaths"] = vigiados
         if especifico:
-            saida = {"hookSpecificOutput": {"hookEventName": evento} | especifico}
-            sys.stdout.buffer.write(json.dumps(saida, ensure_ascii=False).encode("utf-8"))
+            return 0, {"hookSpecificOutput": {"hookEventName": evento} | especifico}, None
     except Exception as exc:  # noqa: BLE001
         try:
             registrar_log("erro_gancho", erro=type(exc).__name__)
         except Exception:  # noqa: BLE001
             pass
-    return 0
-
+    return 0, None, None
 
 if __name__ == "__main__":
     sys.exit(main())

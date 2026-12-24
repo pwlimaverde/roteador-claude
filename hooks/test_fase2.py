@@ -228,7 +228,7 @@ class RotacaoSobTrava(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "decisoes.jsonl"
             codigo = textwrap.dedent(f"""
-                import sys; sys.path.insert(0, {str(Path(armazem.__file__).parent)!r})
+                import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
                 import armazem; from pathlib import Path
                 for i in range(150):
                     armazem.acrescentar_jsonl(Path({str(log)!r}), {{"p": sys.argv[1], "i": i}}, max_bytes=10**9)

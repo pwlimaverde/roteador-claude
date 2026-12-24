@@ -1,0 +1,14 @@
+{
+  "name": "roteador-claude",
+  "description": "Marketplace de um plugin só: o roteador de modelo, tarefas e continuidade para o Claude Code.",
+  "owner": {
+    "name": "Mantenedores do roteador-claude"
+  },
+  "plugins": [
+    {
+      "name": "roteador",
+      "source": "./",
+      "description": "Escolhe modelo, especialista e skill de cada mensagem (uma chamada ao classificador), dá identidade às tarefas e retoma sessões paradas por limite de uso."
+    }
+  ]
+}
