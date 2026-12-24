@@ -129,6 +129,8 @@ def montar_projeto(base: Path, caso: dict) -> dict:
         "ROTEADOR_MACHINE": "TESTE",
         "ROTEADOR_CONTINUIDADE_CLAUDE": str(base / "claude-inexistente"),
         **({"ROTEADOR_CONTINUIDADE_ORIGEM": antes["origem"]} if antes.get("origem") else {}),
+        # Motor Rust fora de `<plugin>/bin`: onde está o motor Python para os comandos delegados.
+        **{k: os.environ[k] for k in ("ROTEADOR_PYTHON_ENTRADA", "ROTEADOR_PYTHON") if os.environ.get(k)},
     }
 
 
