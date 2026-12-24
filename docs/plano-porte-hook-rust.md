@@ -4,7 +4,7 @@ Estado em 2026-12-24: o binário `roteador` faz em Rust `politica`, `tarefa`, `m
 `status-linha`, `mascarar` e `versao`. No `hook`, faz em Rust só o que não tem efeito
 colateral: kill switch, evento sem nome e evento fora da lista. Esses casos medem
 p50 2,1 ms, contra 45,7 ms no Python, e os 2 casos de corpus correspondentes passam
-sem o motor Python. Todo o resto do `hook`, além de `execucao`, `verificar`, `config` e
+sem o motor Python (o CI prova com um motor Python falso que denunciaria a delegação). Todo o resto do `hook`, além de `execucao`, `verificar`, `config` e
 `instalar`, vai para o `python/entrada.py`, que recebe o mesmo stdin.
 
 ## Por que não coube nesta etapa
