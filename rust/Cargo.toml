@@ -1,0 +1,35 @@
+# Motor do roteador em Rust (plano 49, fase 5). Lê e grava os mesmos arquivos e o
+# mesmo JSON do Python; a paridade é conferida pelo corpus (`ferramentas/corpus.py`).
+[workspace]
+members = ["nucleo", "cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.5.0"
+edition = "2021"
+# `std::fs::File::lock`/`try_lock` estabilizados no Rust 1.89.
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+# `preserve_order`: a ordem das chaves do JSON decide empates, como no `sorted` estável do Python.
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+regex = { version = "1.12.3", default-features = false, features = ["std", "unicode", "perf"] }
+thiserror = "2.0.18"
+clap = { version = "4", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
