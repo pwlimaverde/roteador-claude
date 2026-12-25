@@ -49,6 +49,8 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
 - `skills_manuais`, o nome mais antigo de `skills_com_stub`, era ignorada na leitura da configuração v1.
 - A continuidade usa o projeto em que cada sessão nasceu: o verificador de um projeto (ou o timer, sem
   projeto) passava os próprios caminhos à sessão retomada de outro.
+- Windows, ou projeto aberto por link simbólico: nenhuma sessão era reconhecida como do projeto, e as regras
+  do início, as tarefas e as execuções da continuidade ficavam de fora.
 - `/roteador` e `/tarefas` depois de um `cd` valiam para a subpasta, não para o projeto.
 - Entrega contínua ignorava a skill em `.claude/skills`.
 - `troca --reverter` e `--status` levam em conta o drop-in do timer.

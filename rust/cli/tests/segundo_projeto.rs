@@ -343,3 +343,22 @@ fn regras_valem_sem_arquivo_de_configuracao() {
     assert_eq!(rc, 0);
     assert!(saida.contains("[regra] só do projeto"), "{saida}");
 }
+
+/// Projeto aberto por um link: o Claude Code informa o caminho do link, o motor resolve o real.
+#[cfg(unix)]
+#[test]
+fn projeto_aberto_por_link_recebe_as_regras() {
+    let temp = Temporario::novo("roteador-link-").unwrap();
+    let real = temp.0.join("real");
+    escrever(
+        &real.join(".claude/roteador/regras.md"),
+        "[regra] pelo link\n",
+    );
+    let proj = temp.0.join("link");
+    std::os::unix::fs::symlink(&real, &proj).unwrap();
+    let amb = Ambiente { temp, proj };
+    let evento = json!({"hook_event_name": "SessionStart", "source": "startup",
+        "session_id": "s", "cwd": amb.proj.display().to_string()});
+    let (_, saida) = amb.cli(&["hook"], &evento.to_string());
+    assert!(saida.contains("[regra] pelo link"), "{saida}");
+}

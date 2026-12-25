@@ -1784,6 +1784,7 @@ pub fn comando(c: &Caminhos, args: &[String], desligado: bool) -> i32 {
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod testes {
     use super::*;
+    use crate::caminhos::exibir;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Executor falso: devolve a resposta configurada e conta as chamadas.
@@ -1886,7 +1887,7 @@ mod testes {
             "{texto}"
         );
         assert!(texto.contains(&format!("`{exec} verificar <slug>`")));
-        assert!(exec.contains(&format!("--projeto {}", c.projeto.display())));
+        assert!(exec.contains(&format!("--projeto {}", exibir(&c.projeto))));
         // Nada de interpretador na frente do binário.
         assert!(texto.contains(&format!("seja `{exec} ")), "{texto}");
         let _ = std::fs::remove_dir_all(&base);
@@ -1948,7 +1949,7 @@ mod testes {
         let instrucao = falso.ultimo.lock().unwrap().last().unwrap().clone();
         assert!(instrucao.contains("minha-tarefa"), "{instrucao}");
         assert!(
-            instrucao.contains(&format!("--projeto {}", outro.display())),
+            instrucao.contains(&format!("--projeto {}", exibir(&outro))),
             "{instrucao}"
         );
         let _ = std::fs::remove_dir_all(&base);

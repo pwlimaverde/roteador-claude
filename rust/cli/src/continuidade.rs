@@ -6,7 +6,7 @@
 //! agendador (`verificar`) fica em `verificador.rs`, sobre este mesmo estado.
 
 use crate::armazem::{acrescentar_linha, gravar_atomico, nome_do_erro, travar};
-use crate::caminhos::Caminhos;
+use crate::caminhos::{real, Caminhos};
 use crate::relogio::{agora, hora_local, reset_do_texto};
 use crate::{execucao, roteador, tarefas};
 use roteador_nucleo::formato;
@@ -479,12 +479,13 @@ impl<'a> Continuidade<'a> {
 
     // ------------------------------------------------------------ projeto
     pub(crate) fn no_projeto(&self, cwd: &Value) -> bool {
-        let (Some(alvo), Some(raiz)) = (
-            norm(cwd),
-            norm(&json!(self.c.raiz_repositorio.to_string_lossy())),
-        ) else {
+        let Some(cwd) = texto_cheio(cwd) else {
             return false;
         };
+        // Os dois lados pelo caminho real: um pode vir por link ou nome curto do Windows.
+        let normal = |p: &Path| normpath(&real(p).to_string_lossy());
+        let alvo = normal(Path::new(cwd));
+        let raiz = normal(&self.c.raiz_repositorio);
         alvo == raiz || alvo.starts_with(&format!("{raiz}{SEP}"))
     }
 

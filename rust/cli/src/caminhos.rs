@@ -78,9 +78,25 @@ fn executavel() -> String {
         .unwrap_or_else(|_| "roteador".into())
 }
 
+/// Caminho real (links e nomes curtos resolvidos); o próprio, se não existir. No Windows o
+/// `canonicalize` devolve o prefixo `\\?\`, que nunca casa com o `C:\...` do Claude Code.
+pub fn real(p: &Path) -> PathBuf {
+    let Ok(real) = p.canonicalize() else {
+        return p.to_path_buf();
+    };
+    match real.to_str().and_then(|t| t.strip_prefix(r"\\?\")) {
+        // `\\?\UNC\servidor\pasta` só é equivalente a `\\servidor\pasta`.
+        Some(resto) => match resto.strip_prefix(r"UNC\") {
+            Some(rede) => PathBuf::from(format!(r"\\{rede}")),
+            None => PathBuf::from(resto),
+        },
+        None => real,
+    }
+}
+
 /// Caminho para textos e comandos: sem o prefixo `\\?\` do Windows e, lá, com `/` (que o Git
 /// Bash e o PowerShell aceitam sem escape).
-fn exibir(p: &Path) -> String {
+pub fn exibir(p: &Path) -> String {
     let texto = p.to_string_lossy().into_owned();
     if cfg!(windows) {
         texto.trim_start_matches(r"\\?\").replace('\\', "/")
@@ -206,7 +222,7 @@ fn projeto_de(pasta: &Path, usuario: &Path) -> Option<PathBuf> {
         .ancestors()
         .find(|p| {
             let claude = p.join(".claude");
-            claude != usuario && claude.join("roteador").is_dir()
+            claude.join("roteador").is_dir() && real(&claude) != real(usuario)
         })
         .map(Path::to_path_buf)
 }
@@ -227,7 +243,7 @@ pub fn resolver_em(projeto: Option<PathBuf>) -> Caminhos {
 /// Caminhos de `projeto`; cada variável vale por si, e o estado padrão é sempre
 /// `<projeto>/.claude/roteador`, mesmo com `ROTEADOR_HOME`.
 fn montar(projeto: PathBuf, var: &dyn Fn(&str) -> Option<PathBuf>) -> Caminhos {
-    let projeto = projeto.canonicalize().unwrap_or(projeto);
+    let projeto = real(&projeto);
     let home = var("ROTEADOR_HOME").unwrap_or_else(|| projeto.join(".claude"));
     let estado = var("ROTEADOR_ESTADO").unwrap_or_else(|| projeto.join(".claude").join("roteador"));
     let config = var("ROTEADOR_CONFIG").or_else(|| {
