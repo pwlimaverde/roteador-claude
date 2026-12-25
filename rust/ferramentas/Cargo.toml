@@ -1,0 +1,19 @@
+# Ferramentas de desenvolvimento do roteador (não vão para o plugin): corpus de contrato,
+# medição de partida e troca dos ganchos do VPS. Substituem os scripts Python antigos.
+[package]
+name = "roteador-ferramentas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+regex.workspace = true
+serde.workspace = true
+clap.workspace = true
+jiff.workspace = true
+sha2 = "0.11"
+
+[lints]
+workspace = true

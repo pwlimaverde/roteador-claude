@@ -1,4 +1,4 @@
-# CI do roteador (plano 49, seção 9).
+# CI do roteador (plano 49, seção 9), só em Rust.
 # O classificador nunca é chamado: as respostas ficam gravadas no corpus e não há chave no CI.
 name: ci
 
@@ -11,45 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  python:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python: ["3.10", "3.12"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Sintaxe
-        run: python -m py_compile hooks/*.py python/*.py python/roteador_motor/*.py python/roteador_motor/*/*.py ferramentas/*.py instalar/*.py
-      - name: Checagem estática (pyflakes)
-        run: pipx run ruff==0.8.6 check --select F,E9 --target-version py310 hooks python ferramentas instalar
-      - name: Camadas (nucleo sem portas/adaptadores/E/S)
-        run: python ferramentas/checar_camadas.py
-      - name: Testes
-        run: python -I -m unittest discover -s hooks -p 'test_*.py'
-      - name: Corpus pelo ponto de entrada
-        run: python ferramentas/corpus.py conferir
-
-  plugin:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Validar plugin e marketplace (estrito)
-        run: npx --yes @anthropic-ai/claude-code plugin validate --strict .
-      - name: Instalação num projeto vazio
-        run: |
-          projeto="$(mktemp -d)"
-          python3 -I python/entrada.py instalar --projeto "$projeto"
-          test -f "$projeto/.claude/roteador/config.json"
-          test -f "$projeto/.claude/roteador/regras.md"
-      - name: Segundo projeto simulado (instalar, rotear e retomar uma tarefa)
-        run: bash ferramentas/simular_segundo_projeto.sh
-
+  # Formatação, lints e testes. Inclui o corpus de contrato (`corpus/casos.json` contra o binário
+  # de debug), a biblioteca de skills, a instalação num projeto novo e a simulação do segundo projeto.
   rust:
     runs-on: ubuntu-latest
     defaults:
@@ -61,45 +24,39 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Formatação
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Testes
-        run: cargo test
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Testes (inclui corpus, biblioteca e segundo projeto)
+        run: cargo test --workspace
 
-  # M5.3 e porte H1–H7: Python e Rust sobre o mesmo corpus. Todos os comandos são em Rust
-  # (nenhum delega); o motor Python falso fica como guarda contra uma delegação nova.
-  paridade:
+  # Corpus e kill switch com o binário de release, como o plugin usa.
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build
-        run: cargo build --release --manifest-path rust/Cargo.toml
-      - name: Corpus (Python)
-        run: python ferramentas/corpus.py conferir
-      - name: Corpus (Rust, sem delegar ao Python)
-        run: |
-          falso="$RUNNER_TEMP/entrada_falsa.py"
-          printf 'print("{\\"delegado\\": true}")\n' > "$falso"
-          export ROTEADOR_PYTHON_ENTRADA="$falso"
-          python ferramentas/corpus.py conferir --motor "$PWD/rust/target/release/roteador"
+      - name: Build de release
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml
+      - name: Corpus com o binário de release
+        run: cargo run --release --locked --manifest-path rust/Cargo.toml -p roteador-ferramentas -- corpus conferir --motor "$PWD/rust/target/release/roteador"
       - name: Kill switch
         run: |
           saida="$(echo '{"hook_event_name":"SessionStart","session_id":"x"}' | ROTEADOR_DESLIGADO=1 rust/target/release/roteador hook)"
           test -z "$saida"
-      - name: Paridade de arquivos (hook, verificar e instalar, byte a byte) e concorrência na mesma trava
-        # O binário vai para `bin/`, como no plugin: o `instalar` lê `modelos/` da raiz do plugin.
-        run: |
-          mkdir -p bin && cp rust/target/release/roteador bin/roteador
-          python ferramentas/paridade_arquivos.py "$PWD/bin/roteador" --concorrencia 12
-      - name: Paridade da CLI (tarefa, modo, status-linha, mascarar, falha, execucao, config)
-        run: python ferramentas/paridade_cli.py "$PWD/rust/target/release/roteador"
 
-  # M5.4: binários estáticos para Linux (musl) e Windows (msvc), com tamanho e partida.
+  # O plugin: manifesto válido e estrito. O binário não é versionado (vem do build).
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validar plugin e marketplace (estrito)
+        run: npx --yes @anthropic-ai/claude-code plugin validate --strict .
+
+  # Binários estáticos para Linux (musl) e Windows (msvc), com tamanho e partida.
   binarios:
     strategy:
       fail-fast: false
@@ -117,9 +74,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.alvo }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Ferramentas musl
         if: matrix.alvo == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -133,7 +87,7 @@ jobs:
           tamanho=$(wc -c < "$b")
           echo "tamanho: $tamanho bytes"
           test "$tamanho" -lt 6291456
-          python ferramentas/medir_partida.py "$b"
+          cargo run --release --locked --manifest-path rust/Cargo.toml -p roteador-ferramentas --target ${{ matrix.alvo }} -- medir "$PWD/$b"
       - uses: actions/upload-artifact@v4
         with:
           name: roteador-${{ matrix.alvo }}

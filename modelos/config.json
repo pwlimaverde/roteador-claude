@@ -48,6 +48,7 @@
   "janela_tarefa_anterior_min": 120,
   "log_max_bytes": 5242880,
   "catalogo": {
+    "pasta": ".context/skills",
     "fontes": [
       "dotcontext",
       "claude"

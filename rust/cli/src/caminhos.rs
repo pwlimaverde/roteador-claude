@@ -93,8 +93,17 @@ impl Caminhos {
 ///
 /// No Linux o `current_exe` segue links; se `bin/roteador` for um link para outro
 /// lugar (ex.: `rust/target/release`), a raiz certa vem do caminho de invocação.
-/// Vale a primeira candidata que tem `hooks/execucao.py`; sem nenhuma, a do executável.
+/// Vale a primeira candidata que tem `.claude-plugin/plugin.json`; sem nenhuma, a do executável.
 pub fn raiz_plugin() -> Option<PathBuf> {
+    // Declarada pelo Claude Code (`CLAUDE_PLUGIN_ROOT`) ou pelo usuário (`ROTEADOR_PLUGIN`).
+    // Vale só se tiver o marcador do plugin; senão cai na descoberta pelo caminho do binário.
+    let declarada = ["CLAUDE_PLUGIN_ROOT", "ROTEADOR_PLUGIN"]
+        .iter()
+        .filter_map(|v| var(v))
+        .find(|r| r.join(".claude-plugin").join("plugin.json").is_file());
+    if declarada.is_some() {
+        return declarada;
+    }
     let do_exe = env::current_exe()
         .ok()
         .and_then(|e| Some(e.parent()?.parent()?.to_path_buf()));
@@ -110,7 +119,7 @@ pub fn raiz_plugin() -> Option<PathBuf> {
         };
         Some(a.parent()?.parent()?.to_path_buf())
     });
-    let eh_plugin = |r: &PathBuf| r.join("hooks").join("execucao.py").is_file();
+    let eh_plugin = |r: &PathBuf| r.join(".claude-plugin").join("plugin.json").is_file();
     match (do_exe, da_invocacao) {
         (Some(e), _) if eh_plugin(&e) => Some(e),
         (_, Some(i)) if eh_plugin(&i) => Some(i),

@@ -1,6 +1,6 @@
 //! Estado da execução ponta a ponta de cada tarefa (pedido → merge na dev → relatório).
 //!
-//! Port de `hooks/execucao.py`: um JSON por execução em `<estado>/execucao/<slug>.json`
+//! Estado da execução ponta a ponta: um JSON por execução em `<estado>/execucao/<slug>.json`
 //! (ou `ROTEADOR_EXECUCAO_DIR`), histórico em `log.jsonl` na mesma pasta, gravação atômica
 //! com recuo 2. A leitura (`resumo_pendentes`, `ativas`) serve ao gancho; o comando
 //! `roteador execucao ...` tem os mesmos subcomandos e a mesma saída do Python.
@@ -202,8 +202,9 @@ pub fn resumo_pendentes(dir: &Path, limite: Option<usize>) -> String {
             .collect();
         blocos.push(format!(
             "[execução] Tarefas ponta a ponta em andamento (plano 41 §12). Antes de agir, rode \
-             `python3 .claude/hooks/execucao.py verificar <slug>` e continue do próximo passo, \
+             `{} verificar <slug>` e continue do próximo passo, \
              sem refazer push, merge ou deploy:\n{}",
+            crate::roteador::comando_execucao(),
             linhas.join("\n")
         ));
     }
@@ -226,7 +227,7 @@ pub fn resumo_pendentes(dir: &Path, limite: Option<usize>) -> String {
             .collect();
         if com_dono.len() > vagas {
             linhas.push(format!(
-                "- … e mais {} (`execucao.py pendentes`)",
+                "- … e mais {} (`execucao pendentes`)",
                 com_dono.len() - vagas
             ));
         }
@@ -884,14 +885,14 @@ impl Args {
     }
 }
 
-const USO: &str = "usage: execucao.py [-h] {iniciar,passo,status,pendentes,verificar,grupo,retomada,migrar-tarefas} ...";
+const USO: &str = "usage: roteador execucao [-h] {iniciar,passo,status,pendentes,verificar,grupo,retomada,migrar-tarefas} ...";
 
 fn erro_uso(texto: &str) -> i32 {
-    eprintln!("{USO}\nexecucao.py: error: {texto}");
+    eprintln!("{USO}\nroteador execucao: error: {texto}");
     2
 }
 
-/// `roteador execucao <subcomando> ...`: mesma saída e mesmos arquivos de `execucao.py`.
+/// `roteador execucao <subcomando> ...`: saída e arquivos de estado da execução.
 pub fn main(c: &Caminhos, argv: &[String]) -> i32 {
     let Some((comando, resto)) = argv.split_first() else {
         return erro_uso("the following arguments are required: comando");

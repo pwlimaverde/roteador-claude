@@ -6,6 +6,7 @@
 //! `config migrar` e `versao` (ver `docs/plano-porte-hook-rust.md`, passo H7).
 
 mod armazem;
+mod biblioteca;
 mod caminhos;
 mod catalogo;
 mod classificador;
@@ -63,7 +64,7 @@ enum Comando {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         _resto: Vec<String>,
     },
-    /// Estado da execução ponta a ponta (mesmos subcomandos de `execucao.py`).
+    /// Estado da execução ponta a ponta.
     Execucao {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -75,6 +76,16 @@ enum Comando {
     },
     /// Verificador da continuidade: `verificar [--seco] [--sessao <sid>]`.
     Verificar {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Confere a biblioteca de skills e a configuração (`validar [--teto-payload N]`).
+    Validar {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Gera os comandos de uso manual a partir da biblioteca (`stubs [--check]`).
+    Stubs {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -157,6 +168,13 @@ fn comando_politica() -> i32 {
     pares.sort_by(|a, b| a.0.cmp(&b.0));
     println!("{}", Value::Object(pares.into_iter().collect()));
     0
+}
+
+/// Comandos de configuração (`validar`, `stubs`) não podem seguir com uma configuração ruim:
+/// reportam o motivo e saem com 1, em vez de conferir um conjunto vazio e dar "ok".
+fn configuracao_invalida(erro: roteador::Interno) -> i32 {
+    println!("ERRO: configuração inválida ({})", erro.0);
+    1
 }
 
 /// Configuração carregada (v1 ou v2) já na visão interna; vazia se não houver.
@@ -460,6 +478,20 @@ fn executar(cli: Cli) -> i32 {
             verificador::comando(&caminhos::resolver(), &args, desligado())
         }
         Comando::Instalar { args } => instalar::main(&args),
+        Comando::Validar { args } => {
+            let c = caminhos::resolver();
+            match roteador::carregar_config(&c) {
+                Ok(cfg) => biblioteca::comando_validar(&c, &cfg, &args),
+                Err(erro) => configuracao_invalida(erro),
+            }
+        }
+        Comando::Stubs { args } => {
+            let c = caminhos::resolver();
+            match roteador::carregar_config(&c) {
+                Ok(cfg) => biblioteca::comando_stubs(&c, &cfg, &args),
+                Err(erro) => configuracao_invalida(erro),
+            }
+        }
     }
 }
 

@@ -13,7 +13,7 @@
 //! com prazo; os testes usam um executor falso.
 
 use crate::armazem::{nome_do_erro, travar};
-use crate::caminhos::{self, Caminhos};
+use crate::caminhos::Caminhos;
 use crate::continuidade::{
     agora_iso, curto, de_iso, iso, minutos, norm, num, processo_vivo, proj, resumo, Continuidade,
     Falha, ENV_ORIGEM, MARCA,
@@ -338,13 +338,9 @@ pub fn localizar_claude(cfg: &Map<String, Value>) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Caminho do `execucao.py` citado na instrução (o mesmo que o motor Python cita).
+/// Comando de execução citado na instrução: o binário que está rodando, com `execucao`.
 fn script_execucao() -> String {
-    caminhos::raiz_plugin()
-        .map(|r| r.join("hooks").join("execucao.py"))
-        .unwrap_or_else(|| PathBuf::from("hooks").join("execucao.py"))
-        .to_string_lossy()
-        .into_owned()
+    crate::roteador::comando_execucao()
 }
 
 /// Unit systemd que contém este processo (lida do cgroup), se houver.
@@ -1012,7 +1008,7 @@ impl<'a> Verificador<'a> {
             .join(" ");
         let script = script_execucao();
         format!(
-            "\n\nExecuções ponta a ponta paradas por este limite (execucao.py), cada uma exige um \
+            "\n\nExecuções ponta a ponta paradas por este limite (`{script}`), cada uma exige um \
              subagente que continue:\n{}\n\
              Para cada linha: se o subagente original ainda existir nesta sessão, use SendMessage; senão \
              abra um novo com o especialista e o modelo indicados, EM PRIMEIRO PLANO \
@@ -1410,7 +1406,7 @@ impl<'a> Verificador<'a> {
         let nome = (!p.nome.is_empty()).then_some(p.nome.as_str());
         let mut resultado = self.executar_retomada(sid, &p.copia, &p.execucoes, cfg, p.fork, nome);
         // Retomada "ok" sem que cada execução listada confirme o recebimento da instrução
-        // (registro `retomada` no execucao.py) não conta como encaminhada.
+        // (registro `retomada` da execução) não conta como encaminhada.
         let ok_bruto = verdadeiro(resultado.get("ok").unwrap_or(&Value::Null));
         let faltam = if ok_bruto {
             self.nao_encaminhadas(&p.enviar, p.inicio)
@@ -1584,7 +1580,7 @@ impl<'a> Verificador<'a> {
             let msg = if !faltam.is_empty() {
                 let mut msg = format!(
                     "retomada da sessão {} terminou, mas NÃO encaminhou a subagente as execuções \
-                     {} (sem registro `retomada` no execucao.py); {}",
+                     {} (sem registro `retomada` na execução); {}",
                     curto_s(sid),
                     faltam.join(", "),
                     if situacao(alvo) == "limite" {

@@ -22,6 +22,7 @@ use roteador_nucleo::tarefas::{self as nucleo_tarefas, valido, Motivo};
 use roteador_nucleo::tempo::{escrever_iso, ler_iso};
 use roteador_nucleo::texto::{espaco, fatiar, primeira_palavra, splitlines, strip};
 use serde_json::{json, Map, Value};
+use std::env;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -29,14 +30,11 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 // ------------------------------------------------------------ textos fixos
-pub const REGRA_AUTONOMIA: &str = "[regra do dono] Autonomia e conclusão: não faça perguntas de decisão ao usuário. \
-Diante de dúvida técnica, dispare um subagente de pesquisa (general-purpose), adote a \
-opção mais robusta e profissional e registre o motivo em uma linha. Se um subagente \
-devolver pergunta, resolva-a com outro subagente de pesquisa em vez de repassá-la. \
-Ao receber planejamento ou tarefa, só conclua depois de executar tudo, conferir o \
-resultado e fazer um review (skill `.context/skills/code-review/SKILL.md`, não a \
-`/code-review` nativa) do que mudou, corrigindo os achados verificados. Continuam valendo as proibições vigentes: não disparar deploy de produção \
-nem aprovar o environment `prod`, não apagar dados de produção, não contratar recurso pago.";
+//
+// Os textos não citam caminhos nem regras de um projeto: a pasta das skills vem da
+// configuração (`catalogo.pasta`), o comando de execução é o próprio binário em uso e as
+// regras do projeto vêm de `regras.md` (guardadas em `regras.texto` ao carregar a config).
+// Assim o mesmo binário serve a qualquer projeto sem texto do monorepo de origem.
 
 pub const REGRA_COORDENADOR: &str =
     "[papel da sessão principal] Esta sessão é SÓ coordenadora: não responda, não pesquise, \
@@ -46,37 +44,7 @@ vai a um subagente com o `model` indicado; aqui você só distribui, acompanha (
 devolve o resultado. Pesquisar, executar, conferir e revisar, aqui, é exigir do subagente e \
 checar o relatório. Este parágrafo é só desta sessão: não o repasse ao subagente.";
 
-pub const REGRA_DELEGACAO: &str = "[delegação] Ao delegar: passe a mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) \
-e o contexto necessário (arquivos citados, decisões recentes e regras de memória relevantes: \
-gitflow, sem testes na máquina local, comentários pt-br, commits sem auto-referência, e a regra \
-do dono, de autonomia por pesquisa e conclusão só depois de conferir e revisar) e a linha \
-`tarefa: T-…` da decisão, que o subagente usa em `execucao.py iniciar --tarefa T-…`. Skills citadas \
-por uma skill ficam em `.context/skills/<slug>/SKILL.md`. Continuação: se já houver subagente da \
-tarefa, continue com SendMessage em vez de abrir outro. Ao final: se o entregável for texto, \
-entregue ao usuário o texto completo do subagente; se for código, responda com um resumo do que \
-mudou, arquivos e pendências. Se um subagente opus não entregar após 2 cobranças, redespache no \
-sonnet e avise. Se ele parar por limite de sessão da API, avise e retome com SendMessage depois.";
-
-pub const REGRA_ENTREGA_INICIO: &str = "[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo \
-`on`, o subagente) segue o pipeline até o merge na dev e o relatório de aprovação para prod, sem \
-paradas manuais, com o estado de cada passo em `python3 .claude/hooks/execucao.py`.";
-
 pub const LEMBRETE_REGRAS: &str = "[regras] As regras do início da sessão continuam valendo.";
-
-pub const INSTRUCAO_RETOMADA: &str =
-    "[retomada] Esta mensagem é a retomada automática depois de um limite de uso, não um \
-pedido novo. Continue a tarefa da decisão acima: retome o subagente existente com \
-SendMessage; se ele não responder, abra um novo com o mesmo especialista e modelo e passe \
-o estado da execução. Antes de qualquer ação com efeito externo (push, merge, rerun, \
-branch), rode `python3 .claude/hooks/execucao.py pendentes` e \
-`python3 .claude/hooks/execucao.py verificar <slug>` (a partir de `smart-agent-config/`) e \
-continue do próximo passo, sem refazer push, merge ou espera de deploy já concluídos.";
-
-const DELEGUE_LONGO: &str = "Passe a \
-mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) e o contexto necessário \
-(arquivos citados, decisões recentes e regras de memória relevantes: gitflow, sem testes \
-na máquina local, comentários pt-br, commits sem auto-referência, e a regra do dono \
-abaixo, de autonomia por pesquisa e conclusão só depois de conferir e revisar).";
 
 const AO_FINAL: &str =
     "Ao final: se o entregável for texto, entregue ao usuário o texto completo do subagente; se \
@@ -84,21 +52,87 @@ for código, responda com um resumo do que mudou, arquivos e pendências. Se um 
 não entregar após 2 cobranças, redespache no sonnet e avise. Se ele parar por limite de \
 sessão da API, avise e retome com SendMessage depois.";
 
-const SKILL_ENTREGA: &str = "entrega-continua";
+const DELEGUE_LONGO: &str = "Passe a \
+mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) e o contexto necessário \
+(arquivos citados, decisões recentes e as regras do projeto no início da sessão).";
 
-pub fn linha_curta(skill: &str) -> String {
+pub const SKILL_ENTREGA: &str = "entrega-continua";
+
+/// Pasta das skills da biblioteca, relativa à raiz do projeto (`catalogo.pasta`).
+pub fn pasta_skills(config: &Value) -> String {
+    let pasta = campo(campo(config, "catalogo"), "pasta")
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .unwrap_or(".context/skills");
+    pasta.trim_end_matches('/').to_string()
+}
+
+/// Comando que o texto injetado manda rodar: o binário que está executando, com `execucao`.
+pub fn comando_execucao() -> String {
+    static CMD: OnceLock<String> = OnceLock::new();
+    CMD.get_or_init(|| match env::current_exe() {
+        Ok(p) => format!("\"{}\" execucao", p.display()),
+        Err(_) => "roteador execucao".into(),
+    })
+    .clone()
+}
+
+/// Regras do projeto (`regras.md`) já carregadas na configuração.
+fn texto_das_regras(config: &Value) -> String {
+    campo(campo(config, "regras"), "texto")
+        .as_str()
+        .unwrap_or("")
+        .to_string()
+}
+
+pub fn regra_delegacao(config: &Value) -> String {
     format!(
-        "[entrega contínua] Código: siga também `.context/skills/{skill}/SKILL.md` \
-         (no modo `on`, repasse ao subagente)."
+        "[delegação] Ao delegar: {DELEGUE_LONGO} e a linha `tarefa: T-…` da decisão, que o subagente \
+usa em `{exec} iniciar --tarefa T-…`. Skills citadas por uma skill ficam em `{pasta}/<slug>/SKILL.md`. \
+Continuação: se já houver subagente da tarefa, continue com SendMessage em vez de abrir outro. \
+{AO_FINAL}",
+        exec = comando_execucao(),
+        pasta = pasta_skills(config),
     )
 }
 
-pub fn linha_completa(skill: &str) -> String {
+pub fn regra_entrega_inicio(config: &Value) -> String {
+    let _ = config;
+    format!(
+        "[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo \
+`on`, o subagente) segue o pipeline da skill até o fim, sem paradas manuais, com o estado de cada \
+passo em `{}`.",
+        comando_execucao()
+    )
+}
+
+pub fn instrucao_retomada() -> String {
+    let exec = comando_execucao();
+    format!(
+        "[retomada] Esta mensagem é a retomada automática depois de um limite de uso, não um \
+pedido novo. Continue a tarefa da decisão acima: retome o subagente existente com \
+SendMessage; se ele não responder, abra um novo com o mesmo especialista e modelo e passe \
+o estado da execução. Antes de qualquer ação com efeito externo (push, merge, rerun, \
+branch), rode `{exec} pendentes` e `{exec} verificar <slug>` e continue do próximo passo, \
+sem refazer push, merge ou espera de deploy já concluídos."
+    )
+}
+
+pub fn linha_curta(config: &Value, skill: &str) -> String {
+    format!(
+        "[entrega contínua] Código: siga também `{}/{skill}/SKILL.md` \
+         (no modo `on`, repasse ao subagente).",
+        pasta_skills(config)
+    )
+}
+
+pub fn linha_completa(config: &Value, skill: &str) -> String {
     format!(
         "[entrega contínua] Mudança de código: quem executa (no modo `on`, o subagente: repasse esta \
-         linha) segue também `.context/skills/{skill}/SKILL.md` \
-         (pipeline até o merge na dev e o relatório de aprovação para prod, sem paradas manuais; \
-         estado de cada passo em `python3 .claude/hooks/execucao.py`)."
+         linha) segue também `{}/{skill}/SKILL.md` \
+         (pipeline da skill até o fim, sem paradas manuais; estado de cada passo em `{}`).",
+        pasta_skills(config),
+        comando_execucao()
     )
 }
 
@@ -165,7 +199,12 @@ pub fn carregar_config(c: &Caminhos) -> Result<Value, Interno> {
     if nucleo_config::versao(&dados) < nucleo_config::VERSAO_ATUAL && eh_v2 {
         dados = migrar_config_no_arquivo(&arquivo, &dados);
     }
-    nucleo_config::normalizar(&dados).map_err(|_| Interno("ConfigInvalida"))
+    let mut config = nucleo_config::normalizar(&dados).map_err(|_| Interno("ConfigInvalida"))?;
+    let texto = texto_regras(c, &config);
+    if let Some(regras) = config.get_mut("regras").and_then(Value::as_object_mut) {
+        regras.insert("texto".into(), json!(texto));
+    }
+    Ok(config)
 }
 
 /// Grava a v2 no lugar da v1, guardando a v1 em `<arquivo>.v1.bak` (só a primeira).
@@ -196,7 +235,7 @@ pub fn regras_no_inicio(config: &Value) -> bool {
     verdadeiro(campo(campo(config, "regras"), "no_inicio"))
 }
 
-/// Texto da regra do dono (extensão `regras_projeto`).
+/// Texto de `regras.md` (extensão `regras_projeto`); vazio se não houver arquivo.
 fn texto_regras(c: &Caminhos, config: &Value) -> String {
     if !extensao_ativa(config, "regras_projeto") {
         return String::new();
@@ -218,23 +257,23 @@ fn texto_regras(c: &Caminhos, config: &Value) -> String {
             }
         }
     }
-    REGRA_AUTONOMIA.to_string()
+    String::new()
 }
 
-pub fn regras_de_inicio(c: &Caminhos, config: &Value, modo: &str) -> String {
+pub fn regras_de_inicio(config: &Value, modo: &str) -> String {
     if modo == "off" {
         return String::new();
     }
     let mut partes =
         vec!["[regras do projeto — início da sessão; valem para todas as mensagens]".to_string()];
-    let texto = texto_regras(c, config);
+    let texto = texto_das_regras(config);
     if !texto.is_empty() {
         partes.push(texto);
     }
     if modo == "on" {
-        partes.push(REGRA_DELEGACAO.into());
+        partes.push(regra_delegacao(config));
     }
-    partes.push(REGRA_ENTREGA_INICIO.into());
+    partes.push(regra_entrega_inicio(config));
     partes.join("\n")
 }
 
@@ -249,7 +288,7 @@ pub fn regras_para_sessao(c: &Caminhos, sid: &str, source: &Value) -> String {
     if !regras_no_inicio(&config) || modo == "off" {
         return String::new();
     }
-    let texto = regras_de_inicio(c, &config, &modo);
+    let texto = regras_de_inicio(&config, &modo);
     let em = escrever_iso(agora());
     let source = source.clone();
     atualizar_sessao(c, Some(sid), |s| {
@@ -665,11 +704,12 @@ fn montar_perguntas(
 }
 
 // ------------------------------------------------------------- contexto
-fn regra(config: &Value) -> &'static str {
+/// Regra que acompanha cada mensagem: lembrete (regras no início) ou o texto das regras.
+fn regra(config: &Value) -> String {
     if regras_no_inicio(config) {
-        LEMBRETE_REGRAS
+        LEMBRETE_REGRAS.to_string()
     } else {
-        REGRA_AUTONOMIA
+        texto_das_regras(config)
     }
 }
 
@@ -692,15 +732,16 @@ fn contexto_para_claude(
         .filter(|x| !x.is_empty())
         .map(str::to_string);
     let skill = skill.or_else(|| verdadeiro(v(d, "skill")).then(|| s(d, "skill")));
-    let caminho = skill
-        .as_ref()
-        .map(|k| format!(".context/skills/{k}/SKILL.md"));
-    let mut regra_txt = regra(config).to_string();
+    let pasta = pasta_skills(config);
+    let caminho = skill.as_ref().map(|k| format!("{pasta}/{k}/SKILL.md"));
+    let mut regra_txt = regra(config);
     if modo == "skills" {
         if verdadeiro(v(d, "tarefa_id")) {
             let t = s(d, "tarefa_id");
-            regra_txt =
-                format!("[tarefa] {t} (use `--tarefa {t}` no `execucao.py iniciar`).\n{regra_txt}");
+            regra_txt = format!(
+                "[tarefa] {t} (use `--tarefa {t}` em `{}` `iniciar`).\n{regra_txt}",
+                comando_execucao()
+            );
         }
         let Some(skill) = skill else {
             return regra_txt;
@@ -713,8 +754,7 @@ fn contexto_para_claude(
         }
         return format!(
             "[seletor de skill] Skill indicada: `{skill}`. Leia e siga `{}` antes de \
-             responder. Skills citadas por ela ficam em `.context/skills/<slug>/SKILL.md` \
-             (ou via MCP dotcontext `skill getContent`).\n{regra_txt}",
+             responder. Skills citadas por ela ficam em `{pasta}/<slug>/SKILL.md`.\n{regra_txt}",
             caminho.unwrap_or_default()
         );
     }
@@ -778,13 +818,14 @@ fn contexto_para_claude(
     if let Some(c) = &caminho {
         linhas.push(format!(
             "Instrua o subagente a ler e seguir `{c}` antes de começar; skills citadas por \
-             ela ficam em `.context/skills/<slug>/SKILL.md`."
+             ela ficam em `{pasta}/<slug>/SKILL.md`."
         ));
     }
     if verdadeiro(v(d, "tarefa_id")) {
         linhas.push(format!(
-            "Repasse ao subagente `tarefa: {}` (ele usa em `execucao.py iniciar --tarefa`).",
-            s(d, "tarefa_id")
+            "Repasse ao subagente `tarefa: {}` (ele usa em `{} iniciar --tarefa`).",
+            s(d, "tarefa_id"),
+            comando_execucao()
         ));
     }
     if verdadeiro(v(d, "retomar")) {
@@ -794,7 +835,10 @@ fn contexto_para_claude(
         );
     }
     linhas.push(AO_FINAL.into());
-    linhas.push(REGRA_AUTONOMIA.into());
+    let r = regra(config);
+    if !r.is_empty() {
+        linhas.push(r);
+    }
     linhas.join("\n")
 }
 
@@ -1010,7 +1054,7 @@ fn contexto_de_continuidade(modo: &str, d: &Map<String, Value>, config: &Value) 
     if modo == "on" {
         let mut partes = vec![
             contexto_para_claude("on", d, false, config),
-            INSTRUCAO_RETOMADA.into(),
+            instrucao_retomada(),
         ];
         if !tarefa.is_empty() {
             partes.push(tarefa);
@@ -1024,11 +1068,12 @@ fn contexto_de_continuidade(modo: &str, d: &Map<String, Value>, config: &Value) 
     if verdadeiro(v(d, "skill")) {
         let k = s(d, "skill");
         partes.push(format!(
-            "[seletor de skill] Continue seguindo a skill `{k}` (`.context/skills/{k}/SKILL.md`)."
+            "[seletor de skill] Continue seguindo a skill `{k}` (`{}/{k}/SKILL.md`).",
+            pasta_skills(config)
         ));
     }
-    partes.push(INSTRUCAO_RETOMADA.into());
-    partes.push(regra(config).into());
+    partes.push(instrucao_retomada());
+    partes.push(regra(config));
     partes.join("\n")
 }
 
@@ -1067,9 +1112,9 @@ fn anexar_entrega_continua(
         return contexto;
     }
     let linha = if regras_no_inicio(config) {
-        linha_curta(&skill)
+        linha_curta(config, &skill)
     } else {
-        linha_completa(&skill)
+        linha_completa(config, &skill)
     };
     registro.insert("entrega_continua".into(), json!(true));
     if contexto.is_empty() {
@@ -1095,7 +1140,7 @@ fn com_regras_se_faltam(
         return contexto;
     }
     registro.insert("regras_injetadas".into(), json!(true));
-    format!("{}\n{contexto}", regras_de_inicio(c, config, modo))
+    format!("{}\n{contexto}", regras_de_inicio(config, modo))
 }
 
 // ------------------------------------------------------------- tarefas
