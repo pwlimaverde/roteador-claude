@@ -20,5 +20,8 @@ jiff.workspace = true
 ureq.workspace = true
 rustls.workspace = true
 
+[dev-dependencies]
+roteador-ferramentas = { path = "../ferramentas" }
+
 [lints]
 workspace = true

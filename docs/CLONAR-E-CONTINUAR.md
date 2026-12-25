@@ -34,27 +34,17 @@ Nada de `push --force` nem de commit direto na `main`.
 Faça isso no PC, que tem recursos. **Nunca** compile nem rode a suíte no VPS de
 produção: ele tem 2 vCPU e um `cargo build` disputa memória com as stacks no ar.
 
-Python (3.10 ou superior, a mesma matriz do CI; só biblioteca padrão):
-
-```bash
-python3 -I -m unittest discover -s hooks -p 'test_*.py'
-python3 ferramentas/corpus.py conferir
-python3 ferramentas/checar_camadas.py
-```
-
-No Windows, troque `python3` por `python` (ou `py -3`).
-
 Rust (1.89 ou superior):
 
 ```bash
 cd rust
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 cargo build --release
 ```
 
-A paridade entre os motores e a medição de partida estão na seção "Verificação" do
+O corpus com o binário de release e a medição de partida estão na seção "Verificação" do
 `README.md`. O CI (`.github/workflows/ci.yml`) roda o mesmo conjunto, mais os builds
 musl e Windows (artefatos `roteador` e `roteador.exe`) a cada push na `dev`.
 
@@ -75,31 +65,14 @@ Regras para usar as duas cópias sem perder trabalho:
   sessões da pasta `smart-agent-config` usam este plugin, com o binário em
   `/opt/smartcore/ops/roteador-claude/bin/roteador`. Um `git pull` aqui muda os ganchos
   ativos na próxima sessão; depois de mudar código Rust, gere o binário de novo e
-  troque-o de forma atômica (cópia + `mv`). Reverter: `instalar/trocar-ganchos-vps.sh
-  --reverter`; desligar na hora: `touch ~/.claude/roteador-desligado`.
+  troque-o de forma atômica (cópia + `mv`). Reverter: `docs/migracao-vps.md`; desligar na hora: `touch ~/.claude/roteador-desligado`.
 
 ## 5. O que falta
 
 Os itens abertos ficam em `docs/checklist.md` (caixas `[ ]` e `[~]`). Hoje, em resumo:
 
-- O porte para Rust está concluído (nenhum comando delega ao Python). Para conferir no
-  PC, o binário precisa estar em `bin/` do plugin (o `instalar` acha `modelos/` por lá):
-  ```bash
-  cargo build --release --manifest-path rust/Cargo.toml
-  mkdir -p bin && cp rust/target/release/roteador bin/roteador
-  B=bin/roteador
-  python3 ferramentas/corpus.py conferir --motor "$B"              # 100/100
-  python3 ferramentas/paridade_arquivos.py "$B" --concorrencia 12  # 79/79 e 29/29
-  python3 ferramentas/paridade_cli.py "$PWD/$B"                    # 43/43
-  python3 ferramentas/medir_partida.py "$B" --python               # hook p50 < 10 ms
-  ```
-  No Windows, a trava do Python é `msvcrt.locking` sobre o byte 0 e a do Rust é o
-  `File::try_lock` (`LockFileEx` sobre o arquivo inteiro); as faixas se sobrepõem, então
-  devem se excluir, mas isso só foi provado no Linux: rodar o
-  `paridade_arquivos.py --concorrencia 12` no PC antes de usar o binário lá;
-- M5.6, aposentadoria do motor Python: não aprovado; depende de 2 semanas de observação
-  a partir de 2026-12-24, da troca do timer para `bin/roteador verificar` e do dono;
-- plano 49 atualizado na cópia do monorepo;
-- uma revisão única sobre o repositório inteiro antes da primeira tag.
+- tirar do monorepo os scripts antigos (`smart-agent-config/.claude/hooks/`): depende de o vigia
+  dos serviços e o PC Windows deixarem de usar o `continuidade.py`;
+- plano 49 atualizado na cópia do monorepo.
 
 Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).

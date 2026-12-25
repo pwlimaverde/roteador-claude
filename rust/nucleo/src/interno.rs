@@ -1,4 +1,4 @@
-//! Mensagens que não são pedido do dono (N3): espelha `nucleo/interno.py`.
+//! Mensagens que não são pedido do dono (N3).
 
 /// Prefixo da instrução que a continuidade manda ao retomar uma sessão parada.
 pub const MARCA_CONTINUIDADE: &str = "[continuidade]";

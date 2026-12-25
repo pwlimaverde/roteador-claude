@@ -1,6 +1,0 @@
-{
-  "_comentario": "Config local da continuidade no Windows (Agendador de Tarefas a cada 15 min). Copiar para %USERPROFILE%\\.claude\\roteador-continuidade\\config.json.",
-  "intervalo_min": 15,
-  "max_retomadas_paralelas": 2,
-  "retomada_destacada": true
-}

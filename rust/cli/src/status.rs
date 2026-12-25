@@ -1,4 +1,4 @@
-//! `status-linha` e `modo`: mesmos textos e arquivos de `roteador.py --cli`.
+//! `status-linha` e `modo`.
 
 use crate::armazem::ler_json;
 use crate::caminhos::{maquina, rotulo_maquina, Caminhos};
@@ -76,14 +76,14 @@ pub fn ler_modo(c: &Caminhos, config: &Value) -> String {
 }
 
 fn duas_casas(v: &Value) -> Option<String> {
-    // Python: só `float` ganha casas (um `int` do JSON não).
+    // Só decimal ganha casas; inteiro do JSON fica como está.
     v.as_number()
         .filter(|n| n.is_f64())
         .and_then(|n| n.as_f64())
         .map(|x| format!(" {x:.2}"))
 }
 
-/// Texto da linha de status (port de `texto_status`).
+/// Texto da linha de status.
 pub fn texto_status(config: &Value, raiz: &Path, decisao: Option<&Value>, modo: &str) -> String {
     let copia_claude = raiz.join(".claude").join("skills").exists()
         && !fontes_catalogo(config).iter().any(|f| f == "claude");
@@ -123,7 +123,7 @@ pub fn texto_status(config: &Value, raiz: &Path, decisao: Option<&Value>, modo: 
     };
     let texto = |v: &Value| match v {
         Value::String(s) => s.clone(),
-        Value::Null => "None".into(),
+        Value::Null => "nenhum".into(),
         outro => outro.to_string(),
     };
     match campo(d, "atalho").as_str() {
@@ -219,14 +219,10 @@ pub fn modo(c: &Caminhos, config: &Value, raiz: &Path, acao: &str) -> i32 {
     let ultima = ultima_decisao(c);
     println!("máquina: {}", maquina());
     println!("modo: {atual}");
-    let chave = std::env::var("TYPESAFE_API_KEY")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .is_some();
-    println!(
-        "chave TYPESAFE_API_KEY: {}",
-        if chave { "presente" } else { "AUSENTE" }
-    );
+    let nome = crate::segredos::nome_da_chave(config);
+    let origem = crate::segredos::achar(nome, &crate::segredos::arquivos(c))
+        .map(|(_, origem)| format!("presente ({origem})"));
+    println!("chave {nome}: {}", origem.as_deref().unwrap_or("AUSENTE"));
     let texto = ultima
         .as_ref()
         .map(|u| texto_status(config, raiz, Some(u), &atual))

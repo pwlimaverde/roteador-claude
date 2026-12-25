@@ -1,10 +1,10 @@
-//! Máquina de estados da tarefa e escolha da tarefa da mensagem: espelha `nucleo/tarefas.py`.
+//! Máquina de estados da tarefa e escolha da tarefa da mensagem.
 
 use crate::mascarar::mascarar;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
-/// Estados da tarefa (o JSON usa os mesmos nomes do Python).
+/// Estados da tarefa (os nomes são os do JSON).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Estado {
@@ -64,8 +64,7 @@ pub fn valido(id: &str) -> bool {
 }
 
 /// Transições permitidas a partir do estado gravado (texto bruto). Sem estado, ou o
-/// mesmo estado, sempre vale; um estado desconhecido não transiciona (como o
-/// `TRANSICOES.get(de, set())` do Python).
+/// mesmo estado, sempre vale; um estado desconhecido não transiciona.
 pub fn pode_transicionar(de: Option<&str>, para: Estado) -> bool {
     use Estado::*;
     let Some(de) = de else { return true };
@@ -89,7 +88,7 @@ pub fn estado_efetivo(estado: Option<&str>, atualizada_em: Option<i64>, agora: i
     estado.into()
 }
 
-/// Separadores de linha do `str.splitlines()` do Python.
+/// Separadores de linha.
 fn separador_de_linha(c: char) -> bool {
     matches!(
         c,
@@ -105,21 +104,16 @@ fn separador_de_linha(c: char) -> bool {
     )
 }
 
-/// Espaço para o `str.strip()` e o `\s` do Python (inclui `\x1c`–`\x1f`, que o Rust não conta).
-fn espaco_python(c: char) -> bool {
-    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
-}
-
 /// Primeira linha não vazia do pedido mascarado, cortada em 80 caracteres.
 pub fn titulo_de(pedido: &str) -> String {
     let mascarado = mascarar(pedido);
     let linha = mascarado
         .split(separador_de_linha)
-        .map(|l| l.trim_matches(espaco_python))
+        .map(|l| l.trim_matches(crate::texto::espaco))
         .find(|l| !l.is_empty())
         .unwrap_or("");
     let linha = linha
-        .split(espaco_python)
+        .split(crate::texto::espaco)
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join(" ");

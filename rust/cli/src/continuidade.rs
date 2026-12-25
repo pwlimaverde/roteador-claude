@@ -1,20 +1,20 @@
-//! Continuidade após limite de uso: a parte de gancho de `hooks/continuidade.py`.
+//! Continuidade após limite de uso: o que roda nos ganchos.
 //!
-//! Mesmo estado (`estado.json` sob a trava `estado.lock`, 5 s, gravação atômica com o
-//! temporário `estado.<pid>.tmp` e sem `\n` no fim), mesmo log privado (`log.jsonl`, girado
-//! em 1 MB para `log.1.jsonl`), mesma linha de status e os mesmos textos. O verificador do
+//! Estado (`estado.json` sob a trava `estado.lock`, 5 s, gravação atômica com o
+//! temporário `estado.<pid>.tmp` e sem `\n` no fim), log privado (`log.jsonl`, girado
+//! em 1 MB para `log.1.jsonl`), linha de status e textos. O verificador do
 //! agendador (`verificar`) fica em `verificador.rs`, sobre este mesmo estado.
 
 use crate::armazem::{acrescentar_linha, gravar_atomico, nome_do_erro, travar};
-use crate::caminhos::Caminhos;
+use crate::caminhos::{real, Caminhos};
 use crate::relogio::{agora, hora_local, reset_do_texto};
 use crate::{execucao, roteador, tarefas};
+use roteador_nucleo::formato;
 use roteador_nucleo::interno::PREFIXOS_RETORNO_INTERNO;
 use roteador_nucleo::json::{
-    campo, lista_mut, numero, objeto_mut, ou, texto_cheio, texto_py, verdadeiro,
+    campo, lista_mut, numero, objeto_mut, ou, texto_cheio, texto_simples, verdadeiro,
 };
 use roteador_nucleo::mascarar::mascarar;
-use roteador_nucleo::pyjson;
 use roteador_nucleo::tempo::{escrever_iso, ler_iso};
 use roteador_nucleo::texto::{colapsar_espacos, cortar, lstrip, splitlines, strip, tamanho};
 use serde_json::{json, Map, Value};
@@ -42,7 +42,7 @@ const SITUACOES_FINAIS: [&str; 7] = [
     "falha",
 ];
 
-/// Erro que aborta o evento sem gravar (o `except Exception` do gancho Python).
+/// Erro que aborta o evento sem gravar.
 #[derive(Debug)]
 pub struct Falha(pub &'static str);
 
@@ -103,7 +103,7 @@ pub(crate) fn agora_iso() -> Value {
 pub fn curto(sid: &Value) -> Value {
     let texto = match sid {
         v if !verdadeiro(v) => "?".to_string(),
-        v => texto_py(v),
+        v => texto_simples(v),
     };
     json!(roteador_nucleo::texto::fatiar(&texto, 8))
 }
@@ -184,7 +184,7 @@ const SEP: &str = "/";
 #[cfg(windows)]
 const SEP: &str = "\\";
 
-/// Últimas linhas (até 256 kB) de um arquivo de texto, como o `_cauda` do Python.
+/// Últimas linhas (até 256 kB) de um arquivo de texto.
 pub fn cauda(caminho: &str, bytes_max: u64) -> Vec<String> {
     if caminho.is_empty() {
         return Vec::new();
@@ -206,7 +206,7 @@ pub fn cauda(caminho: &str, bytes_max: u64) -> Vec<String> {
     }
 }
 
-/// O processo existe? (`os.kill(pid, 0)` no POSIX; `tasklist` no Windows).
+/// O processo existe? (`/proc` ou `kill -0` no Unix; `tasklist` no Windows).
 pub fn processo_vivo(pid: i64) -> bool {
     if pid <= 0 {
         return false;
@@ -218,7 +218,7 @@ pub fn processo_vivo(pid: i64) -> bool {
     #[cfg(all(unix, not(target_os = "linux")))]
     {
         // `kill -0` dá erro também por permissão (processo de outro usuário, vivo);
-        // a saída "not permitted" conta como vivo, como o `PermissionError` do Python.
+        // a saída "not permitted" conta como vivo (o processo é de outro usuário).
         match Command::new("kill")
             .arg("-0")
             .arg(pid.to_string())
@@ -312,7 +312,7 @@ impl<'a> Continuidade<'a> {
             .unwrap_or_default();
         estado.entry("versao").or_insert(json!(1));
         // `setdefault` não troca um valor de outro tipo; aqui o tipo errado vira o vazio
-        // (no Python seria exceção e evento perdido).
+        // (em vez de perder o evento).
         objeto_mut(&mut estado, "sessoes");
         lista_mut(&mut estado, "avisos");
         lista_mut(&mut estado, "relatorios");
@@ -324,7 +324,7 @@ impl<'a> Continuidade<'a> {
         let temporario = self
             .dir()
             .join(format!("estado.{}.tmp", std::process::id()));
-        let texto = pyjson::recuado(&Value::Object(estado.clone()), 1);
+        let texto = formato::recuado(&Value::Object(estado.clone()), 1);
         gravar_atomico(&self.arq_estado(), &temporario, texto.as_bytes())
     }
 
@@ -404,7 +404,7 @@ impl<'a> Continuidade<'a> {
         }
         let _ = acrescentar_linha(
             &log,
-            &format!("{}\n", pyjson::compacto(&Value::Object(linha))),
+            &format!("{}\n", formato::compacto(&Value::Object(linha))),
         );
     }
 
@@ -437,7 +437,7 @@ impl<'a> Continuidade<'a> {
         let mensagem = format!("[{}] continuidade: {texto}", self.maquina);
         let _ = writeln!(io::stderr(), "{mensagem}");
         let comando: Vec<String> = match cfg.get("notificar_cmd") {
-            Some(Value::Array(l)) => l.iter().map(texto_py).collect(),
+            Some(Value::Array(l)) => l.iter().map(texto_simples).collect(),
             Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
             _ => return,
         };
@@ -466,7 +466,7 @@ impl<'a> Continuidade<'a> {
                     Ok(None) => {
                         let _ = filho.kill();
                         let _ = filho.wait();
-                        return Err("TimeoutExpired");
+                        return Err("tempo_esgotado");
                     }
                     Err(e) => return Err(nome_do_erro(&e)),
                 }
@@ -479,12 +479,13 @@ impl<'a> Continuidade<'a> {
 
     // ------------------------------------------------------------ projeto
     pub(crate) fn no_projeto(&self, cwd: &Value) -> bool {
-        let (Some(alvo), Some(raiz)) = (
-            norm(cwd),
-            norm(&json!(self.c.raiz_repositorio.to_string_lossy())),
-        ) else {
+        let Some(cwd) = texto_cheio(cwd) else {
             return false;
         };
+        // Os dois lados pelo caminho real: um pode vir por link ou nome curto do Windows.
+        let normal = |p: &Path| normpath(&real(p).to_string_lossy());
+        let alvo = normal(Path::new(cwd));
+        let raiz = normal(&self.c.raiz_repositorio);
         alvo == raiz || alvo.starts_with(&format!("{raiz}{SEP}"))
     }
 
@@ -492,7 +493,7 @@ impl<'a> Continuidade<'a> {
         if !self.no_projeto(cwd) {
             return String::new();
         }
-        execucao::resumo_pendentes(&self.c.execucao, Some(5))
+        execucao::resumo_pendentes(self.c, Some(5))
     }
 
     fn regras_da_sessao(&self, sid: &str, cwd: &Value, source: &Value) -> String {
@@ -538,7 +539,7 @@ impl<'a> Continuidade<'a> {
             }
             let texto = match campo(rel, "texto") {
                 v if !verdadeiro(v) => String::new(),
-                v => texto_py(v),
+                v => texto_simples(v),
             };
             if !blocos.is_empty() && usado + tamanho(&texto) > orcamento {
                 break;
@@ -550,7 +551,7 @@ impl<'a> Continuidade<'a> {
             m.insert("entregue_pendente_em".into(), agora_iso());
             m.insert("entregue_a".into(), json!(sid));
             let origem = if verdadeiro(campo(rel, "fork")) {
-                format!(" (fork {})", texto_py(&curto(campo(rel, "fork"))))
+                format!(" (fork {})", texto_simples(&curto(campo(rel, "fork"))))
             } else {
                 String::new()
             };
@@ -575,7 +576,7 @@ impl<'a> Continuidade<'a> {
             let destino = campo(rel, "destino");
             destino.as_str() == Some(sid)
                 || (campo(rel, "cwd").as_str().map(str::to_string) == alvo
-                    && self.sessao_viva(&texto_py(destino)).is_none())
+                    && self.sessao_viva(&texto_simples(destino)).is_none())
         };
         let (blocos, retirados) = self.retirar_relatorios(estado, sid, elegivel, orcamento);
         let lista = lista_mut(estado, "relatorios");
@@ -615,7 +616,7 @@ impl<'a> Continuidade<'a> {
                 linhas.push(format!(
                     "- {}: {}",
                     hora_local(de_iso(campo(aviso, "em"))),
-                    texto_py(campo(aviso, "texto"))
+                    texto_simples(campo(aviso, "texto"))
                 ));
                 if let Some(m) = aviso.as_object_mut() {
                     m.insert("entregue".into(), json!(true));
@@ -787,7 +788,7 @@ impl<'a> Continuidade<'a> {
         cfg: &Map<String, Value>,
         s: &mut Map<String, Value>,
     ) -> String {
-        let sid = texto_py(s.get("sid").unwrap_or(&Value::Null));
+        let sid = texto_simples(s.get("sid").unwrap_or(&Value::Null));
         let situacao = campo(&Value::Object(s.clone()), "situacao").clone();
         if !verdadeiro(cfg.get("acordar_sessao").unwrap_or(&Value::Null))
             || matches!(situacao.as_str(), Some("limite" | "retomando"))
@@ -949,7 +950,7 @@ impl<'a> Continuidade<'a> {
                 .map(|l| {
                     l.iter()
                         .filter(|c| c.is_object())
-                        .map(|c| texto_py(c.get("text").unwrap_or(&json!(""))))
+                        .map(|c| texto_simples(c.get("text").unwrap_or(&json!(""))))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -1065,11 +1066,11 @@ impl<'a> Continuidade<'a> {
             json!({"reset_em": iso(reset), "em": iso(Some(detectado))}),
         );
         let previsao = hora_local(Some(proxima));
-        let pedido = s.get("pedido").filter(|p| verdadeiro(p)).map(texto_py);
+        let pedido = s.get("pedido").filter(|p| verdadeiro(p)).map(texto_simples);
         let texto = format!(
             "sessão {} parou por {} às {}{}; retomada automática prevista para ~{previsao}. Pedido: {}",
-            texto_py(&curto(&sid)),
-            texto_py(erro),
+            texto_simples(&curto(&sid)),
+            texto_simples(erro),
             hora_local(Some(detectado)),
             match reset {
                 Some(r) => format!(" (reset {})", hora_local(Some(r))),
@@ -1097,7 +1098,7 @@ impl<'a> Continuidade<'a> {
         let agent_id = ou(campo(resposta, "agentId"), campo(resposta, "agent_id")).clone();
         let descricao = match campo(ferramenta, "description") {
             v if !verdadeiro(v) => String::new(),
-            v => texto_py(v),
+            v => texto_simples(v),
         };
         let mut despacho = Map::new();
         despacho.insert("agent_id".into(), agent_id.clone());
@@ -1179,7 +1180,7 @@ impl<'a> Continuidade<'a> {
         };
         let resumo = match campo(entrada, "last_assistant_message") {
             v if !verdadeiro(v) => String::new(),
-            v => texto_py(v),
+            v => texto_simples(v),
         };
         if let Ok(true) = tarefas::parar_subagente(&self.c.tarefas, &tid, agent_id, &resumo) {
             self.registrar_log(
@@ -1204,7 +1205,7 @@ impl<'a> Continuidade<'a> {
         if !verdadeiro(sid_valor) {
             return Ok(String::new());
         }
-        let sid = texto_py(sid_valor);
+        let sid = texto_simples(sid_valor);
         let cfg = self.carregar_config();
         let origem = self.origem.clone();
         self.com_estado(true, |eu, estado| {
@@ -1276,7 +1277,7 @@ impl<'a> Continuidade<'a> {
             s.insert("situacao".into(), json!("retomando"));
             s.insert("retomada_iniciada_em".into(), agora_iso());
         }
-        // O Python grava a sessão nova no estado antes de tratar o evento.
+        // A sessão nova é gravada no estado antes de tratar o evento.
         sessoes.insert(sid.to_string(), Value::Object(s.clone()));
         s
     }
@@ -1393,7 +1394,7 @@ impl<'a> Continuidade<'a> {
                     .iter()
                     .map(|c| match campo(entrada, c) {
                         v if !verdadeiro(v) => String::new(),
-                        v => texto_py(v),
+                        v => texto_simples(v),
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
@@ -1483,7 +1484,7 @@ impl<'a> Continuidade<'a> {
                 if matches!(evento.as_str(), Some("SessionStart" | "CwdChanged")) {
                     let sid = match campo(entrada, "session_id") {
                         v if !verdadeiro(v) => String::new(),
-                        v => texto_py(v),
+                        v => texto_simples(v),
                     };
                     let vigiados = self.caminhos_vigiados(&sid);
                     if !vigiados.is_empty() {

@@ -1,4 +1,4 @@
-//! Verificador da continuidade (agendador): o `verificar` de `hooks/continuidade.py`.
+//! Verificador da continuidade (agendador): `roteador verificar`.
 //!
 //! Seleciona as sessões paradas por limite cujo horário chegou, recupera as que ficaram em
 //! `retomando` sem trabalhador vivo e retoma cada uma com `claude -p --resume`, no máximo
@@ -6,21 +6,20 @@
 //! (o próprio binário com `verificar --sessao <sid>`) ou, sob uma unit systemd que mataria o
 //! filho, no próprio processo em threads. Duas travas: a global (`verificar.lock`, espera 0)
 //! cobre só a seleção; a da sessão (`retomar-<sid>.lock`, espera 0) impede duas retomadas da
-//! mesma sessão. Mesmo estado, mesmo log e mesmos textos do Python (paridade em
-//! `ferramentas/paridade_arquivos.py`).
+//! mesma sessão. Estado e log são os dos ganchos.
 //!
 //! O `claude -p` passa pela porta [`Executor`]: o adaptador real usa `std::process::Command`
 //! com prazo; os testes usam um executor falso.
 
 use crate::armazem::{nome_do_erro, travar};
-use crate::caminhos::{self, Caminhos};
+use crate::caminhos::Caminhos;
 use crate::continuidade::{
     agora_iso, curto, de_iso, iso, minutos, norm, num, processo_vivo, proj, resumo, Continuidade,
     Falha, ENV_ORIGEM, MARCA,
 };
 use crate::relogio::{agora, hora_local, reset_do_texto};
 use crate::{execucao, tarefas};
-use roteador_nucleo::json::{campo, lista_mut, numero, objeto_mut, ou, texto_py, verdadeiro};
+use roteador_nucleo::json::{campo, lista_mut, numero, objeto_mut, ou, texto_simples, verdadeiro};
 use roteador_nucleo::mascarar::mascarar;
 use roteador_nucleo::tempo::escrever_iso;
 use roteador_nucleo::texto::{cortar, fatiar, final_de, splitlines, strip};
@@ -45,7 +44,7 @@ const LIMITE_RELATORIO: usize = 5000;
 pub enum FalhaExecucao {
     /// O prazo venceu (o processo foi morto).
     Prazo,
-    /// Não foi possível iniciar (nome da exceção equivalente do Python).
+    /// Não foi possível iniciar (código curto do erro).
     Inicio(&'static str),
 }
 
@@ -105,7 +104,7 @@ impl Executor for ExecutorReal {
         prazo: Duration,
     ) -> Result<Saida, FalhaExecucao> {
         let Some((programa, args)) = comando.split_first() else {
-            return Err(FalhaExecucao::Inicio("ValueError"));
+            return Err(FalhaExecucao::Inicio("valor_invalido"));
         };
         let mut cmd = Command::new(programa);
         cmd.args(args)
@@ -121,8 +120,8 @@ impl Executor for ExecutorReal {
         let mut filho = cmd
             .spawn()
             .map_err(|e| FalhaExecucao::Inicio(nome_do_erro(&e)))?;
-        // As saídas são lidas em threads (um pipe cheio travaria o filho). Como no
-        // `communicate(timeout=…)` do Python, o prazo vale até as duas fecharem: um neto
+        // As saídas são lidas em threads (um pipe cheio travaria o filho). O
+        // prazo vale até as duas fecharem: um neto
         // que segure o pipe também estoura o prazo.
         let (tx, rx) = mpsc::channel::<(u8, Vec<u8>)>();
         let leitores: [(u8, Option<Box<dyn Read + Send>>); 2] = [
@@ -201,7 +200,7 @@ fn escrever(texto: &str) {
 }
 
 fn curto_s(sid: &str) -> String {
-    texto_py(&curto(&json!(sid)))
+    texto_simples(&curto(&json!(sid)))
 }
 
 /// `int(s.get("retomada_pid") or 0)`, com 0 para o que não for número.
@@ -222,21 +221,21 @@ fn inteiro(cfg: &Map<String, Value>, chave: &str) -> i64 {
     num(cfg, chave).trunc() as i64
 }
 
-/// `str(cfg[chave])`.
+/// Valor da configuração como texto.
 fn texto_cfg(cfg: &Map<String, Value>, chave: &str) -> String {
-    texto_py(cfg.get(chave).unwrap_or(&Value::Null))
+    texto_simples(cfg.get(chave).unwrap_or(&Value::Null))
 }
 
-/// `str(x or padrao)`.
+/// Texto do valor ou, se vazio, o padrão.
 fn ou_texto(v: &Value, padrao: &str) -> String {
     if verdadeiro(v) {
-        texto_py(v)
+        texto_simples(v)
     } else {
         padrao.to_string()
     }
 }
 
-/// `x + 1` mantendo o tipo do Python (inteiro ou float); ausente vale 0.
+/// `x + 1` mantendo o tipo (inteiro ou decimal); ausente vale 0.
 fn mais_um(v: Option<&Value>) -> Value {
     match v {
         Some(Value::Number(n)) if n.is_f64() => json!(n.as_f64().unwrap_or(0.0) + 1.0),
@@ -284,7 +283,7 @@ fn transcript_avancou(caminho: &Value, desde: i64) -> bool {
     false
 }
 
-/// Pasta pessoal (o `Path.home()` do Python).
+/// Pasta pessoal do usuário.
 fn pasta_pessoal() -> Option<PathBuf> {
     let ordem = if cfg!(windows) {
         ["USERPROFILE", "HOME"]
@@ -321,7 +320,7 @@ fn which(nome: &str) -> Option<PathBuf> {
 pub fn localizar_claude(cfg: &Map<String, Value>) -> Option<String> {
     let bin = cfg.get("claude_bin").unwrap_or(&Value::Null);
     if verdadeiro(bin) {
-        return Some(texto_py(bin));
+        return Some(texto_simples(bin));
     }
     // No Windows só o executável nativo: um `claude.cmd` (npm) passaria a instrução pelo
     // cmd.exe, que reinterpreta & | % ^ e aspas.
@@ -336,15 +335,6 @@ pub fn localizar_claude(cfg: &Map<String, Value>) -> Option<String> {
         .flatten()
         .find(|p| p.is_file())
         .map(|p| p.to_string_lossy().into_owned())
-}
-
-/// Caminho do `execucao.py` citado na instrução (o mesmo que o motor Python cita).
-fn script_execucao() -> String {
-    caminhos::raiz_plugin()
-        .map(|r| r.join("hooks").join("execucao.py"))
-        .unwrap_or_else(|| PathBuf::from("hooks").join("execucao.py"))
-        .to_string_lossy()
-        .into_owned()
 }
 
 /// Unit systemd que contém este processo (lida do cgroup), se houver.
@@ -468,7 +458,6 @@ impl<'a> Verificador<'a> {
         let resultado = exe.and_then(|exe| {
             let mut cmd = Command::new(exe);
             cmd.args(["verificar", "--sessao", sid])
-                .envs(self.c.ambiente_filho())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -911,12 +900,12 @@ impl<'a> Verificador<'a> {
         let skill = campo(dec, "skill");
         let mut linhas = vec![format!(
             "\n\nTarefa que parou: {} ({}); especialista `{}`, modelo `{}`{}.",
-            texto_py(campo(&tarefa, "id")),
+            texto_simples(campo(&tarefa, "id")),
             ou_texto(campo(&tarefa, "titulo"), "sem título"),
             ou_texto(campo(dec, "especialista"), "general-purpose"),
             ou_texto(campo(dec, "modelo"), "o mesmo"),
             if verdadeiro(skill) {
-                format!(", skill `{}`", texto_py(skill))
+                format!(", skill `{}`", texto_simples(skill))
             } else {
                 String::new()
             }
@@ -935,7 +924,7 @@ impl<'a> Verificador<'a> {
                 .map(|x| {
                     format!(
                         "`{}` ({}, {}, {})",
-                        texto_py(campo(x, "agent_id")),
+                        texto_simples(campo(x, "agent_id")),
                         ou_texto(campo(x, "agent_type"), "?"),
                         ou_texto(campo(x, "modelo"), "?"),
                         ou_texto(campo(x, "estado"), "?")
@@ -957,7 +946,7 @@ impl<'a> Verificador<'a> {
         }
         linhas.push(format!(
             "Repasse `tarefa: {}` a quem continuar o trabalho.",
-            texto_py(campo(&tarefa, "id"))
+            texto_simples(campo(&tarefa, "id"))
         ));
         linhas.join("\n")
     }
@@ -992,10 +981,10 @@ impl<'a> Verificador<'a> {
                 .map(|e| {
                     format!(
                         "`{}` (concluído `{}`, próximo `{}`, branch `{}`, pedido: {})",
-                        texto_py(campo(e, "slug")),
-                        texto_py(campo(e, "passo_concluido")),
-                        texto_py(campo(e, "proximo_passo")),
-                        texto_py(campo(e, "branch")),
+                        texto_simples(campo(e, "slug")),
+                        texto_simples(campo(e, "passo_concluido")),
+                        texto_simples(campo(e, "proximo_passo")),
+                        texto_simples(campo(e, "branch")),
                         resumo(&ou_texto(campo(e, "pedido"), ""), 160)
                     )
                 })
@@ -1007,12 +996,12 @@ impl<'a> Verificador<'a> {
         }
         let slugs = execucoes
             .iter()
-            .map(|e| texto_py(campo(e, "slug")))
+            .map(|e| texto_simples(campo(e, "slug")))
             .collect::<Vec<_>>()
             .join(" ");
-        let script = script_execucao();
+        let exec = self.c.comando_execucao();
         format!(
-            "\n\nExecuções ponta a ponta paradas por este limite (execucao.py), cada uma exige um \
+            "\n\nExecuções ponta a ponta paradas por este limite (estado em `{exec}`), cada uma exige um \
              subagente que continue:\n{}\n\
              Para cada linha: se o subagente original ainda existir nesta sessão, use SendMessage; senão \
              abra um novo com o especialista e o modelo indicados, EM PRIMEIRO PLANO \
@@ -1021,10 +1010,10 @@ impl<'a> Verificador<'a> {
              (casos de 10/12 e 22/12, subagente interrompido no meio). No prompt do subagente passe o slug, o plano registrado, o \
              último passo concluído e a frase \"continue do próximo passo sem refazer push, merge ou deploy\", \
              e mande que a PRIMEIRA ação dele seja \
-             `python3 {script} retomada <slug> --especialista \"<especialista>\" --modelo \
+             `{exec} retomada <slug> --especialista \"<especialista>\" --modelo \
              <modelo> --sessao <id desta sessão>` para cada slug que conduzir, depois \
-             `python3 {script} verificar <slug>` (sempre este caminho: o estado fica ao lado do \
-             script, e um worktree teria outro). Esse registro é a prova de que a \
+             `{exec} verificar <slug>` (sempre com este `--projeto`: sem ele, um worktree leria outro \
+             estado). Esse registro é a prova de que a \
              instrução chegou: sem ele a continuidade considera a execução não encaminhada e tenta de novo. \
              Slugs: {slugs}.",
             linhas.join("\n")
@@ -1059,12 +1048,12 @@ impl<'a> Verificador<'a> {
         let bloco = self.bloco_tarefa(campo(limite, "tarefa_id"), origem.is_some())
             + &self.bloco_execucoes(execucoes);
         let erro = match limite.as_object().and_then(|m| m.get("erro")) {
-            Some(v) => texto_py(v),
+            Some(v) => texto_simples(v),
             None => "limite".into(),
         };
         let tentativas = s
             .get("tentativas")
-            .map(texto_py)
+            .map(texto_simples)
             .unwrap_or_else(|| "0".into());
         let texto = format!(
             "{MARCA} Retomada automática: esta sessão parou por {erro} em {} e o horário de retomada chegou \
@@ -1083,10 +1072,13 @@ impl<'a> Verificador<'a> {
             let pai = s.get("origem").filter(|v| verdadeiro(v));
             let entrega = match pai {
                 Some(p) => {
-                    let nome_pai = s.get("origem_nome").filter(|v| verdadeiro(v)).map(texto_py);
+                    let nome_pai = s
+                        .get("origem_nome")
+                        .filter(|v| verdadeiro(v))
+                        .map(texto_simples);
                     format!(
                         " {}",
-                        Self::como_entregar(&texto_py(p), nome_pai.as_deref())
+                        Self::como_entregar(&texto_simples(p), nome_pai.as_deref())
                     )
                 }
                 None => String::new(),
@@ -1105,7 +1097,7 @@ impl<'a> Verificador<'a> {
             .get("transcript")
             .filter(|v| verdadeiro(v))
             .map(|t| {
-                PathBuf::from(texto_py(t))
+                PathBuf::from(texto_simples(t))
                     .with_extension("")
                     .join("subagents")
             })
@@ -1121,7 +1113,7 @@ impl<'a> Verificador<'a> {
     }
 
     // -------------------------------------------------------- retomada
-    /// Roda o `claude -p --resume` da sessão; o resultado tem as chaves do dicionário do Python.
+    /// Roda o `claude -p --resume` da sessão; o resultado é um objeto com `ok`, `motivo` e afins.
     fn executar_retomada(
         &self,
         sid: &str,
@@ -1163,11 +1155,16 @@ impl<'a> Verificador<'a> {
         let permissao = cfg.get("permissao").unwrap_or(&Value::Null);
         if verdadeiro(permissao) {
             comando.push("--permission-mode".into());
-            comando.push(texto_py(permissao));
+            comando.push(texto_simples(permissao));
         }
         comando.push(self.instrucao(s, cfg, fork.then_some(sid), nome, execucoes));
-        let mut ambiente = self.c.ambiente_filho();
-        ambiente.push((ENV_ORIGEM.into(), sid.into()));
+        let mut ambiente: Vec<(String, String)> = vec![
+            (ENV_ORIGEM.into(), sid.into()),
+            (
+                "CLAUDE_PROJECT_DIR".into(),
+                self.c.projeto.to_string_lossy().into_owned(),
+            ),
+        ];
         // A instrução pede primeiro plano, mas nem sempre é seguida: a espera vai até pouco
         // antes do prazo da retomada, para o subagente terminar e o relatório sair.
         let timeout_min = num(cfg, "timeout_retomada_min");
@@ -1195,7 +1192,7 @@ impl<'a> Verificador<'a> {
         }
         let resultado = dado.get("result").unwrap_or(&Value::Null);
         let mut texto = if verdadeiro(resultado) {
-            texto_py(resultado)
+            texto_simples(resultado)
         } else {
             String::new()
         };
@@ -1256,7 +1253,7 @@ impl<'a> Verificador<'a> {
         let motivo = if tentativas >= num(cfg, "max_tentativas") {
             Some(format!(
                 "{} tentativas sem sucesso",
-                texto_py(s.get("tentativas").unwrap_or(&Value::Null))
+                texto_simples(s.get("tentativas").unwrap_or(&Value::Null))
             ))
         } else if momento > teto || reset.is_some_and(|r| r > teto) {
             Some(format!(
@@ -1353,7 +1350,7 @@ impl<'a> Verificador<'a> {
             } else {
                 "na própria sessão"
             },
-            texto_py(&tentativas),
+            texto_simples(&tentativas),
             texto_cfg(cfg, "max_tentativas")
         );
         let nome = viva
@@ -1371,11 +1368,11 @@ impl<'a> Verificador<'a> {
         let enviar: Vec<String> = execucoes
             .iter()
             .filter(|e| verdadeiro(campo(e, "slug")))
-            .map(|e| texto_py(campo(e, "slug")))
+            .map(|e| texto_simples(campo(e, "slug")))
             .collect();
         let mut antes: Vec<(String, Value, Value)> = Vec::new();
         for e in execucoes.iter().filter(|e| verdadeiro(campo(e, "slug"))) {
-            let slug = texto_py(campo(e, "slug"));
+            let slug = texto_simples(campo(e, "slug"));
             let par = (
                 slug.clone(),
                 campo(e, "passo_concluido").clone(),
@@ -1400,6 +1397,26 @@ impl<'a> Verificador<'a> {
 
     /// Uma sessão: decide, retoma com o `claude -p` (fora da trava) e registra o resultado.
     fn tratar(&self, sid: &str, cfg: &Map<String, Value>, seco: bool) -> Result<(), Falha> {
+        let pasta = self.cont().com_estado(false, |_, estado| {
+            Ok(estado
+                .get("sessoes")
+                .and_then(|todas| todas.get(sid))
+                .and_then(Value::as_object)
+                .and_then(|s| proj(s).as_str())
+                .map(PathBuf::from))
+        })?;
+        match pasta.and_then(|p| self.c.da_sessao(&p)) {
+            Some(c) => Verificador::novo(&c, self.executor).tratar_no_projeto(sid, cfg, seco),
+            None => self.tratar_no_projeto(sid, cfg, seco),
+        }
+    }
+
+    fn tratar_no_projeto(
+        &self,
+        sid: &str,
+        cfg: &Map<String, Value>,
+        seco: bool,
+    ) -> Result<(), Falha> {
         let mut cont = self.cont();
         let preparo = cont.com_estado(!seco, |cont, estado| {
             Ok(self.preparar(cont, estado, sid, cfg, seco))
@@ -1410,7 +1427,7 @@ impl<'a> Verificador<'a> {
         let nome = (!p.nome.is_empty()).then_some(p.nome.as_str());
         let mut resultado = self.executar_retomada(sid, &p.copia, &p.execucoes, cfg, p.fork, nome);
         // Retomada "ok" sem que cada execução listada confirme o recebimento da instrução
-        // (registro `retomada` no execucao.py) não conta como encaminhada.
+        // (registro `retomada` da execução) não conta como encaminhada.
         let ok_bruto = verdadeiro(resultado.get("ok").unwrap_or(&Value::Null));
         let faltam = if ok_bruto {
             self.nao_encaminhadas(&p.enviar, p.inicio)
@@ -1436,7 +1453,7 @@ impl<'a> Verificador<'a> {
             p.copia
                 .get("origem")
                 .filter(|v| verdadeiro(v))
-                .map(texto_py)
+                .map(texto_simples)
         };
         let r = |k: &str| resultado.get(k).cloned().unwrap_or(Value::Null);
         let relatorio_final = r("subtype").as_str() == Some("success") && verdadeiro(&r("texto"));
@@ -1584,7 +1601,7 @@ impl<'a> Verificador<'a> {
             let msg = if !faltam.is_empty() {
                 let mut msg = format!(
                     "retomada da sessão {} terminou, mas NÃO encaminhou a subagente as execuções \
-                     {} (sem registro `retomada` no execucao.py); {}",
+                     {} (sem registro `retomada` na execução); {}",
                     curto_s(sid),
                     faltam.join(", "),
                     if situacao(alvo) == "limite" {
@@ -1607,7 +1624,7 @@ impl<'a> Verificador<'a> {
                     hora_local(Some(agora()))
                 );
                 if destino.is_some() {
-                    let d = texto_py(&destino_sid);
+                    let d = texto_simples(&destino_sid);
                     msg += &format!(" na sessão {d} (`claude --resume {d}` para ver)");
                 }
                 if guardado.is_some() {
@@ -1636,11 +1653,11 @@ impl<'a> Verificador<'a> {
                 )
             } else {
                 let causa = if verdadeiro(&r("motivo")) {
-                    texto_py(&r("motivo"))
+                    texto_simples(&r("motivo"))
                 } else if verdadeiro(&r("subtype")) {
-                    texto_py(&r("subtype"))
+                    texto_simples(&r("subtype"))
                 } else {
-                    format!("código {}", texto_py(&r("codigo")))
+                    format!("código {}", texto_simples(&r("codigo")))
                 };
                 format!(
                     "retomada da sessão {} falhou ({causa}): {texto}. Sem nova tentativa \
@@ -1739,7 +1756,7 @@ fn voltar_para_limite(
     s.insert("proxima_verificacao".into(), iso(Some(proxima)));
 }
 
-/// `verificar [--seco] [--sessao <sid>]` (o `comando_verificar` do Python).
+/// `verificar [--seco] [--sessao <sid>]`.
 pub fn comando(c: &Caminhos, args: &[String], desligado: bool) -> i32 {
     if desligado {
         eprintln!("roteador: desligado (kill switch); nada verificado");
@@ -1749,7 +1766,7 @@ pub fn comando(c: &Caminhos, args: &[String], desligado: bool) -> i32 {
     let v = Verificador::novo(c, &executor);
     if let Some(i) = args.iter().position(|a| a == "--sessao") {
         let Some(sid) = args.get(i + 1) else {
-            eprintln!("uso: entrada.py verificar --sessao <sid>");
+            eprintln!("uso: roteador verificar --sessao <sid>");
             return 2;
         };
         return v.retomar(sid);
@@ -1767,6 +1784,7 @@ pub fn comando(c: &Caminhos, args: &[String], desligado: bool) -> i32 {
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod testes {
     use super::*;
+    use crate::caminhos::exibir;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Executor falso: devolve a resposta configurada e conta as chamadas.
@@ -1857,6 +1875,25 @@ mod testes {
     }
 
     #[test]
+    fn instrucao_das_execucoes_traz_um_comando_que_roda() {
+        let base = base_temporaria("instrucao");
+        let c = caminhos(&base);
+        let falso = Falso::ok("{}");
+        let v = Verificador::novo(&c, &falso);
+        let texto = v.bloco_execucoes(&[json!({"slug": "minha-tarefa", "branch": "feature/x"})]);
+        let exec = c.comando_execucao();
+        assert!(
+            texto.contains(&format!("`{exec} retomada <slug>")),
+            "{texto}"
+        );
+        assert!(texto.contains(&format!("`{exec} verificar <slug>`")));
+        assert!(exec.contains(&crate::instalar::aspas_shell(&exibir(&c.projeto))));
+        // Nada de interpretador na frente do binário.
+        assert!(texto.contains(&format!("seja `{exec} ")), "{texto}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn retomada_ok_conclui_a_sessao_e_avisa() {
         let base = base_temporaria("ok");
         let c = caminhos(&base);
@@ -1880,6 +1917,41 @@ mod testes {
         assert!(avisos
             .iter()
             .any(|a| a["texto"].as_str().unwrap().contains("terminou às")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O timer roda sem projeto; a sessão retomada usa as tarefas e execuções do projeto dela.
+    #[test]
+    fn retomada_usa_o_projeto_da_sessao() {
+        let base = base_temporaria("outro-projeto");
+        let c = caminhos(&base);
+        let outro = base.canonicalize().unwrap().join("outro");
+        let execucoes = outro.join(".claude/roteador/execucao");
+        std::fs::create_dir_all(&execucoes).unwrap();
+        std::fs::create_dir_all(outro.join("sub")).unwrap();
+        std::fs::write(
+            execucoes.join("minha-tarefa.json"),
+            json!({"slug": "minha-tarefa", "situacao": "em_andamento", "session_id": "s1",
+                   "passo_concluido": "push", "proximo_passo": "ci_branch",
+                   "atualizado_em": escrever_iso(agora() - 700)})
+            .to_string(),
+        )
+        .unwrap();
+        let mut sessao = sessao_limite(&c, 1);
+        sessao["cwd"] = json!(outro.join("sub").to_string_lossy());
+        gravar_estado(
+            &c,
+            json!({"s1": sessao}),
+            json!({"retomada_destacada": false, "claude_bin": "/falso/claude"}),
+        );
+        let falso = Falso::ok(r#"{"result": "feito", "subtype": "success", "session_id": "s1"}"#);
+        assert_eq!(Verificador::novo(&c, &falso).verificar(false).unwrap(), 0);
+        let instrucao = falso.ultimo.lock().unwrap().last().unwrap().clone();
+        assert!(instrucao.contains("minha-tarefa"), "{instrucao}");
+        assert!(
+            instrucao.contains(&format!("--projeto {}", exibir(&outro))),
+            "{instrucao}"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2035,7 +2107,7 @@ mod testes {
         );
         assert_eq!(
             erro.unwrap_err(),
-            FalhaExecucao::Inicio("FileNotFoundError")
+            FalhaExecucao::Inicio("arquivo_inexistente")
         );
     }
 

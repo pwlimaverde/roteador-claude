@@ -1,17 +1,17 @@
 //! Estado da execução ponta a ponta de cada tarefa (pedido → merge na dev → relatório).
 //!
-//! Port de `hooks/execucao.py`: um JSON por execução em `<estado>/execucao/<slug>.json`
+//! Estado da execução ponta a ponta: um JSON por execução em `<estado>/execucao/<slug>.json`
 //! (ou `ROTEADOR_EXECUCAO_DIR`), histórico em `log.jsonl` na mesma pasta, gravação atômica
 //! com recuo 2. A leitura (`resumo_pendentes`, `ativas`) serve ao gancho; o comando
-//! `roteador execucao ...` tem os mesmos subcomandos e a mesma saída do Python.
+//! `roteador execucao ...` lê e grava o mesmo estado.
 
 use crate::armazem::{acrescentar_linha, gravar_json_recuo, texto_json};
 use crate::caminhos::Caminhos;
 use crate::relogio::agora;
 use crate::tarefas;
+use roteador_nucleo::formato;
 use roteador_nucleo::json::{campo, verdadeiro};
 use roteador_nucleo::mascarar::mascarar;
-use roteador_nucleo::pyjson;
 use roteador_nucleo::tarefas::valido;
 use roteador_nucleo::tempo::escrever_iso;
 use roteador_nucleo::texto::{fatiar, splitlines, strip};
@@ -103,7 +103,7 @@ fn registrar_log(dir: &Path, evento: &str, slug: &str, dados: &[(&str, Value)]) 
     }
     let _ = acrescentar_linha(
         &dir.join("log.jsonl"),
-        &format!("{}\n", pyjson::compacto(&Value::Object(linha))),
+        &format!("{}\n", formato::compacto(&Value::Object(linha))),
     );
 }
 
@@ -161,13 +161,14 @@ pub fn para_retomar(dir: &Path, desde: Option<i64>) -> Vec<Value> {
         .collect()
 }
 
-/// `str(x)` dos campos impressos no resumo (`None` para nulo, como o f-string do Python).
+/// Texto dos campos impressos no resumo.
 fn t(v: &Value) -> String {
-    roteador_nucleo::json::texto_py(v)
+    roteador_nucleo::json::texto_simples(v)
 }
 
 /// Texto curto para o `SessionStart`; `None`: todas. As em curso nunca são cortadas.
-pub fn resumo_pendentes(dir: &Path, limite: Option<usize>) -> String {
+pub fn resumo_pendentes(c: &Caminhos, limite: Option<usize>) -> String {
+    let dir = c.execucao.as_path();
     let itens = pendentes(dir);
     if itens.is_empty() {
         return String::new();
@@ -202,8 +203,9 @@ pub fn resumo_pendentes(dir: &Path, limite: Option<usize>) -> String {
             .collect();
         blocos.push(format!(
             "[execução] Tarefas ponta a ponta em andamento (plano 41 §12). Antes de agir, rode \
-             `python3 .claude/hooks/execucao.py verificar <slug>` e continue do próximo passo, \
+             `{} verificar <slug>` e continue do próximo passo, \
              sem refazer push, merge ou deploy:\n{}",
+            c.comando_execucao(),
             linhas.join("\n")
         ));
     }
@@ -226,7 +228,7 @@ pub fn resumo_pendentes(dir: &Path, limite: Option<usize>) -> String {
             .collect();
         if com_dono.len() > vagas {
             linhas.push(format!(
-                "- … e mais {} (`execucao.py pendentes`)",
+                "- … e mais {} (`execucao pendentes`)",
                 com_dono.len() - vagas
             ));
         }
@@ -299,7 +301,7 @@ fn iniciar(
         }
     }
     let mut estado = novo_estado(slug, pedido, branch, x);
-    // O Python cria a pasta no `gravar` (e valida o slug antes de gravar).
+    // A pasta é criada ao gravar, depois de validar o slug.
     arquivo(dir, slug)?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     gravar(dir, &mut estado)?;
@@ -419,7 +421,7 @@ fn aplicar_passo(
         None => false,
     };
     if !avanca && !atual.is_null() && atual.as_str().and_then(indice_passo).is_none() {
-        // Passo antigo desconhecido: o `PASSOS.index` do Python levantaria ValueError.
+        // Passo antigo desconhecido: erro, em vez de adivinhar a ordem.
         return Err(format!("'{}' is not in list", t(&atual)));
     }
     if avanca {
@@ -516,7 +518,7 @@ fn rodar(comando: &[&str], cwd: &Path, timeout_s: u64) -> (i32, String) {
             _ => {
                 let _ = filho.kill();
                 let _ = filho.wait();
-                return (127, "TimeoutExpired".into());
+                return (127, "tempo_esgotado".into());
             }
         }
     };
@@ -583,8 +585,8 @@ fn run_verde_que_contem(cwd: &Path, lista: &[Value], sha: &str) -> Option<Value>
         .map(|r| (*r).clone())
 }
 
-fn deploy_implantou(cwd: &Path, run_id: &Value) -> Value {
-    if !verdadeiro(run_id) {
+fn deploy_implantou(cwd: &Path, run_id: &Value, nome_job: &str) -> Value {
+    if !verdadeiro(run_id) || nome_job.is_empty() {
         return Value::Null;
     }
     let id = t(run_id);
@@ -597,7 +599,7 @@ fn deploy_implantou(cwd: &Path, run_id: &Value) -> Value {
         return Value::Null;
     };
     for job in campo(&dados, "jobs").as_array().into_iter().flatten() {
-        if t(campo(job, "name")).starts_with("Deploy DEV") {
+        if t(campo(job, "name")).starts_with(nome_job) {
             return json!(campo(job, "conclusion").as_str() == Some("success"));
         }
     }
@@ -618,6 +620,48 @@ fn numeros(tag: &str) -> Vec<u64> {
     saida
 }
 
+/// Nomes do pipeline do projeto (`extensoes.execucao.pipeline` da configuração). Workflow, job ou
+/// tag vazios ou nulos desligam a etapa; sem a chave `pipeline`, valem os nomes de antes dela.
+struct Pipeline {
+    branch: String,
+    ci: String,
+    deploy: String,
+    job_deploy: String,
+    tag: String,
+}
+
+impl Pipeline {
+    fn do_projeto(c: &Caminhos) -> Self {
+        let config = crate::roteador::carregar_config(c).unwrap_or(Value::Null);
+        Self::da_config(campo(
+            campo(campo(&config, "extensoes"), "execucao"),
+            "pipeline",
+        ))
+    }
+
+    fn da_config(p: &Value) -> Self {
+        let texto = |chave: &str, ausente: &str, antigo: &str| match p {
+            Value::Object(m) => match m.get(chave) {
+                None => ausente.to_string(),
+                Some(v) => v.as_str().unwrap_or("").trim().to_string(),
+            },
+            _ => antigo.to_string(),
+        };
+        let branch = texto("branch_integracao", "dev", "dev");
+        Self {
+            branch: if branch.is_empty() {
+                "dev".into()
+            } else {
+                branch
+            },
+            ci: texto("workflow_ci", "ci.yml", "ci.yml"),
+            deploy: texto("workflow_deploy", "", "deploy-dev.yml"),
+            job_deploy: texto("job_deploy", "", "Deploy DEV"),
+            tag: texto("padrao_tag", "", "v*-beta.*"),
+        }
+    }
+}
+
 fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
     let dir = &c.execucao;
     let Some(Value::Object(mut estado)) = ler(dir, slug) else {
@@ -629,6 +673,8 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
     } else {
         c.raiz.clone()
     };
+    let pipe = Pipeline::do_projeto(c);
+    let integracao = format!("origin/{}", pipe.branch);
     let mut obs = Vec::new();
     rodar(
         &["git", "fetch", "--quiet", "--prune", "--tags", "origin"],
@@ -644,7 +690,13 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
     let mut remoto: Option<String> = None;
     if !branch.is_empty() {
         let (codigo, saida) = rodar(
-            &["git", "ls-remote", "--heads", "origin", &branch],
+            // Nome completo: só `login` casaria também com `feature/login`.
+            &[
+                "git",
+                "ls-remote",
+                "origin",
+                &format!("refs/heads/{branch}"),
+            ],
             &cwd,
             60,
         );
@@ -670,18 +722,24 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
                 provado = Some("push");
             }
         }
-        if let Some(run) = run_verde_que_contem(&cwd, &runs(&cwd, "ci.yml", &branch), &head) {
+        if pipe.ci.is_empty() {
+            if provado == Some("push") {
+                provado = Some("ci_branch");
+                obs.push("projeto sem workflow de CI: etapa dispensada".into());
+            }
+        } else if let Some(run) = run_verde_que_contem(&cwd, &runs(&cwd, &pipe.ci, &branch), &head)
+        {
             roteador_nucleo::json::objeto_mut(&mut estado, "runs")
                 .insert("ci_branch".into(), campo(&run, "databaseId").clone());
             provado = Some("ci_branch");
         }
-        if ancestral(&cwd, &head, "origin/dev") {
+        if ancestral(&cwd, &head, &integracao) {
             let negado = format!("^{head}");
             let (codigo, saida) = rodar(
                 &[
                     "git",
                     "log",
-                    "origin/dev",
+                    &integracao,
                     "--merges",
                     "--ancestry-path",
                     "--reverse",
@@ -700,7 +758,7 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
                 }
             }
             provado = Some("merge");
-            obs.push(format!("head {} já está na origin/dev", fatiar(&head, 8)));
+            obs.push(format!("head {} já está na {integracao}", fatiar(&head, 8)));
         }
     }
     let merge_sha = estado
@@ -708,21 +766,31 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if !merge_sha.is_empty() && ancestral(&cwd, &merge_sha, "origin/dev") {
+    if !merge_sha.is_empty() && ancestral(&cwd, &merge_sha, &integracao) {
         if indice_passo(provado.unwrap_or("planejado")) < indice_passo("merge") {
             provado = Some("merge");
         }
-        if let Some(run) = run_verde_que_contem(&cwd, &runs(&cwd, "ci.yml", "dev"), &merge_sha) {
-            roteador_nucleo::json::objeto_mut(&mut estado, "runs")
-                .insert("ci_dev".into(), campo(&run, "databaseId").clone());
+        let ci = if pipe.ci.is_empty() {
+            Some(Value::Null)
+        } else {
+            run_verde_que_contem(&cwd, &runs(&cwd, &pipe.ci, &pipe.branch), &merge_sha)
+        };
+        if let Some(run) = ci {
+            if verdadeiro(&run) {
+                roteador_nucleo::json::objeto_mut(&mut estado, "runs")
+                    .insert("ci_dev".into(), campo(&run, "databaseId").clone());
+            }
             provado = Some("ci_dev");
-            if let Some(dep) =
-                run_verde_que_contem(&cwd, &runs(&cwd, "deploy-dev.yml", "dev"), &merge_sha)
+            if pipe.deploy.is_empty() {
+                provado = Some("deploy_dev");
+                obs.push("projeto sem workflow de deploy: etapa dispensada".into());
+            } else if let Some(dep) =
+                run_verde_que_contem(&cwd, &runs(&cwd, &pipe.deploy, &pipe.branch), &merge_sha)
             {
                 roteador_nucleo::json::objeto_mut(&mut estado, "runs")
                     .insert("deploy_dev".into(), campo(&dep, "databaseId").clone());
                 provado = Some("deploy_dev");
-                let implantou = deploy_implantou(&cwd, campo(&dep, "databaseId"));
+                let implantou = deploy_implantou(&cwd, campo(&dep, "databaseId"), &pipe.job_deploy);
                 if implantou == json!(false) {
                     obs.push(
                         "Deploy → DEV verde sem implantar (job de deploy pulado: só ferramental/docs \
@@ -733,18 +801,15 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
                 estado.insert("deploy_implantou".into(), implantou);
             }
         }
-        let (codigo, saida) = rodar(
-            &[
-                "git",
-                "tag",
-                "--contains",
-                &merge_sha,
-                "--list",
-                "v*-beta.*",
-            ],
-            &cwd,
-            60,
-        );
+        let (codigo, saida) = if pipe.tag.is_empty() {
+            (0, String::new())
+        } else {
+            rodar(
+                &["git", "tag", "--contains", &merge_sha, "--list", &pipe.tag],
+                &cwd,
+                60,
+            )
+        };
         if codigo == 0 && !saida.is_empty() {
             let mut tags: Vec<&str> = saida.split_whitespace().collect();
             tags.sort_by_key(|t| numeros(t));
@@ -764,7 +829,7 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
         if atual.is_none() || i_atual.is_some_and(|ia| ip > ia) {
             obs.push(format!(
                 "estado atrasado: `{}` → `{p}` (comprovado no git/GitHub)",
-                atual.as_deref().unwrap_or("None")
+                atual.as_deref().unwrap_or("nenhum")
             ));
             estado.insert("passo_concluido".into(), json!(p));
             estado.insert("proximo_passo".into(), json!(proximo(Some(p))));
@@ -774,7 +839,7 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
                 && indice_passo("merge").is_some_and(|im| ip < im)
             {
                 obs.push(format!(
-                    "DIVERGÊNCIA: estado diz `{a}`, mas o merge não aparece na origin/dev"
+                    "DIVERGÊNCIA: estado diz `{a}`, mas o merge não aparece na {integracao}"
                 ));
             }
         }
@@ -808,7 +873,7 @@ fn imprimir(dados: &Value) {
     println!("{}", texto_json(dados, 2));
 }
 
-/// Argumentos no estilo do `argparse`: posicionais e `--opção valor`/`--opção=valor`.
+/// Argumentos: posicionais e `--opção valor`/`--opção=valor`.
 struct Args {
     posicionais: Vec<String>,
     opcoes: Vec<(String, Option<String>)>,
@@ -884,14 +949,14 @@ impl Args {
     }
 }
 
-const USO: &str = "usage: execucao.py [-h] {iniciar,passo,status,pendentes,verificar,grupo,retomada,migrar-tarefas} ...";
+const USO: &str = "usage: roteador execucao [-h] {iniciar,passo,status,pendentes,verificar,grupo,retomada,migrar-tarefas} ...";
 
 fn erro_uso(texto: &str) -> i32 {
-    eprintln!("{USO}\nexecucao.py: error: {texto}");
+    eprintln!("{USO}\nroteador execucao: error: {texto}");
     2
 }
 
-/// `roteador execucao <subcomando> ...`: mesma saída e mesmos arquivos de `execucao.py`.
+/// `roteador execucao <subcomando> ...`: saída e arquivos de estado da execução.
 pub fn main(c: &Caminhos, argv: &[String]) -> i32 {
     let Some((comando, resto)) = argv.split_first() else {
         return erro_uso("the following arguments are required: comando");
@@ -908,7 +973,7 @@ pub fn main(c: &Caminhos, argv: &[String]) -> i32 {
             0
         }),
         "pendentes" => cmd_simples(resto, 0).map(|_| {
-            let texto = resumo_pendentes(&c.execucao, None);
+            let texto = resumo_pendentes(c, None);
             println!("{}", if texto.is_empty() { "nenhuma execução pendente" } else { &texto });
             0
         }),

@@ -1,22 +1,21 @@
-//! Operações de texto com a semântica do `str` do Python (contagem por caractere,
-//! `strip`, `splitlines` e `\s`), para os textos e cortes saírem iguais nos dois motores.
+//! Operações de texto por caractere (não por byte): aparar, dividir em linhas e cortar.
 
-/// Espaço para o `str.isspace()` e o `\s` do Python (inclui `\x1c`–`\x1f`, que o Rust não conta).
+/// Espaço em branco, incluindo os separadores `\x1c`–`\x1f` (que `char::is_whitespace` não conta).
 pub fn espaco(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
 
-/// `str.strip()`.
+/// Apara espaços das duas pontas.
 pub fn strip(s: &str) -> &str {
     s.trim_matches(espaco)
 }
 
-/// `str.lstrip()`.
+/// Apara espaços do início.
 pub fn lstrip(s: &str) -> &str {
     s.trim_start_matches(espaco)
 }
 
-/// Quebras de linha do `str.splitlines()`.
+/// Quebras de linha reconhecidas (inclui as do Unicode).
 fn quebra(c: char) -> bool {
     matches!(
         c,
@@ -32,7 +31,7 @@ fn quebra(c: char) -> bool {
     )
 }
 
-/// `str.splitlines()` (sem as quebras; `\r\n` conta como uma).
+/// Linhas do texto (sem as quebras; `\r\n` conta como uma).
 pub fn splitlines(s: &str) -> Vec<&str> {
     let mut linhas = Vec::new();
     let mut inicio = 0;
@@ -56,7 +55,7 @@ pub fn splitlines(s: &str) -> Vec<&str> {
     linhas
 }
 
-/// `s[:n]` do Python (por caractere, não por byte).
+/// Primeiros `n` caracteres.
 pub fn fatiar(s: &str, n: usize) -> &str {
     match s.char_indices().nth(n) {
         Some((i, _)) => &s[..i],
@@ -64,7 +63,7 @@ pub fn fatiar(s: &str, n: usize) -> &str {
     }
 }
 
-/// `s[-n:]` do Python.
+/// Últimos `n` caracteres.
 pub fn final_de(s: &str, n: usize) -> &str {
     let total = s.chars().count();
     if total <= n {
@@ -76,7 +75,7 @@ pub fn final_de(s: &str, n: usize) -> &str {
     }
 }
 
-/// `len(s)` do Python.
+/// Quantidade de caracteres.
 pub fn tamanho(s: &str) -> usize {
     s.chars().count()
 }
@@ -119,7 +118,7 @@ mod testes {
     use super::*;
 
     #[test]
-    fn como_o_python() {
+    fn semantica() {
         assert_eq!(splitlines("a\r\nb\nc\r"), vec!["a", "b", "c"]);
         assert_eq!(splitlines("a\n\nb"), vec!["a", "", "b"]);
         assert_eq!(splitlines(""), Vec::<&str>::new());

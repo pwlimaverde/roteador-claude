@@ -1,12 +1,12 @@
-//! Caminhos do projeto: os mesmos de `hooks/caminhos.py` + `python/entrada.py`
+//! Caminhos do projeto
 //! (variável de ambiente primeiro; sem ela, o layout do plugin a partir de
 //! `CLAUDE_PROJECT_DIR` ou da pasta atual).
 
 use std::env;
 use std::path::{Path, PathBuf};
 
-/// Como o `_env` de `hooks/caminhos.py`: valor sem espaços nas pontas e `~` expandido.
-fn var(nome: &str) -> Option<PathBuf> {
+/// Variável de ambiente como caminho: valor sem espaços nas pontas e `~` expandido.
+pub fn var(nome: &str) -> Option<PathBuf> {
     let valor = env::var(nome).ok()?;
     let valor = valor.trim();
     if valor.is_empty() {
@@ -35,6 +35,7 @@ fn expandir_til(valor: &str) -> PathBuf {
     }
 }
 
+#[derive(Clone)]
 pub struct Caminhos {
     pub projeto: PathBuf,
     /// `ROTEADOR_HOME` (padrão `<projeto>/.claude`).
@@ -55,7 +56,7 @@ pub struct Caminhos {
     pub claude_usuario: PathBuf,
 }
 
-/// Primeira pasta, de `pasta` para cima, que tem `.git` (o `_raiz_git` de `entrada.py`).
+/// Primeira pasta, de `pasta` para cima, que tem `.git`.
 fn raiz_git(pasta: &Path) -> Option<PathBuf> {
     pasta
         .ancestors()
@@ -63,9 +64,83 @@ fn raiz_git(pasta: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// Executável em uso. No Linux, um binário trocado durante a execução aparece com o sufixo
+/// ` (deleted)`: o caminho sem ele é o do binário novo, que é o que deve ser chamado depois.
+fn executavel() -> String {
+    env::current_exe()
+        .map(|p| {
+            let texto = exibir(&p);
+            texto
+                .strip_suffix(" (deleted)")
+                .map(str::to_string)
+                .unwrap_or(texto)
+        })
+        .unwrap_or_else(|_| "roteador".into())
+}
+
+/// Caminho real (links e nomes curtos resolvidos); o próprio, se não existir. No Windows o
+/// `canonicalize` devolve o prefixo `\\?\`, que nunca casa com o `C:\...` do Claude Code.
+pub fn real(p: &Path) -> PathBuf {
+    let Ok(real) = p.canonicalize() else {
+        return p.to_path_buf();
+    };
+    match real.to_str().and_then(|t| t.strip_prefix(r"\\?\")) {
+        // `\\?\UNC\servidor\pasta` só é equivalente a `\\servidor\pasta`.
+        Some(resto) => match resto.strip_prefix(r"UNC\") {
+            Some(rede) => PathBuf::from(format!(r"\\{rede}")),
+            None => PathBuf::from(resto),
+        },
+        None => real,
+    }
+}
+
+/// Caminho para textos e comandos: sem o prefixo `\\?\` do Windows e, lá, com `/` (que o Git
+/// Bash e o PowerShell aceitam sem escape).
+pub fn exibir(p: &Path) -> String {
+    let texto = p.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        texto.trim_start_matches(r"\\?\").replace('\\', "/")
+    } else {
+        texto
+    }
+}
+
 impl Caminhos {
-    /// Variáveis que o `preparar_ambiente` do Python deixa no ambiente dos filhos
-    /// (`notificar_cmd`, `claude -p`, comandos do `execucao`): os caminhos resolvidos.
+    /// Comando que os textos injetados mandam rodar. Leva o projeto explícito porque o Bash do
+    /// Claude Code não recebe `CLAUDE_PROJECT_DIR`: sem isso, um `cd` ou um worktree leria e
+    /// gravaria o estado em outra pasta.
+    pub fn comando_execucao(&self) -> String {
+        format!(
+            "{} execucao --projeto {}",
+            crate::instalar::aspas_shell(&executavel()),
+            crate::instalar::aspas_shell(&exibir(&self.projeto))
+        )
+    }
+
+    /// Pasta como aparece nos textos: relativa à raiz do projeto quando está dentro dela.
+    pub fn relativa(&self, pasta: &Path) -> String {
+        exibir(pasta.strip_prefix(&self.raiz).unwrap_or(pasta))
+    }
+
+    /// Caminhos do projeto da sessão nascida em `pasta`, se for outro que não este: o verificador
+    /// atende todas as sessões da máquina, e cada uma tem as próprias tarefas e execuções.
+    /// `ROTEADOR_ESTADO` fixado por fora vale para todas.
+    pub fn da_sessao(&self, pasta: &Path) -> Option<Caminhos> {
+        if var("ROTEADOR_ESTADO").is_some() {
+            return None;
+        }
+        let projeto = projeto_de(pasta, &self.claude_usuario)?;
+        let mut outro = montar(projeto, &|_| None);
+        if outro.projeto == self.projeto {
+            return None;
+        }
+        outro.continuidade = self.continuidade.clone();
+        outro.claude_usuario = self.claude_usuario.clone();
+        Some(outro)
+    }
+
+    /// Caminhos resolvidos, para o ambiente do `notificar_cmd`. As sessões retomadas não os
+    /// recebem: os ganchos delas resolvem o próprio projeto.
     pub fn ambiente_filho(&self) -> Vec<(String, String)> {
         let mut vars = vec![
             ("ROTEADOR_HOME", &self.home),
@@ -93,8 +168,17 @@ impl Caminhos {
 ///
 /// No Linux o `current_exe` segue links; se `bin/roteador` for um link para outro
 /// lugar (ex.: `rust/target/release`), a raiz certa vem do caminho de invocação.
-/// Vale a primeira candidata que tem `hooks/execucao.py`; sem nenhuma, a do executável.
+/// Vale a primeira candidata que tem `.claude-plugin/plugin.json`; sem nenhuma, a do executável.
 pub fn raiz_plugin() -> Option<PathBuf> {
+    // Declarada pelo Claude Code (`CLAUDE_PLUGIN_ROOT`) ou pelo usuário (`ROTEADOR_PLUGIN`).
+    // Vale só se tiver o marcador do plugin; senão cai na descoberta pelo caminho do binário.
+    let declarada = ["CLAUDE_PLUGIN_ROOT", "ROTEADOR_PLUGIN"]
+        .iter()
+        .filter_map(|v| var(v))
+        .find(|r| r.join(".claude-plugin").join("plugin.json").is_file());
+    if declarada.is_some() {
+        return declarada;
+    }
     let do_exe = env::current_exe()
         .ok()
         .and_then(|e| Some(e.parent()?.parent()?.to_path_buf()));
@@ -110,7 +194,7 @@ pub fn raiz_plugin() -> Option<PathBuf> {
         };
         Some(a.parent()?.parent()?.to_path_buf())
     });
-    let eh_plugin = |r: &PathBuf| r.join("hooks").join("execucao.py").is_file();
+    let eh_plugin = |r: &PathBuf| r.join(".claude-plugin").join("plugin.json").is_file();
     match (do_exe, da_invocacao) {
         (Some(e), _) if eh_plugin(&e) => Some(e),
         (_, Some(i)) if eh_plugin(&i) => Some(i),
@@ -119,12 +203,47 @@ pub fn raiz_plugin() -> Option<PathBuf> {
 }
 
 pub fn resolver() -> Caminhos {
-    // Mesmos padrões de `preparar_ambiente` (`python/entrada.py`): cada variável vale por
-    // si; o estado padrão é sempre `<projeto>/.claude/roteador`, mesmo com `ROTEADOR_HOME`.
-    let projeto = var("CLAUDE_PROJECT_DIR")
-        .or_else(|| env::current_dir().ok())
+    resolver_em(None)
+}
+
+fn pasta_do_usuario() -> PathBuf {
+    var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| {
+        var("HOME")
+            .or_else(|| var("USERPROFILE"))
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".claude")
+    })
+}
+
+/// Projeto a que `pasta` pertence: a mais próxima, dela para cima, com `.claude/roteador`. A do
+/// usuário não conta: `~/.claude/roteador` guarda o `.env` da máquina, não um projeto.
+fn projeto_de(pasta: &Path, usuario: &Path) -> Option<PathBuf> {
+    pasta
+        .ancestors()
+        .find(|p| {
+            let claude = p.join(".claude");
+            claude.join("roteador").is_dir() && real(&claude) != real(usuario)
+        })
+        .map(Path::to_path_buf)
+}
+
+/// Como `resolver`, com o projeto dado por quem chama (`execucao --projeto`). Sem ele e sem
+/// `CLAUDE_PROJECT_DIR` (o Bash do Claude Code não a recebe), procura da pasta atual para cima.
+pub fn resolver_em(projeto: Option<PathBuf>) -> Caminhos {
+    let projeto = projeto
+        .or_else(|| var("CLAUDE_PROJECT_DIR"))
+        .or_else(|| {
+            let atual = env::current_dir().ok()?;
+            Some(projeto_de(&atual, &pasta_do_usuario()).unwrap_or(atual))
+        })
         .unwrap_or_else(|| PathBuf::from("."));
-    let projeto = projeto.canonicalize().unwrap_or(projeto);
+    montar(projeto, &var)
+}
+
+/// Caminhos de `projeto`; cada variável vale por si, e o estado padrão é sempre
+/// `<projeto>/.claude/roteador`, mesmo com `ROTEADOR_HOME`.
+fn montar(projeto: PathBuf, var: &dyn Fn(&str) -> Option<PathBuf>) -> Caminhos {
+    let projeto = real(&projeto);
     let home = var("ROTEADOR_HOME").unwrap_or_else(|| projeto.join(".claude"));
     let estado = var("ROTEADOR_ESTADO").unwrap_or_else(|| projeto.join(".claude").join("roteador"));
     let config = var("ROTEADOR_CONFIG").or_else(|| {
@@ -142,12 +261,7 @@ pub fn resolver() -> Caminhos {
         })
     });
     let tarefas = var("ROTEADOR_TAREFAS_DIR").unwrap_or_else(|| estado.join("tarefas"));
-    let usuario = var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| {
-        var("HOME")
-            .or_else(|| var("USERPROFILE"))
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".claude")
-    });
+    let usuario = pasta_do_usuario();
     let continuidade =
         var("ROTEADOR_CONTINUIDADE_DIR").unwrap_or_else(|| usuario.join("roteador-continuidade"));
     let raiz = var("ROTEADOR_RAIZ").unwrap_or_else(|| projeto.clone());

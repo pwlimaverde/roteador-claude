@@ -1,7 +1,6 @@
 //! Política explícita: respostas do classificador → nível, modelo, especialista, skill.
 //!
-//! Espelha `nucleo/politica.py` linha a linha (inclusive a semântica de `dict.get`,
-//! verdade e números do Python), para a paridade no corpus ser de 100%.
+//! Função pura; o contrato é o corpus (`corpus/casos.json`, casos `politica`).
 
 use crate::json::{campo, numero, ou_zero, verdadeiro, NULO};
 use serde_json::{json, Map, Value};
@@ -65,7 +64,7 @@ pub fn tem_gatilho(texto: &str, gatilhos: &[String]) -> bool {
             continue;
         }
         let curto = g.chars().count() <= TAMANHO_GATILHO_CURTO;
-        // Todo início possível, inclusive ocorrências sobrepostas (o `re.search` do Python
+        // Todo início possível, inclusive ocorrências sobrepostas (a busca
         // testa cada posição; `match_indices` pularia as sobrepostas).
         let mut busca = 0;
         while let Some(rel) = baixo[busca..].find(&g) {
@@ -172,7 +171,7 @@ fn texto_opcional(v: &Value) -> Option<&str> {
     v.as_str()
 }
 
-/// A decisão (mesmas chaves do Python).
+/// A decisão.
 pub fn decidir(config: &Value, respostas: &Value, e: &Entrada<'_>) -> Map<String, Value> {
     let lim = campo(config, "limiares");
     let mut d = Map::new();
@@ -239,7 +238,7 @@ pub fn decidir(config: &Value, respostas: &Value, e: &Entrada<'_>) -> Map<String
             }
         }
     }
-    // Mesma ordem de chaves do Python (o log JSONL fica trocável byte a byte).
+    // Ordem de chaves fixa: o log JSONL fica comparável entre versões.
     d.insert("nivel_final".into(), json!(nivel));
     d.insert("escalada".into(), escalada);
     d.insert("modelo".into(), modelo_do_nivel(config, &nivel));

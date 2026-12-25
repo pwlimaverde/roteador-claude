@@ -1,6 +1,6 @@
 //! Datas ISO 8601 sem dependência: o núcleo recebe o "agora" pronto (segundos Unix UTC).
 //!
-//! Formato gravado igual ao do Python (`datetime.isoformat(timespec="seconds")` em
+//! Formato gravado (ISO 8601 com segundos, em
 //! UTC): `AAAA-MM-DDTHH:MM:SS+00:00`.
 
 /// Dias desde 1970-01-01 para a data civil (algoritmo de Howard Hinnant).
@@ -36,7 +36,7 @@ fn numero(texto: &str) -> Option<i64> {
     texto.parse().ok()
 }
 
-/// Lê `AAAA-MM-DDTHH:MM:SS[.fração][Z|±HH:MM]` (sem fuso = UTC, como o `de_iso` do Python).
+/// Lê `AAAA-MM-DDTHH:MM:SS[.fração][Z|±HH:MM]` (sem fuso = UTC).
 pub fn ler_iso(texto: &str) -> Option<i64> {
     let texto = texto.trim();
     let (data, resto) = texto.split_at_checked(10)?;
@@ -75,7 +75,7 @@ pub fn ler_iso(texto: &str) -> Option<i64> {
     Some(dias_de_civil(ano, mes, dia) * 86_400 + segundos - deslocamento)
 }
 
-/// Grava em UTC no formato do Python.
+/// Grava em UTC.
 pub fn escrever_iso(segundos: i64) -> String {
     let (ano, mes, dia) = civil_de_dias(segundos.div_euclid(86_400));
     let s = segundos.rem_euclid(86_400);

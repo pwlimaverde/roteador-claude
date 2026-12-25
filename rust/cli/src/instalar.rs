@@ -1,18 +1,15 @@
 //! `roteador instalar`: prepara um projeto e, se pedido, o agendador da máquina.
 //!
-//! Port de `python/instalar.py` e `python/roteador_motor/adaptadores/agendadores.py`:
-//! mesmos argumentos, mesmos arquivos (`.claude/roteador/{config.json,regras.md,.gitignore}`,
-//! unit + timer do systemd, linha de crontab ou XML do Agendador de Tarefas) e mesmo
-//! relatório. Uma diferença intencional: o agendador grava o próprio binário
-//! (`<binário> verificar`) no lugar de `python3 entrada.py verificar`, e por isso não grava
-//! `ROTEADOR_PYTHON` (ver `docs/decisoes.md`).
+//! Grava `.claude/roteador/{config.json,regras.md,.gitignore}` no projeto e, para o agendador,
+//! unit + timer do systemd, linha de crontab ou XML do Agendador de Tarefas, sempre com o
+//! próprio binário (`<binário> verificar`).
 //!
 //! Sem `--aplicar`, só grava os arquivos e mostra os comandos de ativação; com `--aplicar`,
 //! executa-os. Os testes nunca usam `--aplicar`.
 
 use crate::caminhos;
+use roteador_nucleo::formato;
 use roteador_nucleo::json::objeto_mut;
-use roteador_nucleo::pyjson;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -50,15 +47,15 @@ options:
   --intervalo-min INTERVALO_MIN
   --aplicar             executa os comandos de ativação/remoção";
 
-/// Erro de argumento no formato do `argparse` (sai com 2).
+/// Erro de argumento (sai com 2).
 fn erro_uso(texto: &str) -> i32 {
     eprintln!("{USO}\nroteador instalar: error: {texto}");
     2
 }
 
 // ------------------------------------------------------------ texto
-/// `shlex.quote`.
-pub fn shlex_quote(s: &str) -> String {
+/// Argumento seguro para um shell POSIX: aspas simples só quando preciso.
+pub fn aspas_shell(s: &str) -> String {
     if s.is_empty() {
         return "''".into();
     }
@@ -72,7 +69,7 @@ pub fn shlex_quote(s: &str) -> String {
     }
 }
 
-/// `xml.sax.saxutils.escape`.
+/// Escapa texto para XML.
 fn escapar_xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -86,7 +83,7 @@ fn ler_texto(caminho: &Path) -> std::io::Result<String> {
         .replace('\r', "\n"))
 }
 
-/// `write_text`: no Windows, `\n` vira `\r\n` (modo texto do Python).
+/// No Windows, `\n` vira `\r\n`.
 fn com_fim_de_linha(texto: &str) -> String {
     if cfg!(windows) {
         texto.replace('\n', "\r\n")
@@ -95,7 +92,7 @@ fn com_fim_de_linha(texto: &str) -> String {
     }
 }
 
-/// Caminho como o `str(Path.resolve())` do Python (sem o prefixo `\\?\` do Windows).
+/// Caminho como texto (sem o prefixo `\\?\` do Windows).
 fn exibir(caminho: &Path) -> String {
     let texto = caminho.to_string_lossy();
     texto
@@ -179,7 +176,7 @@ impl Agendador {
                     .join("\n");
                 let comando = executavel
                     .iter()
-                    .map(|p| shlex_quote(p))
+                    .map(|p| aspas_shell(p))
                     .collect::<Vec<_>>()
                     .join(" ");
                 let service = format!(
@@ -225,12 +222,12 @@ WantedBy=timers.target
             Agendador::Cron => {
                 let envs = ambiente
                     .iter()
-                    .map(|(k, v)| format!("{k}={}", shlex_quote(v)))
+                    .map(|(k, v)| format!("{k}={}", aspas_shell(v)))
                     .collect::<Vec<_>>()
                     .join(" ");
                 let comando = executavel
                     .iter()
-                    .map(|p| shlex_quote(p))
+                    .map(|p| aspas_shell(p))
                     .collect::<Vec<_>>()
                     .join(" ");
                 vec![(
@@ -314,7 +311,7 @@ WantedBy=timers.target
                 ]
             }
             Agendador::Cron => {
-                let arquivo = shlex_quote(&exibir(&destino.join(format!("{NOME}.cron"))));
+                let arquivo = aspas_shell(&exibir(&destino.join(format!("{NOME}.cron"))));
                 vec![vec![
                     "sh".into(),
                     "-c".into(),
@@ -365,8 +362,7 @@ WantedBy=timers.target
 }
 
 // ------------------------------------------------------------ gravação
-/// Grava um arquivo gerado. Falha de escrita interrompe o comando (o Python levantava
-/// `OSError`): nada de relatar sucesso nem rodar os comandos de ativação depois dela.
+/// Grava um arquivo gerado. Falha de escrita interrompe o comando: nada de relatar sucesso nem rodar os comandos de ativação depois dela.
 fn gravar(
     caminho: &Path,
     texto: &str,
@@ -380,7 +376,7 @@ fn gravar(
     }
     let texto = com_fim_de_linha(texto);
     let bytes: Vec<u8> = if utf16 {
-        // `encoding="utf-16"` do Python: BOM e ordem da máquina (little-endian).
+        // UTF-16 com BOM, little-endian (o que o `schtasks` espera).
         let mut b = vec![0xFF, 0xFE];
         for u in texto.encode_utf16() {
             b.extend_from_slice(&u.to_le_bytes());
@@ -436,7 +432,7 @@ fn instalar_projeto(projeto: &Path, forcar: bool) -> Result<Vec<String>, String>
     let mut relatorio = Vec::new();
     gravar(
         &destino.join("config.json"),
-        &format!("{}\n", pyjson::recuado(&config, 2)),
+        &format!("{}\n", formato::recuado(&config, 2)),
         forcar,
         &mut relatorio,
         false,
@@ -455,6 +451,19 @@ fn instalar_projeto(projeto: &Path, forcar: bool) -> Result<Vec<String>, String>
         &mut relatorio,
         false,
     )?;
+    // Só a primeira vez, mesmo com `--forcar`: o arquivo guarda a chave do usuário.
+    let env = destino.join(".env");
+    if env.exists() {
+        relatorio.push(format!("mantido  {}", exibir(&env)));
+    } else {
+        let exemplo = ler_texto(&dir_modelos.join("env.exemplo")).map_err(|e| e.to_string())?;
+        crate::armazem::gravar_atomico(&env, &destino.join(".env.tmp"), exemplo.as_bytes())
+            .map_err(|e| format!("falha ao gravar {}: {e}", exibir(&env)))?;
+        relatorio.push(format!(
+            "gravado  {} (ponha a chave do classificador aqui; fica fora do git)",
+            exibir(&env)
+        ));
+    }
     relatorio.push(format!("catálogo: {}", fontes.join(", ")));
     Ok(relatorio)
 }
@@ -651,7 +660,7 @@ fn ler_args(argv: &[String]) -> Result<Args, i32> {
     Ok(a)
 }
 
-/// `roteador instalar ...` (o `main` de `python/instalar.py`).
+/// `roteador instalar ...`.
 pub fn main(argv: &[String]) -> i32 {
     let a = match ler_args(argv) {
         Ok(a) => a,
@@ -751,12 +760,12 @@ mod testes {
     }
 
     #[test]
-    fn quote_como_o_shlex() {
-        assert_eq!(shlex_quote(""), "''");
-        assert_eq!(shlex_quote("/usr/bin/x"), "/usr/bin/x");
-        assert_eq!(shlex_quote("a b"), "'a b'");
-        assert_eq!(shlex_quote("it's"), "'it'\"'\"'s'");
-        assert_eq!(shlex_quote("ação"), "'ação'");
+    fn aspas_so_quando_preciso() {
+        assert_eq!(aspas_shell(""), "''");
+        assert_eq!(aspas_shell("/usr/bin/x"), "/usr/bin/x");
+        assert_eq!(aspas_shell("a b"), "'a b'");
+        assert_eq!(aspas_shell("it's"), "'it'\"'\"'s'");
+        assert_eq!(aspas_shell("ação"), "'ação'");
     }
 
     #[test]
@@ -796,7 +805,7 @@ mod testes {
     }
 
     #[test]
-    fn argumentos_como_o_argparse() {
+    fn argumentos() {
         assert_eq!(ler_args(&["--bla".into()]).err(), Some(2));
         assert_eq!(ler_args(&["--agendador".into(), "x".into()]).err(), Some(2));
         assert_eq!(ler_args(&["--projeto".into()]).err(), Some(2));

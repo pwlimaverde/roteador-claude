@@ -20,14 +20,5 @@
     "hosts": [
       "api.typesafe.ai"
     ]
-  },
-  "userConfig": {
-    "chave_classificador": {
-      "type": "string",
-      "title": "Chave do classificador (TypeSafe)",
-      "description": "Chave da API do classificador. Opcional: sem ela o roteador usa só atalhos e padrões. Guardada no cofre de credenciais do Claude Code, nunca em arquivo.",
-      "required": false,
-      "sensitive": true
-    }
   }
 }

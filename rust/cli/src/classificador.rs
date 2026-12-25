@@ -1,30 +1,32 @@
-//! Porta do classificador e os três adaptadores (port de `adaptadores/classificador_*.py`).
+//! Porta do classificador e os três adaptadores.
 //!
 //! - `gravado`: respostas de arquivo (`ROTEADOR_RESPOSTAS`), só com
-//!   `ROTEADOR_CLASSIFICADOR=gravado` no ambiente (corpus e paridade, sem rede);
+//!   `ROTEADOR_CLASSIFICADOR=gravado` no ambiente (corpus e testes, sem rede);
 //! - `regras`: não responde nada (a política decide pelos atalhos e padrões);
 //! - `jev`: HTTP com `ureq` 3 (síncrono, sem tokio), rustls com o provedor `ring` e prazo
-//!   de ponta a ponta (`timeout_global`). A chave vem só do ambiente.
+//!   de ponta a ponta (`timeout_global`). A chave vem do ambiente ou do `.env`
+//!   (`segredos`).
 //!
 //! Erro sai como código curto (`chave_ausente`, `timeout`, `http_<status>`,
 //! `rede_<tipo>`, `resposta_invalida`), nunca o corpo da resposta.
 
-use roteador_nucleo::json::{campo, numero, texto_py, verdadeiro};
+use crate::segredos;
+use roteador_nucleo::json::{campo, numero, texto_simples, verdadeiro};
 use serde_json::{json, Map, Value};
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const MODELO_PADRAO: &str = "jev-1.13.0";
 pub const URL_PADRAO: &str = "https://api.typesafe.ai/v1/systemone";
-const VAR_CHAVE_PLUGIN: &str = "CLAUDE_PLUGIN_OPTION_CHAVE_CLASSIFICADOR";
 
 /// Resultado de uma consulta.
 #[derive(Debug, PartialEq)]
 pub enum Erro {
     /// `FalhaClassificador(motivo)`: a decisão de segurança é aplicada.
     Falha(String),
-    /// Exceção de outro tipo no Python (o gancho inteiro vira "erro interno").
+    /// Resposta fora do contrato: o gancho inteiro vira "erro interno".
     Interno(&'static str),
 }
 
@@ -46,16 +48,16 @@ impl Classificador for Gravado {
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .ok_or_else(|| Erro::Falha("resposta_invalida".into()))?;
-        // `dados.get` num JSON que não é objeto: AttributeError no Python.
+        // JSON que não é objeto.
         let Value::Object(dados) = dados else {
-            return Err(Erro::Interno("AttributeError"));
+            return Err(Erro::Interno("formato_inesperado"));
         };
         if let Some(f) = dados.get("falha").filter(|f| verdadeiro(f)) {
-            return Err(Erro::Falha(texto_py(f)));
+            return Err(Erro::Falha(texto_simples(f)));
         }
         let respostas = match dados.get("respostas") {
             Some(Value::Object(m)) => m.clone(),
-            Some(v) if verdadeiro(v) => return Err(Erro::Interno("AttributeError")),
+            Some(v) if verdadeiro(v) => return Err(Erro::Interno("formato_inesperado")),
             _ => Map::new(),
         };
         // Só as perguntas feitas: o classificador real não responde o que não foi perguntado.
@@ -75,12 +77,15 @@ impl Classificador for Regras {
     }
 }
 
-/// Configuração do adaptador HTTP (mesmas chaves e padrões do Python).
+/// Configuração do adaptador HTTP.
 pub struct Jev {
+    /// Vazio = endereço da configuração recusado (`segredos::url`).
     pub url: String,
     pub timeout: Duration,
     pub modelo: String,
     pub chave_env: String,
+    /// Arquivos `.env` consultados depois do ambiente.
+    pub arquivos_env: Vec<PathBuf>,
 }
 
 fn texto_conf<'a>(a: &'a Value, b: &'a Value, chave: &str) -> Option<&'a str> {
@@ -94,9 +99,6 @@ impl Jev {
     pub fn de_config(config: &Value) -> Self {
         let cls = campo(config, "classificador");
         let jev = campo(config, "jev");
-        let url = texto_conf(cls, jev, "url")
-            .unwrap_or(URL_PADRAO)
-            .to_string();
         let timeout_s = [campo(cls, "timeout_s"), campo(jev, "timeout_s")]
             .into_iter()
             .find(|v| verdadeiro(v))
@@ -106,40 +108,39 @@ impl Jev {
             })
             .filter(|s| s.is_finite() && *s > 0.0)
             // Teto de um dia: acima disso `Duration::from_secs_f64` pode entrar em pânico
-            // e o prazo somado ao `Instant` estouraria; para o Python é espera "infinita".
+            // e o prazo somado ao `Instant` estouraria; vale como espera sem limite.
             .map(|s| s.min(86_400.0))
             .unwrap_or(4.0);
         let modelo_env = campo(cls, "modelo_env")
             .as_str()
             .filter(|s| !s.is_empty())
             .unwrap_or("ROTEADOR_JEV_MODELO");
-        let modelo = std::env::var(modelo_env)
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
+        let arquivos_env: Vec<PathBuf> = campo(config, "arquivos_env")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().map(PathBuf::from))
+            .collect();
+        let url = segredos::url(
+            texto_conf(cls, jev, "url").unwrap_or(URL_PADRAO),
+            &arquivos_env,
+        )
+        .unwrap_or_default();
+        let modelo = segredos::valor(modelo_env, &arquivos_env)
             .or_else(|| texto_conf(cls, jev, "modelo").map(str::to_string))
             .unwrap_or_else(|| MODELO_PADRAO.into());
-        let chave_env = campo(cls, "chave_env")
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("TYPESAFE_API_KEY")
-            .to_string();
+        let chave_env = segredos::nome_da_chave(config).to_string();
         Jev {
             url,
             timeout: Duration::from_secs_f64(timeout_s),
             modelo,
             chave_env,
+            arquivos_env,
         }
     }
 
     fn chave(&self) -> String {
-        std::env::var(&self.chave_env)
-            .ok()
-            .filter(|v| !v.is_empty())
-            .or_else(|| std::env::var(VAR_CHAVE_PLUGIN).ok())
-            .unwrap_or_default()
-            .trim()
-            .to_string()
+        segredos::valor(&self.chave_env, &self.arquivos_env).unwrap_or_default()
     }
 
     fn agente(&self) -> ureq::Agent {
@@ -161,15 +162,15 @@ impl Jev {
     }
 }
 
-/// Código curto da falha de rede (o nome da exceção que o Python veria).
+/// Código curto da falha de rede (vai para o status e o log).
 fn codigo_do_erro(erro: &ureq::Error) -> String {
     match erro {
         ureq::Error::StatusCode(c) => format!("http_{c}"),
         ureq::Error::Timeout(_) => "timeout".into(),
-        ureq::Error::Json(_) => "rede_JSONDecodeError".into(),
+        ureq::Error::Json(_) => "rede_json_invalido".into(),
         ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => "timeout".into(),
-        ureq::Error::Io(_) => "rede_OSError".into(),
-        _ => "rede_URLError".into(),
+        ureq::Error::Io(_) => "rede_erro_de_es".into(),
+        _ => "rede_indisponivel".into(),
     }
 }
 
@@ -179,6 +180,9 @@ impl Classificador for Jev {
         if segredo.is_empty() {
             return Err(Erro::Falha("chave_ausente".into()));
         }
+        if self.url.is_empty() {
+            return Err(Erro::Falha("url_recusada".into()));
+        }
         let corpo = json!({"model": self.modelo, "state": estado, "questions": perguntas});
         let inicio = Instant::now();
         let resposta = self
@@ -186,8 +190,8 @@ impl Classificador for Jev {
             .post(&self.url)
             .header("Authorization", &format!("Bearer {segredo}"))
             .header("Content-Type", "application/json")
-            // Mesmo corpo do Python (`json.dumps(..., ensure_ascii=False)`); o `send_json` recua.
-            .send(roteador_nucleo::pyjson::compacto(&corpo));
+            // Corpo compacto; o `send_json` recuaria.
+            .send(roteador_nucleo::formato::compacto(&corpo));
         let dados: Value = match resposta {
             Ok(mut r) => r
                 .body_mut()
@@ -287,6 +291,7 @@ mod testes {
             timeout: Duration::from_secs(5),
             modelo: "jev-teste".into(),
             chave_env: chave_env.into(),
+            arquivos_env: Vec::new(),
         }
     }
 
@@ -332,9 +337,7 @@ mod testes {
             "ROTEADOR_TESTE_CHAVE_INEXISTENTE",
         )
         .classificar(&json!({}), &perguntas());
-        if std::env::var(VAR_CHAVE_PLUGIN).is_err() {
-            assert_eq!(r, Err(Erro::Falha("chave_ausente".into())));
-        }
+        assert_eq!(r, Err(Erro::Falha("chave_ausente".into())));
     }
 
     #[test]
