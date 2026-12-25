@@ -35,6 +35,11 @@ fn expandir_til(valor: &str) -> PathBuf {
     }
 }
 
+/// Caminho escrito na configuração: `~` expandido e, se relativo, a partir de `base`.
+pub fn do_texto(base: &Path, texto: &str) -> PathBuf {
+    base.join(expandir_til(texto.trim())).components().collect()
+}
+
 #[derive(Clone)]
 pub struct Caminhos {
     pub projeto: PathBuf,

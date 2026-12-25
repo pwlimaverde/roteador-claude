@@ -10,7 +10,8 @@ use crate::caminhos::Caminhos;
 use crate::catalogo::{frontmatter, CatalogoArquivos};
 use crate::roteador::SKILL_ENTREGA;
 use roteador_nucleo::config::{extensao_ativa, fontes_catalogo, versao};
-use serde_json::{Map, Value};
+use roteador_nucleo::json::campo;
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -158,11 +159,6 @@ pub fn validar(
         }
         if descricao.is_empty() {
             erros.push(format!("{pasta}: frontmatter sem `description`"));
-        } else if descricao.starts_with(['>', '|']) {
-            let marca: String = descricao.chars().take(1).collect();
-            erros.push(format!(
-                "{pasta}: `description` em bloco YAML ({marca}); use uma linha só"
-            ));
         }
         let identificador = {
             let skill_slug = texto_map(&meta, "skillSlug");
@@ -177,13 +173,16 @@ pub fn validar(
                 "{pasta}: `skillSlug`/`name` ({identificador}) diferente do nome da pasta"
             ));
         }
-        if !descricao.is_empty() && !descricao.starts_with(['>', '|']) {
+        if !descricao.is_empty() {
             descricoes.insert(pasta.clone(), descricao);
         }
     }
 
+    // A configuração pode citar qualquer skill ou agente achado, não só os da biblioteca.
+    let cat = crate::catalogo::catalogo(c, config, None);
+    let achadas = crate::roteador::objeto_de(&cat, "skills");
     for (origem, slug) in slugs_da_config(config) {
-        if !skills.contains_key(&slug) {
+        if !skills.contains_key(&slug) && !achadas.contains_key(&slug) {
             erros.push(format!(
                 "configuração {origem}: skill `{slug}` não existe em {onde}"
             ));
@@ -199,7 +198,7 @@ pub fn validar(
         );
     }
 
-    let nomes = fontes.especialistas();
+    let nomes = crate::roteador::objeto_de(&cat, "especialistas");
     if let Some(mapa) = config
         .get("skill_para_especialista")
         .and_then(Value::as_object)
@@ -221,7 +220,10 @@ pub fn validar(
         c.raiz.join(".claude").join("skills"),
         c.raiz.join(".agents").join("skills"),
     ] {
-        if copia.exists() && !ativas.contains(&copia) {
+        // Com a descoberta, `.claude/skills` já entra no catálogo.
+        let descoberta = campo(campo(config, "catalogo"), "descoberta").as_bool() != Some(false)
+            && copia.starts_with(c.raiz.join(".claude"));
+        if copia.exists() && !ativas.contains(&copia) && !descoberta {
             erros.push(format!(
                 "cópia da biblioteca de skills encontrada: {} (fontes ativas: {onde})",
                 copia.display()
@@ -288,6 +290,52 @@ pub fn validar(
         avisos,
         payload,
     }
+}
+
+/// `roteador catalogo [--json]`: o que o roteador acha e oferece ao classificador.
+pub fn comando_catalogo(c: &Caminhos, config: &Value, em_json: bool) -> i32 {
+    let mut cat = crate::catalogo::catalogo(c, config, None);
+    let skills = cat["skills"].as_object().cloned().unwrap_or_default();
+    let elegiveis = crate::roteador::skills_elegiveis(config, &skills);
+    for nome in skills.keys().filter(|k| !elegiveis.contains_key(*k)) {
+        let origem = cat["locais_skills"][nome]["origem"].clone();
+        cat["skills_omitidas"][nome] =
+            json!({"motivo": "fora do classificador (configuração)", "origem": origem});
+    }
+    cat["skills"] = Value::Object(elegiveis);
+    if em_json {
+        println!("{}", roteador_nucleo::formato::recuado(&cat, 2));
+        return 0;
+    }
+    for (titulo, itens, locais, omitidos) in [
+        ("skills", "skills", "locais_skills", "skills_omitidas"),
+        (
+            "agentes",
+            "especialistas",
+            "locais_agentes",
+            "agentes_omitidos",
+        ),
+    ] {
+        let lista = cat[itens].as_object().cloned().unwrap_or_default();
+        println!("{titulo} oferecidos ao classificador: {}", lista.len());
+        for (nome, descricao) in &lista {
+            let origem = cat[locais][nome]["origem"].as_str().unwrap_or("embutido");
+            let descricao = match descricao.as_str().unwrap_or("") {
+                "" => "(sem descrição: o classificador só vê o nome)".to_string(),
+                d => cortar(d, 90),
+            };
+            println!("  {nome} [{origem}] {descricao}");
+        }
+        let fora = cat[omitidos].as_object().cloned().unwrap_or_default();
+        if !fora.is_empty() {
+            println!("{titulo} de fora: {}", fora.len());
+            for (nome, o) in &fora {
+                println!("  {nome}: {}", o["motivo"].as_str().unwrap_or(""));
+            }
+        }
+        println!();
+    }
+    0
 }
 
 /// `roteador validar [--teto-payload N] [--sem-chave]`.

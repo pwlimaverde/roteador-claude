@@ -12,7 +12,7 @@ use crate::caminhos::{maquina, rotulo_maquina, Caminhos};
 use crate::catalogo::CatalogoArquivos;
 use crate::classificador::{self, Erro as ErroCls};
 use crate::relogio::agora;
-use crate::{catalogo, execucao, status, tarefas};
+use crate::{catalogo, execucao, selecao, status, tarefas};
 use regex::Regex;
 use roteador_nucleo::config::{self as nucleo_config, extensao_ativa, fontes_catalogo};
 use roteador_nucleo::interno::{MARCA_CONTINUIDADE, PREFIXOS_RETORNO_INTERNO};
@@ -93,6 +93,56 @@ pub fn onde_ficam_as_skills(config: &Value) -> String {
         return format!("`{}/<slug>/SKILL.md`", pasta_da_skill(config, ""));
     }
     pastas.join(" ou ")
+}
+
+/// Como usar a skill `slug`: (nome para a ferramenta Skill, se o Claude Code a carregou; caminho
+/// do `SKILL.md`, se conhecido).
+fn uso_da_skill(config: &Value, slug: &str) -> (Option<String>, Option<String>) {
+    let local = campo(
+        campo(campo(config, "catalogo_da_mensagem"), "locais_skills"),
+        slug,
+    );
+    let caminho = campo(local, "exibir").as_str().map(str::to_string);
+    if campo(local, "ferramenta").as_bool() == Some(true) {
+        return (Some(slug.to_string()), caminho);
+    }
+    let da_biblioteca = campo(local, "origem")
+        .as_str()
+        .is_none_or(|o| o == "biblioteca");
+    if da_biblioteca {
+        return (
+            None,
+            Some(format!("{}/{slug}/SKILL.md", pasta_da_skill(config, slug))),
+        );
+    }
+    (None, caminho)
+}
+
+/// "`<caminho>`" (skill em arquivo) ou a chamada da ferramenta Skill, no modo verbal pedido:
+/// `ler` completa a frase do arquivo ("Leia e siga") e `chamar`, a da ferramenta ("Invoque").
+fn instrucao_da_skill(config: &Value, slug: &str, ler: &str, chamar: &str) -> String {
+    match uso_da_skill(config, slug) {
+        (Some(nome), caminho) => format!(
+            "{chamar} a skill `{nome}` com a ferramenta Skill{}",
+            caminho.map_or_else(String::new, |c| format!(" (arquivo: `{c}`)"))
+        ),
+        (None, caminho) => format!("{ler} `{}`", caminho.unwrap_or_default()),
+    }
+}
+
+/// Especialista como `subagent_type`. O que o Claude Code não carregou é lido do arquivo por um
+/// `general-purpose`.
+fn delegado(config: &Value, especialista: &str) -> (String, Option<String>) {
+    match catalogo::papel_por_arquivo(campo(config, "catalogo_da_mensagem"), especialista) {
+        Some(arquivo) => (
+            "general-purpose".into(),
+            Some(format!(
+                "O papel `{especialista}` não está carregado no Claude Code: instrua o subagente a \
+                 ler e assumir `{arquivo}` antes de começar."
+            )),
+        ),
+        None => (especialista.to_string(), None),
+    }
 }
 
 /// Comando do estado da execução, com o projeto explícito (preenchido ao carregar a configuração).
@@ -207,6 +257,11 @@ impl From<std::io::Error> for Interno {
 }
 
 // ------------------------------------------------------------ configuração
+/// Objeto na chave `chave` de `v` (vazio se faltar).
+pub fn objeto_de(v: &Value, chave: &str) -> Map<String, Value> {
+    objeto(campo(v, chave))
+}
+
 /// Configuração na visão interna; uma v1 em `config.json` é migrada no próprio arquivo.
 pub fn carregar_config(c: &Caminhos) -> Result<Value, Interno> {
     let arquivo = c
@@ -538,7 +593,7 @@ fn re(padrao: &'static str, celula: &'static OnceLock<Option<Regex>>) -> Option<
 fn re_atalho() -> Option<&'static Regex> {
     static C: OnceLock<Option<Regex>> = OnceLock::new();
     re(
-        r"(?i)^\s*(#(?:rapido|padrao|profundo)|\$[a-z0-9][a-z0-9-]*)\s+",
+        r"(?i)^\s*(#(?:rapido|padrao|profundo)|\$[a-z0-9][a-z0-9_.:-]*)\s+",
         &C,
     )
 }
@@ -546,6 +601,19 @@ fn re_atalho() -> Option<&'static Regex> {
 fn re_atalho_tarefa() -> Option<&'static Regex> {
     static C: OnceLock<Option<Regex>> = OnceLock::new();
     re(r"^\s*@(T-[A-Za-z0-9-]+)\b\s*", &C)
+}
+
+/// Skill escrita pelo usuário: o nome completo ou, se só uma o tiver, o nome sem o plugin
+/// (`$pdf` para `anthropic-skills:pdf`).
+fn skill_pelo_nome(skills: &Map<String, Value>, escrito: &str) -> Option<String> {
+    if let Some(k) = skills.keys().find(|k| k.to_lowercase() == escrito) {
+        return Some(k.clone());
+    }
+    let mut curtas = skills.keys().filter(|k| {
+        k.rsplit_once(':')
+            .is_some_and(|(_, n)| n.to_lowercase() == escrito)
+    });
+    curtas.next().filter(|_| curtas.next().is_none()).cloned()
 }
 
 /// Remove `#nivel` e `$skill` do início; devolve (texto, nível, skill).
@@ -583,8 +651,8 @@ fn ler_atalhos(
                 .iter()
                 .find(|(a, _)| a == nome)
                 .map(|(_, k)| k.clone());
-        } else if skills.contains_key(&token[1..]) {
-            skill = Some(token[1..].to_string());
+        } else if let Some(nome) = skill_pelo_nome(skills, &token[1..]) {
+            skill = Some(nome);
         } else {
             break;
         }
@@ -677,7 +745,7 @@ pub fn montar_perguntas(
         json!({
             "type": "choice",
             "instructions": "Which specialist agent should do the work requested in `mensagem`?",
-            "criteria": criterios_choice(&objeto(campo(cat, "especialistas")), 400),
+            "criteria": criterios_choice(&selecao::agentes(&objeto(campo(cat, "especialistas"))), 400),
         }),
     );
     p.insert("risco".into(), json!({
@@ -692,13 +760,13 @@ pub fn montar_perguntas(
         "criteria": {"true": "The user wants to read an answer or document",
                      "false": "The user wants code, config or files changed"},
     }));
-    if !elegiveis.is_empty() {
-        let mut criterios = objeto(&criterios_choice(elegiveis, 400));
+    for (i, (lote, limite)) in selecao::lotes(elegiveis).iter().enumerate() {
+        let mut criterios = objeto(&criterios_choice(lote, *limite));
         criterios.insert(
             "nenhuma".into(),
             json!("No listed skill applies: the request needs no specialized procedure"),
         );
-        p.insert("skill".into(), json!({
+        p.insert(selecao::nome_do_lote(i), json!({
             "type": "choice",
             "instructions": "Which skill (a written procedure) should guide the work requested in `mensagem`? Pick a skill only when the user asks to carry out the activity that the skill describes. Answering a question, explaining a concept or making a small edit needs no skill: choose `nenhuma`.",
             "criteria": criterios,
@@ -772,9 +840,9 @@ fn contexto_para_claude(
         .map(str::to_string);
     let skill = skill.or_else(|| verdadeiro(v(d, "skill")).then(|| s(d, "skill")));
     let onde = onde_ficam_as_skills(config);
-    let caminho = skill
-        .as_ref()
-        .map(|k| format!("{}/{k}/SKILL.md", pasta_da_skill(config, k)));
+    let da_ferramenta = skill
+        .as_deref()
+        .is_some_and(|k| uso_da_skill(config, k).0.is_some());
     let mut regra_txt = regra(config);
     if modo == "skills" {
         if verdadeiro(v(d, "tarefa_id")) {
@@ -793,10 +861,16 @@ fn contexto_para_claude(
                  seguindo-a.\n{regra_txt}"
             );
         }
+        let instrucao = instrucao_da_skill(config, &skill, "Leia e siga", "Invoque");
+        if da_ferramenta {
+            return format!(
+                "[seletor de skill] Skill indicada: `{skill}`. {instrucao} antes de responder; se \
+                 ela não couber no pedido ou não estiver disponível, siga sem ela.\n{regra_txt}"
+            );
+        }
         return format!(
-            "[seletor de skill] Skill indicada: `{skill}`. Leia e siga `{}` antes de \
-             responder. Skills citadas por ela ficam em {onde}.\n{regra_txt}",
-            caminho.unwrap_or_default()
+            "[seletor de skill] Skill indicada: `{skill}`. {instrucao} antes de \
+             responder. Skills citadas por ela ficam em {onde}.\n{regra_txt}"
         );
     }
     let sim = |chave: &str| {
@@ -836,14 +910,18 @@ fn contexto_para_claude(
         ));
     }
     linhas.push(REGRA_COORDENADOR.into());
+    let (agente, papel) = delegado(config, &s(d, "especialista"));
     if regras_no_inicio(config) {
         linhas.push(format!(
-            "Delegue a `{}` com `model: {}` (bloco [delegação] do início).",
-            s(d, "especialista"),
+            "Delegue a `{agente}` com `model: {}` (bloco [delegação] do início).",
             s(d, "modelo")
         ));
-        if let Some(c) = &caminho {
-            linhas.push(format!("O subagente lê e segue `{c}` antes de começar."));
+        linhas.extend(papel);
+        if let Some(k) = &skill {
+            linhas.push(format!(
+                "O subagente {} antes de começar.",
+                instrucao_da_skill(config, k, "lê e segue", "invoca")
+            ));
         }
         if verdadeiro(v(d, "retomar")) {
             linhas.push("É continuação: prefira SendMessage ao subagente desta tarefa.".into());
@@ -852,15 +930,20 @@ fn contexto_para_claude(
         return linhas.join("\n");
     }
     linhas.push(format!(
-        "Delegue ao subagente `{}` com `model: {}`. P{DELEGUE_LONGO}.",
-        s(d, "especialista"),
+        "Delegue ao subagente `{agente}` com `model: {}`. P{DELEGUE_LONGO}.",
         s(d, "modelo")
     ));
-    if let Some(c) = &caminho {
-        linhas.push(format!(
-            "Instrua o subagente a ler e seguir `{c}` antes de começar; skills citadas por \
-             ela ficam em {onde}."
-        ));
+    linhas.extend(papel);
+    if let Some(k) = &skill {
+        let instrucao = instrucao_da_skill(config, k, "ler e seguir", "invocar");
+        linhas.push(if da_ferramenta {
+            format!("Instrua o subagente a {instrucao} antes de começar.")
+        } else {
+            format!(
+                "Instrua o subagente a {instrucao} antes de começar; skills citadas por \
+                 ela ficam em {onde}."
+            )
+        });
     }
     if verdadeiro(v(d, "tarefa_id")) {
         linhas.push(format!(
@@ -1109,8 +1192,11 @@ fn contexto_de_continuidade(modo: &str, d: &Map<String, Value>, config: &Value) 
     if verdadeiro(v(d, "skill")) {
         let k = s(d, "skill");
         partes.push(format!(
-            "[seletor de skill] Continue seguindo a skill `{k}` (`{}/{k}/SKILL.md`).",
-            pasta_da_skill(config, &k)
+            "[seletor de skill] Continue seguindo a skill `{k}` ({}).",
+            match uso_da_skill(config, &k) {
+                (Some(_), _) => "ferramenta Skill".to_string(),
+                (None, caminho) => format!("`{}`", caminho.unwrap_or_default()),
+            }
         ));
     }
     partes.push(instrucao_retomada(config));
@@ -1319,7 +1405,14 @@ pub fn skills_elegiveis(config: &Value, skills: &Map<String, Value>) -> Map<Stri
         .unwrap_or_default();
     skills
         .iter()
-        .filter(|(k, _)| !prefixos.iter().any(|p| k.starts_with(p.as_str())) && !fora.contains(k))
+        .filter(|(k, _)| {
+            // `plugin:skill` também sai pelo nome curto.
+            let curto = k.rsplit_once(':').map_or(k.as_str(), |(_, n)| n);
+            !prefixos
+                .iter()
+                .any(|p| k.starts_with(p.as_str()) || curto.starts_with(p.as_str()))
+                && !fora.iter().any(|f| f == *k || f == curto)
+        })
         .map(|(k, val)| (k.clone(), val.clone()))
         .collect()
 }
@@ -1425,6 +1518,16 @@ pub fn processar(
             String::new(),
         ));
     }
+    let cat = catalogo::catalogo(c, config, Some(entrada));
+    let mut config = config.clone();
+    if let Some(m) = config.as_object_mut() {
+        m.insert(
+            "catalogo_da_mensagem".into(),
+            json!({"locais_skills": campo(&cat, "locais_skills"),
+                   "locais_agentes": campo(&cat, "locais_agentes")}),
+        );
+    }
+    let config = &config;
     if texto.starts_with(MARCA_CONTINUIDADE) {
         let mut anterior = (!sid.is_empty())
             .then(|| ler_ultima_decisao(c, Some(&sid), true))
@@ -1480,8 +1583,6 @@ pub fn processar(
         let contexto = com_regras_se_faltam(c, config, &modo, &sid, &mut registro, contexto);
         return Ok((registro, contexto));
     }
-    let fontes = fontes_catalogo(config);
-    let cat = catalogo::catalogo(&fontes, &c.catalogo, &c.raiz, &c.estado);
     let skills = objeto(campo(&cat, "skills"));
     let marcador = stub_skill(&texto);
     if texto.starts_with('/') || marcador.is_some() {
@@ -1594,13 +1695,24 @@ pub fn processar(
     }
     let mut perguntas = montar_perguntas(c, &cat, &elegiveis, anterior.as_ref(), &abertas);
     if modo == "skills" {
-        perguntas.retain(|k, _| matches!(k.as_str(), "skill" | "continuacao" | "tarefa"));
+        perguntas.retain(|k, _| {
+            matches!(k.as_str(), "continuacao" | "tarefa") || selecao::pergunta_de_skill(k)
+        });
     }
 
     let (mut respostas, jev_ms, falha) = if perguntas.is_empty() {
         (Map::new(), Value::Null, None)
     } else {
-        match classificador::escolher(config).classificar(&Value::Object(state), &perguntas) {
+        let motor = classificador::escolher(config);
+        let estado = Value::Object(state);
+        match selecao::perguntar(
+            motor.as_ref(),
+            config,
+            &cat,
+            &elegiveis,
+            &estado,
+            &perguntas,
+        ) {
             Ok((r, ms)) => (r, ms, None),
             Err(ErroCls::Falha(motivo)) => (Map::new(), Value::Null, Some(motivo)),
             Err(ErroCls::Interno(nome)) => return Err(Interno(nome)),

@@ -159,7 +159,7 @@ Aprovada pelo dono em 2026-12-24 (troca dos ganchos e commit no monorepo).
 ## Fechamento
 
 - [x] Plano 49 atualizado com o status de implementação (cópia deste repositório) (8553180)
-- [ ] Plano 49 na cópia do monorepo — **pendente** (o commit aprovado no monorepo foi só o do `settings.json`)
+- [x] Plano 49 na cópia do monorepo (merge `3b34d25f` na `dev` do monorepo, 2026-12-25)
 - [x] README atualizado (layout, Rust, verificação, kill switch, estado) (8553180)
 - [x] CHANGELOG (8553180)
 - [x] LICENSE — sem licença enquanto o repositório for privado, por decisão do dono (D62)
@@ -194,4 +194,4 @@ Aprovada pelo dono em 2026-12-24 (troca dos ganchos e commit no monorepo).
 - [x] Ganchos do plugin pelo `bin/roteador`, com sonda `versao` e recuo para o Python se o binário não rodar (D60, D63)
 - [x] Troca dos ganchos no VPS aplicada e validada; timer da continuidade inalterado
 - [x] Clone de conferência da `dev` em diretório temporário: árvore limpa, SHA igual ao `origin/dev`, `docs/CLONAR-E-CONTINUAR.md` presente, busca de chaves vazia; diretório apagado
-- [ ] Pendente: plano 49 no monorepo. O binário do Windows é testado no CI (`windows-latest`)
+- [x] Plano 49 no monorepo. O binário do Windows é testado no CI (`windows-latest`)

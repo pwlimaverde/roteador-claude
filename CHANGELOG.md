@@ -3,6 +3,27 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
+## [0.6.0] — 2026-12-25
+
+### Acrescentado
+- Descoberta automática de skills e agentes onde quer que estejam: locais do Claude Code (usuário,
+  projeto e pastas-pai, plugins, organização), pastas do usuário (`catalogo.pastas`) e a lista da
+  própria sessão, lida da transcrição.
+- `roteador catalogo [--json]`: o que foi achado, de onde veio e o que ficou de fora.
+- Escolha da skill em duas etapas, com releitura das três finalistas; bibliotecas com mais de 254
+  skills são divididas em várias perguntas.
+- `$nome` aceita o nome curto de uma skill de plugin (`$pdf` para `anthropic-skills:pdf`).
+
+### Alterado
+- Skill carregada pelo Claude Code é indicada pela ferramenta Skill, e não por caminho.
+- Agente que o Claude Code não carregou é lido do arquivo por um `general-purpose`, em vez de virar
+  um `subagent_type` que não existe.
+- `description` em bloco YAML (`>` ou `|`) ou em várias linhas é lida; antes chegava só o sinal.
+- Skill com `disable-model-invocation` não é mais indicada.
+
+### Removido
+- Cache `catalogo.json`, que não percebia arquivo apagado.
+
 ## [0.5.0] — 2026-12-25
 
 ### Removido

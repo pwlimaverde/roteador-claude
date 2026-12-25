@@ -34,6 +34,8 @@
     "confianca_especialista_min": 0.5,
     "chance_skill_min": 0.5,
     "confianca_skill_min": 0.65,
+    "encaixe_skill_min": 0.65,
+    "chance_skill_forte": 0.75,
     "soma_par_concorrente_min": 0.6,
     "desce_continuacao_confianca": 0.8,
     "desce_continuacao_risco": 0.3,
@@ -48,6 +50,9 @@
   "janela_tarefa_anterior_min": 120,
   "log_max_bytes": 5242880,
   "catalogo": {
+    "descoberta": true,
+    "pastas": [],
+    "enviar_trecho": true,
     "fontes": [
       "dotcontext",
       "claude"
