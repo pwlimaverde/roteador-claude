@@ -1,9 +1,9 @@
 # Changelog
 
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
-plano 49 (uma por fase entregue). Ainda não há tag publicada.
+plano 49 (uma por fase entregue).
 
-## [Não lançado] — 0.5.0
+## [0.5.0] — 2026-12-25
 
 ### Removido
 - Todo o código Python do plugin (`python/`, `hooks/*.py`, `ferramentas/*.py`, `instalar/`),

@@ -12,7 +12,7 @@ cd roteador-claude
 
 O repositório é privado: o `git` precisa estar autenticado no GitHub (por exemplo,
 `gh auth login`). A branch de trabalho é a `dev`; a `main` só recebe `release/*` e
-`hotfix/*` e ainda está no esqueleto inicial (nenhuma versão publicada).
+`hotfix/*` (primeira versão publicada: `v0.5.0`).
 
 Só a `main` e a `dev` estão no remoto. As branches `feature/*` antigas já foram
 mescladas na `dev` com `--no-ff`, então o histórico delas está todo na `dev`.
