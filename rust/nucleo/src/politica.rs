@@ -9,6 +9,13 @@ use serde_json::{json, Map, Value};
 pub const ORDEM: [&str; 3] = ["simples", "rotina", "dificil"];
 /// Confiança mínima em OUTRO especialista para trocar o herdado numa continuação.
 pub const TROCA_ESPECIALISTA_CONTINUACAO: f64 = 0.8;
+/// Encaixe mínimo (probabilidade de a skill fazer o que foi pedido) para indicá-la.
+/// Medido em `corpus/avaliar_casos.json`: as escolhas certas ficam em 0,77 ou mais.
+pub const ENCAIXE_SKILL_MIN: f64 = 0.65;
+/// Chance na primeira etapa que dispensa o mínimo acima (mensagem curta, como "pode commitar")...
+pub const CHANCE_SKILL_FORTE: f64 = 0.75;
+/// ...desde que a releitura não reprove a skill.
+const ENCAIXE_REPROVADO: f64 = 0.3;
 /// Gatilho de até 3 letras só casa como palavra inteira.
 pub const TAMANHO_GATILHO_CURTO: usize = 3;
 
@@ -283,14 +290,37 @@ pub fn decidir(config: &Value, respostas: &Value, e: &Entrada<'_>) -> Map<String
         // Skill nova aceita pelo classificador vence a herdada; sem ela, herda.
         let chance = ou_zero(&chance_valor);
         let conf = ou_zero(campo(r_skill, "confidence"));
+        // Com a releitura das finalistas, quem decide é o encaixe da escolhida: as chances só
+        // comparam opções entre si, e duas skills parecidas as dividem.
+        let encaixe = numero(campo(r_skill, "encaixe"));
         let aceita = verdadeiro(escolha_skill)
             && escolha_skill.as_str() != Some("nenhuma")
-            && chance > limiar(lim, "chance_skill_min", f64::INFINITY)
-            && conf >= limiar(lim, "confianca_skill_min", f64::INFINITY);
+            && match encaixe {
+                Some(e) => {
+                    let nenhuma = ou_zero(campo(r_skill, "chance_nenhuma"));
+                    let forte = ou_zero(campo(r_skill, "chance_inicial"))
+                        >= limiar(lim, "chance_skill_forte", CHANCE_SKILL_FORTE);
+                    nenhuma < 0.5
+                        && (e >= limiar(lim, "encaixe_skill_min", ENCAIXE_SKILL_MIN)
+                            || (forte && e >= ENCAIXE_REPROVADO))
+                }
+                None => {
+                    chance > limiar(lim, "chance_skill_min", f64::INFINITY)
+                        && conf >= limiar(lim, "confianca_skill_min", f64::INFINITY)
+                }
+            };
+        if let Some(e) = encaixe {
+            d.insert("skill_encaixe".into(), json!(e));
+        }
         if aceita {
             (skill, motivo) = (escolha_skill.clone(), json!("jev"));
         } else {
-            let (par, aplicou) = resolver_par(config, &probs, e.texto);
+            // Finalista reprovada na releitura não volta pelo desempate.
+            let (par, aplicou) = if encaixe.is_some() {
+                (None, false)
+            } else {
+                resolver_par(config, &probs, e.texto)
+            };
             if aplicou {
                 (skill, motivo) = (par.map(Value::String).unwrap_or(Value::Null), json!("par"));
             } else if let Some(ant) = anterior.filter(|_| herda) {
@@ -487,5 +517,34 @@ mod testes {
         assert_eq!(d["skill_motivo"], "fase");
         assert_eq!(d["modelo"], "sonnet");
         assert_eq!(nivel_do_modelo(&config(), Some("opus")), Some("dificil"));
+    }
+}
+
+#[cfg(test)]
+mod testes_encaixe {
+    use super::*;
+
+    fn skill(encaixe: f64, inicial: f64, nenhuma: f64) -> Value {
+        let config = json!({"limiares": {"chance_skill_min": 0.5, "confianca_skill_min": 0.65,
+                                         "soma_par_concorrente_min": 0.6},
+                            "pares_concorrentes": [{"par": ["a", "b"], "especializada": "b",
+                                                    "gatilhos": ["x"]}]});
+        let r = json!({"skill": {"choice": "a", "encaixe": encaixe, "chance_inicial": inicial,
+                                 "chance_nenhuma": nenhuma,
+                                 "probabilities": {"a": 0.6, "b": 0.4}}});
+        let e = Entrada {
+            texto: "x",
+            ..Entrada::default()
+        };
+        decidir(&config, &r, &e)["skill"].clone()
+    }
+
+    #[test]
+    fn encaixe_decide_a_skill() {
+        assert_eq!(skill(0.9, 0.3, 0.1), "a");
+        assert_eq!(skill(0.9, 0.3, 0.6), Value::Null);
+        assert_eq!(skill(0.5, 0.7, 0.1), Value::Null);
+        assert_eq!(skill(0.4, 0.85, 0.1), "a");
+        assert_eq!(skill(0.2, 0.95, 0.0), Value::Null);
     }
 }

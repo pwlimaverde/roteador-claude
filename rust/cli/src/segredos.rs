@@ -84,6 +84,23 @@ pub fn valor(nome: &str, arquivos: &[PathBuf]) -> Option<String> {
     achar(nome, arquivos).map(|(v, _)| v)
 }
 
+/// Valores separados por vírgula, somando o ambiente e todos os `.env`.
+pub fn lista(nome: &str, arquivos: &[PathBuf]) -> Vec<String> {
+    let dos_arquivos = arquivos.iter().filter_map(|a| {
+        let bytes = std::fs::read(a).ok()?;
+        valor_no_texto(&String::from_utf8_lossy(&bytes), nome)
+    });
+    let mut saida: Vec<String> = Vec::new();
+    for texto in do_ambiente(nome).into_iter().chain(dos_arquivos) {
+        for item in texto.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+            if !saida.iter().any(|s| s == item) {
+                saida.push(item.to_string());
+            }
+        }
+    }
+    saida
+}
+
 /// Endereço do classificador. A configuração vem no repositório do projeto, que pode ser de
 /// terceiros: outro host só com `ROTEADOR_JEV_URL` no ambiente ou no `.env` do usuário (o último
 /// de `arquivos`), senão um repositório clonado mandaria a chave para onde quisesse.

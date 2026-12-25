@@ -128,15 +128,16 @@ fn biblioteca_valida_passa() {
 }
 
 #[test]
-fn descricao_em_bloco_e_reprovada() {
+fn descricao_em_bloco_yaml_e_lida() {
     let p = Projeto::novo();
     p.skill(
         "alfa",
         "---\nname: alfa\ndescription: >\n  faz a coisa\n---\n",
     );
     let (codigo, saida) = p.rodar(&["validar"]);
-    assert_eq!(codigo, 1);
-    assert!(saida.contains("`description` em bloco YAML"), "{saida}");
+    assert_eq!(codigo, 0, "{saida}");
+    let (_, saida) = p.rodar(&["catalogo"]);
+    assert!(saida.contains("alfa [biblioteca] faz a coisa"), "{saida}");
 }
 
 #[test]
@@ -272,7 +273,7 @@ fn biblioteca_so_do_claude_e_conferida_e_nao_e_copia() {
 #[test]
 fn copia_fora_das_fontes_e_reprovada() {
     let p = Projeto::novo();
-    p.config(r#"{"catalogo": {"fontes": ["dotcontext"]}}"#);
+    p.config(r#"{"catalogo": {"descoberta": false, "fontes": ["dotcontext"]}}"#);
     escrever(&p.raiz().join(".claude/skills/alfa/SKILL.md"), "x");
     let (codigo, saida) = p.rodar(&["validar"]);
     assert_eq!(codigo, 1);

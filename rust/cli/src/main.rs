@@ -10,11 +10,14 @@ mod caminhos;
 mod catalogo;
 mod classificador;
 mod continuidade;
+mod descoberta;
 mod execucao;
 mod instalar;
 mod relogio;
 mod roteador;
 mod segredos;
+mod selecao;
+mod sessao;
 mod status;
 mod tarefa;
 mod tarefas;
@@ -95,6 +98,11 @@ enum Comando {
     Avaliar {
         /// JSON com os casos (padrão: `corpus/avaliar_casos.json` do plugin).
         casos: Option<PathBuf>,
+    },
+    /// Mostra as skills e os agentes achados, de onde vieram e o que ficou de fora.
+    Catalogo {
+        #[arg(long)]
+        json: bool,
     },
     /// Gera os comandos de uso manual a partir da biblioteca.
     Stubs {
@@ -540,6 +548,13 @@ fn executar(cli: Cli) -> i32 {
             let c = caminhos::resolver();
             match roteador::carregar_config(&c) {
                 Ok(cfg) => avaliar::comando(&c, &cfg, casos),
+                Err(erro) => configuracao_invalida(erro),
+            }
+        }
+        Comando::Catalogo { json } => {
+            let c = caminhos::resolver();
+            match roteador::carregar_config(&c) {
+                Ok(cfg) => biblioteca::comando_catalogo(&c, &cfg, json),
                 Err(erro) => configuracao_invalida(erro),
             }
         }

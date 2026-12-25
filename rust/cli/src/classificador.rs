@@ -35,7 +35,13 @@ pub type Resultado = Result<(Map<String, Value>, Value), Erro>;
 
 /// Porta `Classificador`.
 pub trait Classificador {
-    fn classificar(&self, estado: &Value, perguntas: &Map<String, Value>) -> Resultado;
+    /// `limite`: o máximo que a consulta pode demorar (o prazo configurado pode ser menor).
+    fn classificar(
+        &self,
+        estado: &Value,
+        perguntas: &Map<String, Value>,
+        limite: Duration,
+    ) -> Resultado;
 }
 
 pub struct Gravado {
@@ -43,7 +49,7 @@ pub struct Gravado {
 }
 
 impl Classificador for Gravado {
-    fn classificar(&self, _estado: &Value, perguntas: &Map<String, Value>) -> Resultado {
+    fn classificar(&self, _: &Value, perguntas: &Map<String, Value>, _: Duration) -> Resultado {
         let dados = fs::read_to_string(&self.arquivo)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -72,7 +78,7 @@ impl Classificador for Gravado {
 pub struct Regras;
 
 impl Classificador for Regras {
-    fn classificar(&self, _estado: &Value, _perguntas: &Map<String, Value>) -> Resultado {
+    fn classificar(&self, _: &Value, _: &Map<String, Value>, _: Duration) -> Resultado {
         Ok((Map::new(), json!(0)))
     }
 }
@@ -143,14 +149,14 @@ impl Jev {
         segredos::valor(&self.chave_env, &self.arquivos_env).unwrap_or_default()
     }
 
-    fn agente(&self) -> ureq::Agent {
+    fn agente(&self, limite: Duration) -> ureq::Agent {
         use ureq::tls::{TlsConfig, TlsProvider};
         // `ring` foi marcado como obsoleto no rustls 0.23.48 só por não ter troca de chaves
         // pós-quântica; o `aws-lc-rs` pede compilação C pesada e pesa no musl (D51).
         #[allow(deprecated)]
         let provedor = Arc::new(rustls::crypto::ring::default_provider());
         ureq::Agent::config_builder()
-            .timeout_global(Some(self.timeout))
+            .timeout_global(Some(self.timeout.min(limite)))
             .tls_config(
                 TlsConfig::builder()
                     .provider(TlsProvider::Rustls)
@@ -175,7 +181,12 @@ fn codigo_do_erro(erro: &ureq::Error) -> String {
 }
 
 impl Classificador for Jev {
-    fn classificar(&self, estado: &Value, perguntas: &Map<String, Value>) -> Resultado {
+    fn classificar(
+        &self,
+        estado: &Value,
+        perguntas: &Map<String, Value>,
+        limite: Duration,
+    ) -> Resultado {
         let segredo = self.chave();
         if segredo.is_empty() {
             return Err(Erro::Falha("chave_ausente".into()));
@@ -186,7 +197,7 @@ impl Classificador for Jev {
         let corpo = json!({"model": self.modelo, "state": estado, "questions": perguntas});
         let inicio = Instant::now();
         let resposta = self
-            .agente()
+            .agente(limite)
             .post(&self.url)
             .header("Authorization", &format!("Bearer {segredo}"))
             .header("Content-Type", "application/json")
@@ -307,7 +318,11 @@ mod testes {
         std::env::set_var("ROTEADOR_TESTE_CHAVE_OK", "segredo-de-teste");
         let (url, alca) = servidor(200, r#"{"answers": {"nivel": {"choice": "rotina"}}}"#);
         let (respostas, _ms) = jev(url, "ROTEADOR_TESTE_CHAVE_OK")
-            .classificar(&json!({"mensagem": "oi"}), &perguntas())
+            .classificar(
+                &json!({"mensagem": "oi"}),
+                &perguntas(),
+                Duration::from_secs(60),
+            )
             .expect("resposta");
         assert_eq!(respostas.get("nivel"), Some(&json!({"choice": "rotina"})));
         let pedido = alca.join().expect("servidor");
@@ -325,7 +340,11 @@ mod testes {
     fn http_status_vira_codigo_curto() {
         std::env::set_var("ROTEADOR_TESTE_CHAVE_500", "x");
         let (url, alca) = servidor(503, r#"{"erro": "eco da mensagem"}"#);
-        let r = jev(url, "ROTEADOR_TESTE_CHAVE_500").classificar(&json!({}), &perguntas());
+        let r = jev(url, "ROTEADOR_TESTE_CHAVE_500").classificar(
+            &json!({}),
+            &perguntas(),
+            Duration::from_secs(60),
+        );
         assert_eq!(r, Err(Erro::Falha("http_503".into())));
         let _ = alca.join();
     }
@@ -336,7 +355,7 @@ mod testes {
             "http://127.0.0.1:9/".into(),
             "ROTEADOR_TESTE_CHAVE_INEXISTENTE",
         )
-        .classificar(&json!({}), &perguntas());
+        .classificar(&json!({}), &perguntas(), Duration::from_secs(60));
         assert_eq!(r, Err(Erro::Falha("chave_ausente".into())));
     }
 
@@ -352,12 +371,14 @@ mod testes {
         let g = Gravado {
             arquivo: arq.to_string_lossy().into_owned(),
         };
-        let (r, ms) = g.classificar(&json!({}), &perguntas()).expect("ok");
+        let (r, ms) = g
+            .classificar(&json!({}), &perguntas(), Duration::from_secs(60))
+            .expect("ok");
         assert_eq!(r.len(), 1);
         assert_eq!(ms, json!(0));
         let _ = fs::write(&arq, r#"{"falha": "timeout"}"#);
         assert_eq!(
-            g.classificar(&json!({}), &perguntas()),
+            g.classificar(&json!({}), &perguntas(), Duration::from_secs(60)),
             Err(Erro::Falha("timeout".into()))
         );
         let _ = fs::remove_dir_all(&pasta);

@@ -86,6 +86,7 @@ fn duas_casas(v: &Value) -> Option<String> {
 /// Texto da linha de status.
 pub fn texto_status(config: &Value, raiz: &Path, decisao: Option<&Value>, modo: &str) -> String {
     let copia_claude = raiz.join(".claude").join("skills").exists()
+        && campo(campo(config, "catalogo"), "descoberta").as_bool() == Some(false)
         && !fontes_catalogo(config).iter().any(|f| f == "claude");
     let aviso = if copia_claude || raiz.join(".agents").join("skills").exists() {
         "⚠ skills duplicadas · "
