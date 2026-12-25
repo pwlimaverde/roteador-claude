@@ -17,7 +17,7 @@ continuidade retoma a sessão no ponto certo.
 | `hooks/` | `hooks.json` registra os eventos; todos passam por `roteador.sh`, que confere se o binário roda e lhe entrega o evento |
 | `bin/roteador` (`.exe` no Windows) | Binário do motor, copiado de `rust/target/release/` após o build. Não é versionado (`.gitignore`) |
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
-| `rust/cli/` | Binário `roteador`: `hook`, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `stubs`, `avaliar`, `versao` |
+| `rust/cli/` | Binário `roteador`: `hook`, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `versao` |
 | `rust/ferramentas/` | Binário `roteador-ferramentas` (só desenvolvimento): `corpus conferir|gravar`, `medir`, `troca --status|--reverter` |
 | `commands/`, `skills/roteador-uso/` | `/roteador`, `/tarefas` e a skill de uso do coordenador |
 | `modelos/` | `config.json` (esquema v2), `regras.md` (vazio) e `env.exemplo`, copiados pelo `instalar` |
@@ -48,6 +48,48 @@ usuários possam ler. `roteador modo` diz de onde a chave veio, sem mostrar o va
 
 A chave só vai para `https://api.typesafe.ai`. Outro endereço exige `ROTEADOR_JEV_URL` no ambiente
 ou no `.env` do usuário: a configuração de um repositório clonado não pode desviar a chave.
+
+## Skills e agentes: como o roteador os acha
+
+Não é preciso dizer onde eles ficam. A cada mensagem o roteador monta o catálogo com nome,
+descrição e origem de cada um e o envia ao Jev. As fontes, em ordem de precedência:
+
+| Fonte | O que cobre |
+|---|---|
+| Biblioteca (`catalogo.fontes`) | `.context/skills` e `.context/agents` do dotcontext |
+| Suas pastas (`catalogo.pastas`) | Qualquer pasta: uma skill, uma coleção de skills, ou uma raiz com `skills/` e `agents/`. Aceita `~` e caminho relativo ao projeto |
+| Descoberta | O que o Claude Code lê: `~/.claude`, o projeto e as pastas-pai até a raiz do repositório (`skills/`, `agents/`, `commands/`), plugins habilitados e a pasta da organização |
+| Sessão | A lista que o próprio Claude Code registra na transcrição: embutidas, sincronizadas do claude.ai, `--add-dir`, subpastas |
+
+```bash
+bin/roteador catalogo          # o que foi achado, de onde veio e o que ficou de fora (e por quê)
+bin/roteador catalogo --json
+```
+
+```json
+"catalogo": { "pastas": ["~/minhas-skills", "docs/ia"], "fora_do_classificador": ["loop"] }
+```
+
+- **Escolha em duas etapas:** o Jev vê todas as skills com a descrição curta; as três melhores são
+  relidas com a descrição completa e o começo do `SKILL.md`, e todas podem ser reprovadas.
+- **Como a skill é usada:** a que o Claude Code carregou é chamada pela ferramenta Skill; a que está
+  só em arquivo é lida pelo caminho. Um agente que o Claude Code não carregou tem o papel lido por
+  um `general-purpose`.
+- **Ficam de fora:** skills com `disable-model-invocation` (de qualquer fonte), desligadas em
+  `skillOverrides`, cópias com a mesma descrição e as de `fora_do_classificador` (nome completo ou
+  sem o plugin). `$nome` ainda chama a de uso manual, a cópia e a de `fora_do_classificador`.
+- **Skill que vale sempre:** uma skill de descrição muito ampla, ou que uma regra global já aciona
+  (ex.: `context7-mcp`), rouba a vez das específicas. Tire-a de todos os projetos no `.env` do
+  usuário: `ROTEADOR_FORA_DO_CLASSIFICADOR=context7-mcp`. `roteador avaliar` mostra o efeito.
+- **Prazo:** as duas consultas param aos 6 s do gancho, que tem 12 s; o resto fica para as gravações. Sem tempo para a
+  releitura, vale a primeira resposta.
+- **Primeira mensagem:** a lista da sessão só aparece na transcrição depois dela; vale então a última
+  vista no projeto, somada à descoberta em disco.
+- **Privacidade:** nomes, descrições e até 700 caracteres do `SKILL.md` das finalistas vão para a
+  TypeSafe, com segredos mascarados. `"enviar_trecho": false` deixa de enviar o trecho e
+  `"descoberta": false` limita o catálogo à biblioteca e às suas pastas.
+
+A qualidade depende da `description` de cada skill: diga o que ela faz e quando usar.
 
 ## Instalação
 
@@ -104,7 +146,7 @@ estado; `troca --reverter [<backup>]` desfaz a troca. A troca em si foi aplicada
 
 ## Estado atual
 
-Versão 0.5.0 (não lançada). Para clonar e continuar em outra máquina:
+Versão 0.6.0. Para clonar e continuar em outra máquina:
 `docs/CLONAR-E-CONTINUAR.md`. Progresso em `docs/checklist.md`, decisões em
 `docs/decisoes.md` e mudanças em `CHANGELOG.md`.
 
@@ -128,10 +170,9 @@ Versão 0.5.0 (não lançada). Para clonar e continuar em outra máquina:
 |---|---|
 | Guardrails de produção | Regras de produção do Smart Core (tag `vX.Y.Z`, `deploy-prod`, prod do compose). Não roteiam nada; são do monorepo |
 | Vigia | Serviço da máquina (VPS), não do roteador |
-| `.claude/roteador/decisoes.jsonl`, `status.txt`, `modo`, `catalogo.json`, `execucao/` | Dados de execução e cache da máquina (ignorados pelo git) |
+| `.claude/roteador/decisoes.jsonl`, `status.txt`, `modo`, `catalogo_sessao.json`, `execucao/` | Dados de execução e cache da máquina (ignorados pelo git) |
 | `~/.claude/roteador-continuidade/` | Estado da máquina |
 | Stubs gerados das skills (`.claude/commands/*.md`) | Saída do gerador (`roteador stubs`), específica do catálogo do monorepo |
-| Calibração do classificador (`avaliar`) | Depende de rede e da chave; ainda não portada |
 
 ## Histórico
 

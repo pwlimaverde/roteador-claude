@@ -3,8 +3,7 @@
 
 use crate::caminhos::{raiz_plugin, Caminhos};
 use crate::classificador::{self, Erro};
-use crate::{catalogo, roteador};
-use roteador_nucleo::config::fontes_catalogo;
+use crate::{catalogo, roteador, selecao};
 use roteador_nucleo::json::{campo, numero};
 use roteador_nucleo::mascarar::mascarar;
 use roteador_nucleo::politica::{self, ORDEM};
@@ -116,7 +115,7 @@ pub fn comando(c: &Caminhos, config: &Value, casos: Option<PathBuf>) -> i32 {
             return 1;
         }
     };
-    let cat = catalogo::catalogo(&fontes_catalogo(config), &c.catalogo, &c.raiz, &c.estado);
+    let cat = catalogo::catalogo(c, config, None);
     let skills = campo(&cat, "skills")
         .as_object()
         .cloned()
@@ -137,7 +136,15 @@ pub fn comando(c: &Caminhos, config: &Value, casos: Option<PathBuf>) -> i32 {
                 "especialista": a["especialista"], "skill": a["skill"]});
         }
         let perguntas = roteador::montar_perguntas(c, &cat, &elegiveis, anterior.as_ref(), &[]);
-        let (respostas, ms) = match motor.classificar(&estado, &perguntas) {
+        let (respostas, ms) = match selecao::perguntar(
+            motor.as_ref(),
+            config,
+            &cat,
+            &elegiveis,
+            &estado,
+            &perguntas,
+            selecao::prazo(std::time::Instant::now()),
+        ) {
             Ok(r) => r,
             Err(e) => {
                 let motivo = match e {
@@ -162,7 +169,7 @@ pub fn comando(c: &Caminhos, config: &Value, casos: Option<PathBuf>) -> i32 {
         let s = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("—").to_string();
         let n = |k: &str| d.get(k).and_then(numero).unwrap_or(0.0);
         println!(
-            "{marca} nível {}→{} ({:.2}, risco {:.2}) | skill {}→{} ({:.2}) | {}",
+            "{marca} nível {}→{} ({:.2}, risco {:.2}) | skill {}→{} ({:.2}, encaixe {}){} | {}",
             campo(caso, "nivel").as_str().unwrap_or(ANTERIOR_NIVEL),
             s("nivel_final"),
             n("nivel_confianca"),
@@ -170,6 +177,12 @@ pub fn comando(c: &Caminhos, config: &Value, casos: Option<PathBuf>) -> i32 {
             campo(caso, "skill").as_str().unwrap_or("—"),
             s("skill"),
             n("skill_chance"),
+            d.get("skill_encaixe")
+                .and_then(numero)
+                .map_or_else(|| "—".to_string(), |e| format!("{e:.2}")),
+            d.get("continuacao")
+                .and_then(numero)
+                .map_or_else(String::new, |x| format!(" | continua {x:.2}")),
             mensagem.chars().take(60).collect::<String>()
         );
     }

@@ -12,8 +12,8 @@ quem executa é a sessão (modo `skills`) ou o subagente indicado (modo `on`).
 
 - `nível · modelo · especialista`: no modo `on`, delegue ao especialista com o `model`
   indicado. No modo `skills`, só a skill vale.
-- `skill`: leia e siga o `SKILL.md` indicado antes de começar (ou instrua o subagente a
-  fazê-lo).
+- `skill`: use a skill indicada antes de começar (ou instrua o subagente a fazê-lo). O bloco diz
+  como: pela ferramenta Skill ou lendo o `SKILL.md`. Se ela não couber no pedido, siga sem ela.
 - `tarefa: T-AAAAMMDD-NNNN`: a identidade do trabalho. Repasse ao subagente; quem abre uma
   execução ponta a ponta usa `execucao iniciar --tarefa T-…`.
 - `retomar: sim`: é continuação. Se já houver subagente desta tarefa, continue com
@@ -29,8 +29,11 @@ modelo e passe o contexto.
 ## Atalhos do usuário
 
 - `@T-AAAAMMDD-NNNN` no início força a tarefa.
-- `#rapido`, `#padrao`, `#profundo` forçam o nível; `$<skill>` força a skill.
+- `#rapido`, `#padrao`, `#profundo` forçam o nível; `$<skill>` força a skill (o nome
+  curto basta: `$pdf`).
 - `>>` no início pula o roteador (a tarefa corrente continua).
 - `/roteador on|skills|off|status` troca o modo; `/tarefas` lista as tarefas abertas.
+
+`roteador catalogo` mostra as skills e os agentes que o roteador achou e o que ficou de fora.
 
 As regras do projeto chegam no início da sessão; cada mensagem traz só um lembrete.
