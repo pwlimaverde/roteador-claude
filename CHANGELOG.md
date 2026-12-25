@@ -1,0 +1,120 @@
+# Changelog
+
+Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
+plano 49 (uma por fase entregue).
+
+## [0.5.0] — 2026-12-25
+
+### Removido
+- Todo o código Python do plugin (`python/`, `hooks/*.py`, `ferramentas/*.py`, `instalar/`),
+  o `modelos/legado/` e as configurações de continuidade que nenhum código lia. Está no histórico do git.
+- Opção `chave_classificador` do plugin: a chave fica só no `.env` (ou na variável de ambiente).
+- `corpus/avaliar_casos.json` movido de `hooks/` para `corpus/` (casos do `roteador avaliar`).
+
+### Alterado
+- Ganchos passam por `hooks/roteador.sh`, que confere se o binário roda na máquina. Sem ele, saem com
+  código 0 e o início da sessão mostra o aviso ao usuário (`systemMessage`; o stderr não aparecia).
+- A regra pessoal do dono saiu do código: vem só de `regras.md` do projeto. O template `modelos/regras.md` está vazio.
+- Textos injetados e mensagens não citam mais caminhos do monorepo nem `execucao.py`.
+- `/roteador` e `/tarefas` chamam `roteador` pelo `PATH`, onde o Claude Code põe o `bin/` do plugin.
+- Códigos de erro nos registros em português (`tempo_esgotado`, `rede_json_invalido`), no lugar dos nomes
+  de exceção do motor antigo.
+- `validar` e `stubs` seguem todas as fontes do catálogo; saiu a chave `catalogo.pasta`.
+- Registros datados movidos para `docs/historico/`; guias em uso reescritos.
+- CI só em Rust: formatação, clippy com avisos como erro, testes, corpus com o binário de release,
+  kill switch, validação do plugin e binários para Linux (musl) e Windows.
+
+### Acrescentado
+- `roteador validar` e `roteador stubs` (biblioteca de skills), em Rust.
+- Crate `ferramentas` (`roteador-ferramentas`): `corpus conferir|gravar`, `medir` e `troca --status|--reverter`.
+- Raiz do plugin explícita: `CLAUDE_PLUGIN_ROOT`, depois `ROTEADOR_PLUGIN`.
+- `roteador execucao --projeto <pasta>`: o comando injetado nas sessões funciona de qualquer pasta.
+- Chave do classificador em `.env` (do projeto ou do usuário), criada pelo `instalar` com permissão 600 e
+  fora do git. Sem ela, o início da sessão avisa e o `validar` reprova (`--sem-chave` no CI).
+- `roteador avaliar`: calibração com o classificador real.
+- `extensoes.execucao.pipeline`: branch, workflows, job de deploy e tag do `execucao verificar`.
+- Release por tag `vX.Y.Z`, com pacotes prontos do plugin para Linux e Windows.
+- `validar` avisa quando o projeto está sem regras.
+- Testes de integração: corpus, biblioteca de skills, segundo projeto, execução e lançador dos ganchos.
+
+### Segurança
+- A chave do classificador só vai para `https://api.typesafe.ai`, e `chave_env` só aceita nomes `TYPESAFE_*` ou
+  `ROTEADOR_*`: a configuração de um repositório clonado não desvia segredos. Outro endereço exige
+  `ROTEADOR_JEV_URL` no ambiente ou no `.env` do usuário.
+
+### Corrigido
+- Corpus: as chaves do `esperado` com a data real faziam o teste falhar na virada do dia.
+- `validar` e `stubs` aceitavam configuração inválida como se fosse vazia; agora reportam o erro e saem com 1.
+- `execucao verificar` confundia `login` com `feature/login` na busca da branch remota.
+- `skills_manuais`, o nome mais antigo de `skills_com_stub`, era ignorada na leitura da configuração v1.
+- A continuidade usa o projeto em que cada sessão nasceu: o verificador de um projeto (ou o timer, sem
+  projeto) passava os próprios caminhos à sessão retomada de outro.
+- Windows, ou projeto aberto por link simbólico: nenhuma sessão era reconhecida como do projeto, e as regras
+  do início, as tarefas e as execuções da continuidade ficavam de fora.
+- `/roteador` e `/tarefas` depois de um `cd` valiam para a subpasta, não para o projeto.
+- Entrega contínua ignorava a skill em `.claude/skills`.
+- `troca --reverter` e `--status` levam em conta o drop-in do timer.
+- Campo faltando na configuração era registrado como `chave_ausente`; agora é `config_incompleta`.
+- Projeto só com `regras.md`, sem `config.json`, ficava sem regras em silêncio (lia o modelo vazio do plugin).
+
+### Acrescentado
+- Motor em Rust (`rust/`): crate `nucleo` (política, máscara, retorno interno, tarefas,
+  configuração v2, datas) e crate `cli` (binário `roteador`) com `politica`, `tarefa`,
+  `modo`, `status-linha`, `mascarar` e `versao`; mesmos arquivos e mesmo JSON do Python.
+- `hook` inteiro em Rust, sem o motor Python: roteador (`UserPromptSubmit`, com
+  classificador `gravado`, `regras` e HTTP por `ureq` 3 + rustls/`ring`) e continuidade
+  (todos os outros eventos), com o mesmo JSON, os mesmos arquivos e a mesma trava do
+  Python; `hook UserPromptSubmit` com p50 de 5,9 ms (Python: 72 ms). `execucao` e
+  `config migrar` também nativos.
+- `verificar` (agendador da continuidade, `claude -p` com prazo, trabalhador destacado,
+  travas global e por sessão) e `instalar` (projeto, systemd, cron e schtasks) em Rust;
+  nenhum comando delega mais ao Python. Ganchos do plugin pelo `bin/roteador`, com sonda
+  `versao` e recuo para o Python.
+- `ferramentas/paridade_arquivos.py`: compara byte a byte os arquivos gravados pelo
+  `hook` nos dois motores e testa a concorrência Python × Rust na mesma trava.
+- Paridade Python × Rust: `ferramentas/paridade_cli.py` e o corpus pelo binário; CI com
+  jobs `rust`, `paridade` e `binarios` (musl e Windows, teste de tamanho < 6 MB).
+- `ferramentas/medir_partida.py` e `ferramentas/simular_segundo_projeto.sh`.
+- Kill switch no gancho e no verificador (`ROTEADOR_DESLIGADO=1` ou
+  `~/.claude/roteador-desligado`).
+- `instalar/trocar-ganchos-vps.sh`: troca reversível dos ganchos do VPS para o plugin
+  (seco por padrão, backup com sha256, `--reverter`, `--status`); aplicada no VPS em
+  2026-12-24 com `--sem-timer`.
+- Comando `mascarar` no ponto de entrada Python.
+- Documentação: migração do VPS, plano de porte do `hook`, simulação do segundo projeto,
+  notas de clap, serde e ureq.
+
+### Corrigido
+- Paridade fina do Rust com o Python apontada na revisão: gatilhos sobrepostos, estado
+  de tarefa desconhecido, separadores de linha do `splitlines`, motivo de falha não
+  textual, pasta de estado padrão, `ROTEADOR_PYTHON` como pasta (interpretador em
+  `ROTEADOR_PYTHON_BIN`), retentativa do rename no Windows.
+
+## 0.4.0 — fase 4 (2026-12-24)
+
+### Acrescentado
+- Pacote `python/roteador_motor/` em camadas (`nucleo`, `portas`, `adaptadores`,
+  `extensoes`), ponto de entrada único `python/entrada.py`, plugin (`.claude-plugin/`,
+  `hooks/hooks.json`, `commands/`, `skills/roteador-uso/`), configuração v2 com migração
+  v1→v2 e backup `.v1.bak`, `roteador instalar` (projeto e agendadores), corpus de 100
+  casos sintéticos e verificador de camadas.
+
+## 0.3.0 — fase 3 (2026-12-24)
+
+### Acrescentado
+- Identidade de tarefa `T-AAAAMMDD-NNNN`: índice, escolha entre tarefas abertas
+  (limiar 0,6), atalho `@T-…`, ligação de subagentes, `execucao.py --tarefa`, `/tarefas`
+  e migração das execuções antigas (`T-migr-<slug>`).
+
+## 0.2.0 — fase 2 (2026-12-24)
+
+### Acrescentado
+- Política v2, regras do dono no `SessionStart` com lembrete por mensagem, estado por
+  sessão, `status-linha`, verificador com trabalhador destacado (no máximo 2) e timeout.
+
+## 0.1.0 — fase 1 (2026-12-24)
+
+### Corrigido
+- Desacoplamento dos caminhos do monorepo (`ROTEADOR_HOME`, `ROTEADOR_ESTADO`,
+  `ROTEADOR_CATALOGO`, `ROTEADOR_RAIZ` e afins) e remendos dos defeitos 1, 2, 5, 8,
+  15/N2, 16 e N1 do plano 49.

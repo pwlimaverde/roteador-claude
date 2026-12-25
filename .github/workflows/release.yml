@@ -1,0 +1,76 @@
+# Publica os binários de uma versão: tag `vX.Y.Z` criada no merge da release em `main`
+# (docs/gitflow.md). Cada pacote leva o plugin pronto, com `bin/` preenchido.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  versao:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: A tag é a versão do plugin e do motor
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          test "$(jq -r .version .claude-plugin/plugin.json)" = "$v"
+          grep -q "^version = \"$v\"" rust/Cargo.toml
+
+  binario:
+    needs: versao
+    strategy:
+      matrix:
+        include:
+          - { alvo: x86_64-unknown-linux-musl, so: ubuntu-latest, binario: roteador }
+          - { alvo: x86_64-pc-windows-msvc, so: windows-latest, binario: roteador.exe }
+    runs-on: ${{ matrix.so }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.alvo }}
+      - name: Ferramentas musl
+        if: matrix.alvo == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml -p roteador -p roteador-ferramentas --target ${{ matrix.alvo }}
+      - name: Corpus com o binário publicado
+        run: |
+          d="$PWD/rust/target/${{ matrix.alvo }}/release"
+          "$d/roteador-ferramentas" corpus conferir --motor "$d/${{ matrix.binario }}"
+      - name: Pacote
+        run: |
+          nome="roteador-${GITHUB_REF_NAME}-${{ matrix.alvo }}"
+          mkdir -p "pacote/$nome/bin"
+          cp -r .claude-plugin commands corpus hooks modelos skills README.md CHANGELOG.md "pacote/$nome/"
+          cp "rust/target/${{ matrix.alvo }}/release/${{ matrix.binario }}" "pacote/$nome/bin/"
+          tar -czf "$nome.tar.gz" -C pacote "$nome"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.alvo }}
+          path: roteador-*.tar.gz
+
+  publicar:
+    needs: binario
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Release com sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum roteador-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes "Notas em CHANGELOG.md. Pacotes prontos do plugin, com o binário em bin/." \
+            roteador-*.tar.gz SHA256SUMS

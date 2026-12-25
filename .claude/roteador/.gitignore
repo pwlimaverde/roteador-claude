@@ -1,0 +1,5 @@
+# Estado de máquina do roteador: só a configuração e as regras vão para o git.
+*
+!.gitignore
+!config.json
+!regras.md

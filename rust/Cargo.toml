@@ -1,0 +1,42 @@
+# Motor do roteador em Rust (plano 49, fase 5). Lê e grava os arquivos e o JSON do estado;
+# o contrato é conferido pelo corpus (`corpus/casos.json`, teste de integração da `cli` e
+# `roteador-ferramentas corpus`).
+[workspace]
+members = ["nucleo", "cli", "ferramentas"]
+resolver = "2"
+
+[workspace.package]
+version = "0.5.0"
+edition = "2021"
+# `std::fs::File::lock`/`try_lock` estabilizados no Rust 1.89.
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+# `preserve_order`: a ordem das chaves do JSON decide empates.
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+regex = { version = "1.12.3", default-features = false, features = ["std", "unicode", "perf"] }
+thiserror = "2.0.18"
+clap = { version = "4", features = ["derive"] }
+# Fuso local e IANA (`hora_local`, `reset_do_texto`): lê o tzdb do sistema (ver D48).
+jiff = "1.1.1"
+# Cliente HTTP do classificador (H5): síncrono, sem tokio; rustls com o provedor `ring`
+# (sem o `aws-lc-rs` padrão, que pede cmake e pesa no musl; ver `docs/libs/ureq.md`).
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

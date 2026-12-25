@@ -1,0 +1,5 @@
+# Scripts de shell e textos comparados byte a byte: sempre LF, também no Windows.
+*.sh text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.rs text eol=lf

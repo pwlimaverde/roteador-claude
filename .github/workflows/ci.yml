@@ -1,0 +1,106 @@
+# CI do roteador (plano 49, seção 9), só em Rust.
+# O classificador nunca é chamado: as respostas ficam gravadas no corpus e não há chave no CI.
+name: ci
+
+on:
+  push:
+    branches: [dev, main, "feature/**", "release/**", "hotfix/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Formatação, lints e testes. Inclui o corpus de contrato (`corpus/casos.json` contra o binário
+  # de debug), a biblioteca de skills, a instalação num projeto novo e a simulação do segundo projeto.
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Formatação
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Testes (inclui corpus, biblioteca e segundo projeto)
+        run: cargo test --workspace
+
+  # A mesma suíte no Windows (os testes que dependem de sh e systemd ficam só no Unix).
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Testes
+        run: cargo test --workspace --locked --no-fail-fast --manifest-path rust/Cargo.toml
+
+  # Corpus e kill switch com o binário de release, como o plugin usa.
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build de release
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml
+      - name: Corpus com o binário de release
+        run: cargo run --release --locked --manifest-path rust/Cargo.toml -p roteador-ferramentas -- corpus conferir --motor "$PWD/rust/target/release/roteador"
+      - name: Kill switch
+        run: |
+          saida="$(echo '{"hook_event_name":"SessionStart","session_id":"x"}' | ROTEADOR_DESLIGADO=1 rust/target/release/roteador hook)"
+          test -z "$saida"
+
+  # O plugin: manifesto válido e estrito. O binário não é versionado (vem do build).
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Nenhum .env versionado
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.)|\.env$'; then echo "arquivo .env no git"; exit 1; fi
+      - name: Validar plugin e marketplace (estrito)
+        run: npx --yes @anthropic-ai/claude-code plugin validate --strict .
+
+  # Binários estáticos para Linux (musl) e Windows (msvc), com tamanho e partida.
+  binarios:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - alvo: x86_64-unknown-linux-musl
+            so: ubuntu-latest
+            binario: roteador
+          - alvo: x86_64-pc-windows-msvc
+            so: windows-latest
+            binario: roteador.exe
+    runs-on: ${{ matrix.so }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.alvo }}
+      - name: Ferramentas musl
+        if: matrix.alvo == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --target ${{ matrix.alvo }}
+      - name: Tamanho (< 6 MB) e partida
+        shell: bash
+        run: |
+          b="rust/target/${{ matrix.alvo }}/release/${{ matrix.binario }}"
+          tamanho=$(wc -c < "$b")
+          echo "tamanho: $tamanho bytes"
+          test "$tamanho" -lt 6291456
+          cargo run --release --locked --manifest-path rust/Cargo.toml -p roteador-ferramentas --target ${{ matrix.alvo }} -- medir "$PWD/$b"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roteador-${{ matrix.alvo }}
+          path: rust/target/${{ matrix.alvo }}/release/${{ matrix.binario }}
