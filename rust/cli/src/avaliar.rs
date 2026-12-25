@@ -143,6 +143,7 @@ pub fn comando(c: &Caminhos, config: &Value, casos: Option<PathBuf>) -> i32 {
             &elegiveis,
             &estado,
             &perguntas,
+            selecao::prazo(std::time::Instant::now()),
         ) {
             Ok(r) => r,
             Err(e) => {

@@ -123,11 +123,14 @@ fn uso_da_skill(config: &Value, slug: &str) -> (Option<String>, Option<String>) 
 /// A skill existe para esta mensagem: está no catálogo ou é um arquivo da biblioteca. Uma herdada
 /// de outra mensagem pode ter sumido (plugin desabilitado, sessão que não a carregou).
 fn skill_disponivel(config: &Value, slug: &str) -> bool {
-    campo(
-        campo(campo(config, "catalogo_da_mensagem"), "locais_skills"),
-        slug,
-    )
-    .is_object()
+    let cat = campo(config, "catalogo_da_mensagem");
+    let desligada = campo(cat, "indisponiveis")
+        .as_array()
+        .is_some_and(|l| l.iter().any(|n| n.as_str() == Some(slug)));
+    if desligada {
+        return false;
+    }
+    campo(campo(cat, "locais_skills"), slug).is_object()
         || locais_skills(config)
             .iter()
             .any(|(_, p)| p.join(slug).join("SKILL.md").is_file())
@@ -316,7 +319,8 @@ pub fn carregar_config(c: &Caminhos) -> Result<Value, Interno> {
         let arquivos = crate::segredos::arquivos(c);
         // Skills do usuário que valem sempre (ex.: já acionadas por uma regra global): ficam fora
         // do classificador em todos os projetos, sem mexer na configuração versionada de nenhum.
-        if let Some(nomes) = crate::segredos::valor(FORA_DO_CLASSIFICADOR_ENV, &arquivos) {
+        let nomes = crate::segredos::lista(FORA_DO_CLASSIFICADOR_ENV, &arquivos);
+        if !nomes.is_empty() {
             let mut fora = campo(
                 &Value::Object(interna.clone()),
                 "skills_fora_do_classificador",
@@ -324,8 +328,8 @@ pub fn carregar_config(c: &Caminhos) -> Result<Value, Interno> {
             .as_array()
             .cloned()
             .unwrap_or_default();
-            for nome in nomes.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-                if !fora.iter().any(|f| f.as_str() == Some(nome)) {
+            for nome in nomes {
+                if !fora.iter().any(|f| f.as_str() == Some(nome.as_str())) {
                     fora.push(json!(nome));
                 }
             }
@@ -644,16 +648,39 @@ fn re_atalho_tarefa() -> Option<&'static Regex> {
 }
 
 /// Skill escrita pelo usuário: o nome completo ou, se só uma o tiver, o nome sem o plugin
-/// (`$pdf` para `anthropic-skills:pdf`).
-fn skill_pelo_nome(skills: &Map<String, Value>, escrito: &str) -> Option<String> {
-    if let Some(k) = skills.keys().find(|k| k.to_lowercase() == escrito) {
+/// (`$pdf` para `anthropic-skills:pdf`). Cópias só contam quando nenhuma outra serve.
+fn skill_pelo_nome(
+    skills: &Map<String, Value>,
+    explicitas: &Map<String, Value>,
+    escrito: &str,
+) -> Option<String> {
+    let mut nomes = skills.keys().chain(explicitas.keys());
+    if let Some(k) = nomes.find(|k| k.to_lowercase() == escrito) {
         return Some(k.clone());
     }
-    let mut curtas = skills.keys().filter(|k| {
+    let (copias, manuais): (Vec<_>, Vec<_>) = explicitas.iter().partition(|(_, l)| {
+        campo(l, "motivo")
+            .as_str()
+            .is_some_and(|m| m.starts_with(catalogo::COPIA))
+    });
+    let curto = |k: &&String| {
         k.rsplit_once(':')
             .is_some_and(|(_, n)| n.to_lowercase() == escrito)
-    });
-    curtas.next().filter(|_| curtas.next().is_none()).cloned()
+    };
+    let principais: Vec<&String> = skills
+        .keys()
+        .chain(manuais.into_iter().map(|(k, _)| k))
+        .filter(curto)
+        .collect();
+    let achadas = if principais.is_empty() {
+        copias.into_iter().map(|(k, _)| k).filter(curto).collect()
+    } else {
+        principais
+    };
+    match achadas.as_slice() {
+        [uma] => Some((*uma).clone()),
+        _ => None,
+    }
 }
 
 /// Remove `#nivel` e `$skill` do início; devolve (texto, nível, skill).
@@ -692,9 +719,7 @@ fn ler_atalhos(
                 .iter()
                 .find(|(a, _)| a == nome)
                 .map(|(_, k)| k.clone());
-        } else if let Some(nome) = skill_pelo_nome(skills, &token[1..])
-            .or_else(|| skill_pelo_nome(explicitas, &token[1..]))
-        {
+        } else if let Some(nome) = skill_pelo_nome(skills, explicitas, &token[1..]) {
             skill = Some(nome);
         } else {
             break;
@@ -1525,6 +1550,7 @@ pub fn processar(
     c: &Caminhos,
     entrada: &Value,
     config: &Value,
+    inicio: Instant,
 ) -> Result<(Map<String, Value>, String), Interno> {
     let modo = ler_modo(c, config);
     let prompt = match campo(entrada, "prompt") {
@@ -1581,6 +1607,7 @@ pub fn processar(
         m.insert(
             "catalogo_da_mensagem".into(),
             json!({"locais_skills": locais,
+                   "indisponiveis": catalogo::skills_indisponiveis(&cat),
                    "locais_agentes": campo(&cat, "locais_agentes")}),
         );
     }
@@ -1771,6 +1798,7 @@ pub fn processar(
             &elegiveis,
             &estado,
             &perguntas,
+            selecao::prazo(inicio),
         ) {
             Ok((r, ms)) => (r, ms, None),
             Err(ErroCls::Falha(motivo)) => (Map::new(), Value::Null, Some(motivo)),
@@ -1895,7 +1923,7 @@ pub fn versao_plugin() -> Option<String> {
 pub fn gancho(c: &Caminhos, entrada: &Value, inicio: Instant) -> Option<Value> {
     let resultado = (|| -> Result<Option<Value>, Interno> {
         let config = carregar_config(c)?;
-        let (mut registro, contexto) = processar(c, entrada, &config)?;
+        let (mut registro, contexto) = processar(c, entrada, &config, inicio)?;
         registro.insert(
             "gancho_ms".into(),
             json!(inicio.elapsed().as_millis() as u64),

@@ -22,7 +22,8 @@ plano 49 (uma por fase entregue).
   um `subagent_type` que não existe.
 - `description` em bloco YAML (`>` ou `|`) ou em várias linhas é lida; antes chegava só o sinal.
 - Skill com `disable-model-invocation`, de qualquer fonte, só é usada por pedido explícito (`$nome`).
-- As duas consultas ao Jev dividem um prazo de 10 s, para o gancho nunca ser morto aos 12 s.
+- As duas consultas ao Jev dividem um prazo de 6 s desde o início do gancho, que o Claude Code mata
+  aos 12 s.
 - Skill herdada de outra mensagem que não existe mais nesta sessão deixa de ser indicada.
 - A retomada após limite de uso mantém o papel de agente lido do arquivo.
 

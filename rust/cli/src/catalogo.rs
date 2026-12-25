@@ -271,6 +271,9 @@ fn local(a: &Achado) -> Value {
     })
 }
 
+/// Começo do motivo de uma skill omitida por repetir a descrição de outra.
+pub const COPIA: &str = "cópia de ";
+
 #[derive(Default)]
 struct Montagem {
     itens: Map<String, Value>,
@@ -282,13 +285,15 @@ struct Montagem {
 impl Montagem {
     /// Item das fontes configuradas: entra mesmo que outro tenha a mesma descrição.
     fn fixo(&mut self, a: &Achado) {
-        if self.itens.contains_key(&a.nome) || self.omitidos.contains_key(&a.nome) {
+        if self.itens.contains_key(&a.nome) {
             return;
         }
         if let Some(motivo) = &a.omitir {
             self.omitir(a, motivo, a.explicita);
             return;
         }
+        // O homônimo omitido (um stub de uso manual, por exemplo) não esconde o da biblioteca.
+        self.omitidos.shift_remove(&a.nome);
         self.descricoes
             .entry(a.descricao.clone())
             .or_insert_with(|| a.nome.clone());
@@ -319,7 +324,7 @@ impl Montagem {
         let copia = (!a.descricao.is_empty())
             .then(|| self.descricoes.get(&a.descricao))
             .flatten()
-            .map(|outra| format!("cópia de `{outra}`"));
+            .map(|outra| format!("{COPIA}`{outra}`"));
         if let Some(motivo) = copia {
             self.omitir(a, &motivo, true);
             return;
@@ -477,6 +482,17 @@ pub fn catalogo(c: &Caminhos, config: &Value, entrada: Option<&Value>) -> Value 
         "skills_omitidas": skills.omitidos,
         "agentes_omitidos": agentes.omitidos,
     })
+}
+
+/// Omitidas que nem o pedido explícito alcança (desligadas ou não carregadas na sessão).
+pub fn skills_indisponiveis(cat: &Value) -> Vec<String> {
+    campo(cat, "skills_omitidas")
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, l)| !verdadeiro(campo(l, "explicita")))
+        .map(|(k, _)| k.clone())
+        .collect()
 }
 
 /// Skills fora da oferta automática que o usuário ainda pode pedir pelo nome: nome -> local.

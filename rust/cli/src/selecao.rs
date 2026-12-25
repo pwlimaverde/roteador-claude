@@ -26,9 +26,10 @@ const DESCRICAO: usize = 400;
 /// Descrição mínima que ainda distingue uma skill.
 const DESCRICAO_MIN: usize = 40;
 
-/// Prazo das duas consultas juntas: o Claude Code mata o gancho aos 12 s (`hooks.json`), e aí nada
-/// seria injetado nem registrado.
-const PRAZO_TOTAL: Duration = Duration::from_secs(10);
+/// Até quando, desde o início do gancho, as duas consultas podem ir. O Claude Code mata o gancho
+/// aos 12 s (`hooks.json`), e aí nada seria injetado nem registrado: a outra metade cobre as
+/// gravações, que esperam travas de outras sessões.
+const PRAZO_TOTAL: Duration = Duration::from_secs(6);
 /// Com menos que isto sobrando, a releitura nem começa.
 const PRAZO_MINIMO: Duration = Duration::from_millis(800);
 
@@ -187,27 +188,13 @@ fn perguntas_finais(
     p
 }
 
-/// Faz as perguntas da mensagem e relê as finalistas da skill.
-pub fn perguntar(
-    motor: &dyn Classificador,
-    config: &Value,
-    cat: &Value,
-    elegiveis: &Map<String, Value>,
-    estado: &Value,
-    perguntas: &Map<String, Value>,
-) -> Resultado {
-    perguntar_ate(
-        motor,
-        config,
-        cat,
-        elegiveis,
-        estado,
-        perguntas,
-        PRAZO_TOTAL,
-    )
+/// Tempo que resta para as consultas de um gancho começado em `inicio`.
+pub fn prazo(inicio: Instant) -> Duration {
+    PRAZO_TOTAL.saturating_sub(inicio.elapsed())
 }
 
-fn perguntar_ate(
+/// Faz as perguntas da mensagem e relê as finalistas da skill.
+pub fn perguntar(
     motor: &dyn Classificador,
     config: &Value,
     cat: &Value,
@@ -305,6 +292,7 @@ mod testes {
             skills.as_object().unwrap(),
             &json!({"mensagem": "x"}),
             json!({"skill": {}}).as_object().unwrap(),
+            PRAZO_TOTAL,
         )
         .unwrap();
         (r, falso.1.into_inner(), ms)
@@ -361,7 +349,7 @@ mod testes {
             RefCell::new(vec![primeira(0.9, 0.05, 0.05)]),
             RefCell::default(),
         );
-        let (r, _) = perguntar_ate(
+        let (r, _) = perguntar(
             &falso,
             &json!({}),
             &json!({}),

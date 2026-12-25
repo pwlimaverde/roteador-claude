@@ -173,7 +173,8 @@ pub fn validar(
                 "{pasta}: `skillSlug`/`name` ({identificador}) diferente do nome da pasta"
             ));
         }
-        if !descricao.is_empty() {
+        // A de uso manual não vai ao classificador.
+        if !descricao.is_empty() && !crate::descoberta::so_manual(&meta) {
             descricoes.insert(pasta.clone(), descricao);
         }
     }

@@ -413,10 +413,71 @@ fn env_do_usuario_tira_skill_do_classificador() {
         &c.usuario().join("roteador/.env"),
         "ROTEADOR_FORA_DO_CLASSIFICADOR=sempre-ativa, outra\n",
     );
+    // A lista do projeto soma à do usuário.
+    c.skill(&c.usuario().join("skills"), "do-projeto", "");
+    escrever(
+        &c.projeto().join(".claude/roteador/.env"),
+        "ROTEADOR_FORA_DO_CLASSIFICADOR=do-projeto\n",
+    );
     let cat = c.catalogo();
     assert!(cat["skills"].get("normal").is_some());
     assert!(cat["skills"].get("sempre-ativa").is_none());
+    assert!(cat["skills"].get("do-projeto").is_none());
     // O pedido explícito continua valendo.
     let texto = c.mensagem(None, "$sempre-ativa faz", &json!({}));
     assert!(texto.contains("`sempre-ativa`"), "{texto}");
+}
+
+#[test]
+fn stub_manual_nao_esconde_a_skill_da_biblioteca() {
+    let c = Casa::novo();
+    c.skill(&c.projeto().join(".context/skills"), "investigar", "");
+    escrever(
+        &c.projeto().join(".claude/commands/investigar.md"),
+        "---\ndescription: stub\ndisable-model-invocation: true\n---\n",
+    );
+    for fontes in [["claude", "dotcontext"], ["dotcontext", "claude"]] {
+        c.config(json!({"fontes": fontes}));
+        let cat = c.catalogo();
+        assert_eq!(cat["skills"]["investigar"], "descrição de investigar");
+        assert!(cat["skills_omitidas"].get("investigar").is_none());
+    }
+}
+
+#[test]
+fn nome_exato_vence_o_curto_e_curto_repetido_nao_vale() {
+    let c = Casa::novo();
+    let raiz = c.plugin(true);
+    c.skill(&raiz.join("skills"), "deploy", "");
+    c.skill(&raiz.join("skills"), "unica", "");
+    c.skill(
+        &c.usuario().join("skills"),
+        "deploy",
+        "disable-model-invocation: true\nwhen_to_use: outra\n",
+    );
+    let texto = c.mensagem(None, "$deploy publica", &json!({}));
+    assert!(texto.contains("Skill indicada: `deploy`"), "{texto}");
+    let texto = c.mensagem(None, "$unica faz", &json!({}));
+    assert!(texto.contains("`meu:unica`"), "{texto}");
+    let t = c.transcricao(&[("a:pdf", "um"), ("b:pdf", "dois")], &["Meu"]);
+    let texto = c.mensagem(Some(&t), "$pdf junta", &json!({}));
+    assert!(!texto.contains("Skill indicada"), "{texto}");
+}
+
+#[test]
+fn skill_desligada_nao_volta_pela_heranca() {
+    let c = Casa::novo();
+    c.config(json!({"fontes": ["claude"]}));
+    c.skill(&c.projeto().join(".claude/skills"), "xis", "");
+    let texto = c.mensagem(None, "faz a xis", &escolha("xis"));
+    assert!(texto.contains("`xis`"), "{texto}");
+    escrever(
+        &c.projeto().join(".claude/settings.json"),
+        r#"{"skillOverrides": {"xis": "off"}}"#,
+    );
+    let texto = c.mensagem(None, CONTINUIDADE, &json!({}));
+    assert!(
+        texto.contains("[retomada]") && !texto.contains("[seletor de skill]"),
+        "{texto}"
+    );
 }

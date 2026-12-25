@@ -81,7 +81,7 @@ bin/roteador catalogo --json
 - **Skill que vale sempre:** uma skill de descrição muito ampla, ou que uma regra global já aciona
   (ex.: `context7-mcp`), rouba a vez das específicas. Tire-a de todos os projetos no `.env` do
   usuário: `ROTEADOR_FORA_DO_CLASSIFICADOR=context7-mcp`. `roteador avaliar` mostra o efeito.
-- **Prazo:** as duas consultas cabem juntas em 10 s, abaixo dos 12 s do gancho. Sem tempo para a
+- **Prazo:** as duas consultas param aos 6 s do gancho, que tem 12 s; o resto fica para as gravações. Sem tempo para a
   releitura, vale a primeira resposta.
 - **Primeira mensagem:** a lista da sessão só aparece na transcrição depois dela; vale então a última
   vista no projeto, somada à descoberta em disco.
