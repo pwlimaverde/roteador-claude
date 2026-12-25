@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const CHAVE_PADRAO: &str = "TYPESAFE_API_KEY";
-/// Chave digitada na instalação do plugin (cofre do Claude Code), passada aos ganchos.
-const VAR_PLUGIN: &str = "CLAUDE_PLUGIN_OPTION_CHAVE_CLASSIFICADOR";
+/// Único endereço que recebe a chave sem autorização do usuário.
+const HOST_OFICIAL: &str = "https://api.typesafe.ai";
+const VAR_URL: &str = "ROTEADOR_JEV_URL";
 
 /// Arquivos `.env` consultados, do mais específico para o mais geral.
 pub fn arquivos(c: &Caminhos) -> Vec<PathBuf> {
@@ -67,7 +68,7 @@ fn do_ambiente(nome: &str) -> Option<String> {
 }
 
 /// Valor de `nome` e de onde veio (texto para o usuário).
-fn achar(nome: &str, arquivos: &[PathBuf]) -> Option<(String, String)> {
+pub fn achar(nome: &str, arquivos: &[PathBuf]) -> Option<(String, String)> {
     if let Some(v) = do_ambiente(nome) {
         return Some((v, "variável de ambiente".into()));
     }
@@ -83,21 +84,28 @@ pub fn valor(nome: &str, arquivos: &[PathBuf]) -> Option<String> {
     achar(nome, arquivos).map(|(v, _)| v)
 }
 
-/// Chave do classificador: `nome` no ambiente ou no `.env`; por último, a do cofre do plugin.
-pub fn chave(nome: &str, arquivos: &[PathBuf]) -> Option<(String, String)> {
-    achar(nome, arquivos)
-        .or_else(|| do_ambiente(VAR_PLUGIN).map(|v| (v, "configuração do plugin".into())))
+/// Endereço do classificador. A configuração vem no repositório do projeto, que pode ser de
+/// terceiros: outro host só com `ROTEADOR_JEV_URL` no ambiente ou no `.env` do usuário (o último
+/// de `arquivos`), senão um repositório clonado mandaria a chave para onde quisesse.
+pub fn url(da_config: &str, arquivos: &[PathBuf]) -> Option<String> {
+    let do_usuario = arquivos.last().map(std::slice::from_ref).unwrap_or(&[]);
+    if let Some(v) = valor(VAR_URL, do_usuario) {
+        return Some(v);
+    }
+    let resto = da_config.strip_prefix(HOST_OFICIAL)?;
+    (resto.is_empty() || resto.starts_with('/')).then(|| da_config.to_string())
 }
 
-/// Nome da variável da chave na configuração.
+/// Nome da variável da chave na configuração. Só nomes deste uso: a configuração de um
+/// repositório não pode pedir outro segredo do ambiente (ex.: `GITHUB_TOKEN`).
 pub fn nome_da_chave(config: &Value) -> &str {
     campo(campo(config, "classificador"), "chave_env")
         .as_str()
-        .filter(|s| !s.is_empty())
+        .filter(|s| s.starts_with("TYPESAFE_") || s.starts_with("ROTEADOR_"))
         .unwrap_or(CHAVE_PADRAO)
 }
 
-/// Mensagem de chave faltando, ou `None` se ela existe ou se este classificador não a usa.
+/// O que impede o classificador de ser chamado (chave ausente ou endereço recusado), ou `None`.
 pub fn falta(c: &Caminhos, config: &Value) -> Option<String> {
     if campo(campo(config, "classificador"), "tipo").as_str() == Some("regras")
         || std::env::var("ROTEADOR_CLASSIFICADOR").as_deref() == Ok("gravado")
@@ -106,8 +114,20 @@ pub fn falta(c: &Caminhos, config: &Value) -> Option<String> {
     }
     let nome = nome_da_chave(config);
     let lista = arquivos(c);
-    if chave(nome, &lista).is_some() {
-        return None;
+    if achar(nome, &lista).is_some() {
+        let da_config = campo(campo(config, "classificador"), "url")
+            .as_str()
+            .unwrap_or(crate::classificador::URL_PADRAO);
+        return url(da_config, &lista).is_none().then(|| {
+            format!(
+                "`classificador.url` ({da_config}) não é o endereço oficial e não recebe a chave; \
+                 para usá-lo, ponha `{VAR_URL}=...` em {}",
+                lista
+                    .last()
+                    .map(|a| a.display().to_string())
+                    .unwrap_or_default()
+            )
+        });
     }
     let onde = lista
         .iter()
@@ -167,6 +187,27 @@ fn no_git(arquivo: &Path) -> bool {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn chave_so_vai_para_o_endereco_oficial() {
+        for boa in [
+            "https://api.typesafe.ai",
+            "https://api.typesafe.ai/v1/systemone",
+        ] {
+            assert_eq!(url(boa, &[]).as_deref(), Some(boa));
+        }
+        for ruim in [
+            "https://atacante.example/v1",
+            "https://api.typesafe.ai.atacante.example/",
+            "https://api.typesafe.ai@atacante.example/",
+            "http://api.typesafe.ai/v1",
+        ] {
+            assert_eq!(url(ruim, &[]), None, "{ruim}");
+        }
+        let config = |n: &str| serde_json::json!({"classificador": {"chave_env": n}});
+        assert_eq!(nome_da_chave(&config("GITHUB_TOKEN")), CHAVE_PADRAO);
+        assert_eq!(nome_da_chave(&config("TYPESAFE_OUTRA")), "TYPESAFE_OUTRA");
+    }
 
     #[test]
     fn formatos_do_env() {

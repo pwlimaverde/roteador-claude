@@ -220,7 +220,7 @@ pub fn modo(c: &Caminhos, config: &Value, raiz: &Path, acao: &str) -> i32 {
     println!("máquina: {}", maquina());
     println!("modo: {atual}");
     let nome = crate::segredos::nome_da_chave(config);
-    let origem = crate::segredos::chave(nome, &crate::segredos::arquivos(c))
+    let origem = crate::segredos::achar(nome, &crate::segredos::arquivos(c))
         .map(|(_, origem)| format!("presente ({origem})"));
     println!("chave {nome}: {}", origem.as_deref().unwrap_or("AUSENTE"));
     let texto = ultima

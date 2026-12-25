@@ -440,19 +440,46 @@ fn fotografar(base: &Path) -> Value {
     Value::Object(foto)
 }
 
+/// Troca `caminho` por `marca` em qualquer forma em que o motor o escreva. No Windows o mesmo
+/// caminho aparece com `\\` ou `/`, com o prefixo `\\\\?\\` e com o nome curto (`RUNNER~1`) ou longo.
+fn trocar_caminho(texto: &str, caminho: &str, marca: &str) -> String {
+    if !cfg!(windows) {
+        return texto.replace(caminho, marca);
+    }
+    let real = Path::new(caminho)
+        .canonicalize()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| caminho.to_string());
+    let mut formas: Vec<String> = [caminho, real.as_str()]
+        .iter()
+        .flat_map(|f| {
+            let curta = f.trim_start_matches(r"\\?\").to_string();
+            let barras = curta.replace('\\', "/");
+            [f.to_string(), curta, barras]
+        })
+        .collect();
+    formas.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    formas
+        .iter()
+        .fold(texto.to_string(), |s, f| s.replace(f.as_str(), marca))
+}
+
 /// Tira o que muda a cada execução: datas, durações, versões, a data do ID da tarefa, as pastas
 /// temporárias e o caminho do binário. Vale também para as CHAVES.
 pub fn normalizar(valor: &Value, base: Option<&str>, binario: &str) -> Value {
     let limpar = |s: &str| -> String {
         let mut s = s.to_string();
         if let Some(b) = base {
-            s = s.replace(b, "<base>");
+            s = trocar_caminho(&s, b, "<base>");
         }
         if !binario.is_empty() {
-            s = s.replace(binario, "<bin>");
+            s = trocar_caminho(&s, binario, "<bin>");
         }
         // O catálogo sintético mora no repositório: o caminho dele muda de máquina para máquina.
-        s = s.replace(repositorio(), "<repo>");
+        s = trocar_caminho(&s, repositorio(), "<repo>");
+        if cfg!(windows) && ["<base>", "<bin>", "<repo>"].iter().any(|m| s.contains(m)) {
+            s = s.replace('\\', "/");
+        }
         match re_data_tarefa() {
             Some(re) => re.replace_all(&s, "T-<dia>-$1").into_owned(),
             None => s,

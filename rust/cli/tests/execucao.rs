@@ -330,3 +330,17 @@ fn branch_de_mesmo_sufixo_nao_conta_como_criada() {
     assert_eq!(estado["passo_concluido"], Value::Null);
     assert!(saida.contains("não existe"), "{saida}");
 }
+
+#[cfg(unix)]
+#[test]
+fn projeto_sem_ci_nem_deploy_termina_no_merge() {
+    let s = Pipeline::novo(Some(json!({"branch_integracao": "integra",
+        "workflow_ci": null, "workflow_deploy": null})));
+    let head = s.feature("feature/x");
+    s.p.execucao(&["iniciar", "t1", "--branch", "feature/x"]);
+    s.p.execucao(&["passo", "t1", "branch_criada", "--sha", &head]);
+    s.gh(&[]);
+    assert_eq!(s.verificar("t1").0["passo_concluido"], json!("ci_branch"));
+    s.mesclar("feature/x");
+    assert_eq!(s.verificar("t1").0["passo_concluido"], json!("deploy_dev"));
+}

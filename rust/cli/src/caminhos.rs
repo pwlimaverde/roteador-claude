@@ -35,6 +35,7 @@ fn expandir_til(valor: &str) -> PathBuf {
     }
 }
 
+#[derive(Clone)]
 pub struct Caminhos {
     pub projeto: PathBuf,
     /// `ROTEADOR_HOME` (padrão `<projeto>/.claude`).
@@ -105,8 +106,25 @@ impl Caminhos {
         exibir(pasta.strip_prefix(&self.raiz).unwrap_or(pasta))
     }
 
-    /// Variáveis postas no ambiente dos filhos
-    /// (`notificar_cmd`, `claude -p`, comandos do `execucao`): os caminhos resolvidos.
+    /// Caminhos do projeto da sessão nascida em `pasta`, se for outro que não este: o verificador
+    /// atende todas as sessões da máquina, e cada uma tem as próprias tarefas e execuções.
+    /// `ROTEADOR_ESTADO` fixado por fora vale para todas.
+    pub fn da_sessao(&self, pasta: &Path) -> Option<Caminhos> {
+        if var("ROTEADOR_ESTADO").is_some() {
+            return None;
+        }
+        let projeto = projeto_de(pasta, &self.claude_usuario)?;
+        let mut outro = montar(projeto, &|_| None);
+        if outro.projeto == self.projeto {
+            return None;
+        }
+        outro.continuidade = self.continuidade.clone();
+        outro.claude_usuario = self.claude_usuario.clone();
+        Some(outro)
+    }
+
+    /// Caminhos resolvidos, para o ambiente do `notificar_cmd`. As sessões retomadas não os
+    /// recebem: os ganchos delas resolvem o próprio projeto.
     pub fn ambiente_filho(&self) -> Vec<(String, String)> {
         let mut vars = vec![
             ("ROTEADOR_HOME", &self.home),
@@ -172,14 +190,43 @@ pub fn resolver() -> Caminhos {
     resolver_em(None)
 }
 
-/// Como `resolver`, com o projeto dado por quem chama (`execucao --projeto`).
+fn pasta_do_usuario() -> PathBuf {
+    var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| {
+        var("HOME")
+            .or_else(|| var("USERPROFILE"))
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".claude")
+    })
+}
+
+/// Projeto a que `pasta` pertence: a mais próxima, dela para cima, com `.claude/roteador`. A do
+/// usuário não conta: `~/.claude/roteador` guarda o `.env` da máquina, não um projeto.
+fn projeto_de(pasta: &Path, usuario: &Path) -> Option<PathBuf> {
+    pasta
+        .ancestors()
+        .find(|p| {
+            let claude = p.join(".claude");
+            claude != usuario && claude.join("roteador").is_dir()
+        })
+        .map(Path::to_path_buf)
+}
+
+/// Como `resolver`, com o projeto dado por quem chama (`execucao --projeto`). Sem ele e sem
+/// `CLAUDE_PROJECT_DIR` (o Bash do Claude Code não a recebe), procura da pasta atual para cima.
 pub fn resolver_em(projeto: Option<PathBuf>) -> Caminhos {
-    // Cada variável vale por
-    // si; o estado padrão é sempre `<projeto>/.claude/roteador`, mesmo com `ROTEADOR_HOME`.
     let projeto = projeto
         .or_else(|| var("CLAUDE_PROJECT_DIR"))
-        .or_else(|| env::current_dir().ok())
+        .or_else(|| {
+            let atual = env::current_dir().ok()?;
+            Some(projeto_de(&atual, &pasta_do_usuario()).unwrap_or(atual))
+        })
         .unwrap_or_else(|| PathBuf::from("."));
+    montar(projeto, &var)
+}
+
+/// Caminhos de `projeto`; cada variável vale por si, e o estado padrão é sempre
+/// `<projeto>/.claude/roteador`, mesmo com `ROTEADOR_HOME`.
+fn montar(projeto: PathBuf, var: &dyn Fn(&str) -> Option<PathBuf>) -> Caminhos {
     let projeto = projeto.canonicalize().unwrap_or(projeto);
     let home = var("ROTEADOR_HOME").unwrap_or_else(|| projeto.join(".claude"));
     let estado = var("ROTEADOR_ESTADO").unwrap_or_else(|| projeto.join(".claude").join("roteador"));
@@ -198,12 +245,7 @@ pub fn resolver_em(projeto: Option<PathBuf>) -> Caminhos {
         })
     });
     let tarefas = var("ROTEADOR_TAREFAS_DIR").unwrap_or_else(|| estado.join("tarefas"));
-    let usuario = var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| {
-        var("HOME")
-            .or_else(|| var("USERPROFILE"))
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".claude")
-    });
+    let usuario = pasta_do_usuario();
     let continuidade =
         var("ROTEADOR_CONTINUIDADE_DIR").unwrap_or_else(|| usuario.join("roteador-continuidade"));
     let raiz = var("ROTEADOR_RAIZ").unwrap_or_else(|| projeto.clone());

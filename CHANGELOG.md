@@ -8,6 +8,7 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
 ### Removido
 - Todo o código Python do plugin (`python/`, `hooks/*.py`, `ferramentas/*.py`, `instalar/`),
   o `modelos/legado/` e as configurações de continuidade que nenhum código lia. Está no histórico do git.
+- Opção `chave_classificador` do plugin: a chave fica só no `.env` (ou na variável de ambiente).
 - `corpus/avaliar_casos.json` movido de `hooks/` para `corpus/` (casos do `roteador avaliar`).
 
 ### Alterado
@@ -36,11 +37,21 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
 - `validar` avisa quando o projeto está sem regras.
 - Testes de integração: corpus, biblioteca de skills, segundo projeto, execução e lançador dos ganchos.
 
+### Segurança
+- A chave do classificador só vai para `https://api.typesafe.ai`, e `chave_env` só aceita nomes `TYPESAFE_*` ou
+  `ROTEADOR_*`: a configuração de um repositório clonado não desvia segredos. Outro endereço exige
+  `ROTEADOR_JEV_URL` no ambiente ou no `.env` do usuário.
+
 ### Corrigido
 - Corpus: as chaves do `esperado` com a data real faziam o teste falhar na virada do dia.
 - `validar` e `stubs` aceitavam configuração inválida como se fosse vazia; agora reportam o erro e saem com 1.
 - `execucao verificar` confundia `login` com `feature/login` na busca da branch remota.
 - `skills_manuais`, o nome mais antigo de `skills_com_stub`, era ignorada na leitura da configuração v1.
+- A continuidade usa o projeto em que cada sessão nasceu: o verificador de um projeto (ou o timer, sem
+  projeto) passava os próprios caminhos à sessão retomada de outro.
+- `/roteador` e `/tarefas` depois de um `cd` valiam para a subpasta, não para o projeto.
+- Entrega contínua ignorava a skill em `.claude/skills`.
+- `troca --reverter` e `--status` levam em conta o drop-in do timer.
 - Campo faltando na configuração era registrado como `chave_ausente`; agora é `config_incompleta`.
 - Projeto só com `regras.md`, sem `config.json`, ficava sem regras em silêncio (lia o modelo vazio do plugin).
 

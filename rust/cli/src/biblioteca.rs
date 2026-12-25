@@ -241,6 +241,15 @@ pub fn validar(
         );
     }
 
+    let projeto = texto(config, "projeto").trim();
+    if projeto.is_empty() || projeto.starts_with('<') {
+        avisos.push(
+            "`projeto` ainda é o texto de exemplo: descreva stack e domínio na configuração, que \
+             o classificador usa para julgar cada pedido"
+                .into(),
+        );
+    }
+
     let prefixos = lista_de_textos(config.get("skills_fora_do_jev_prefixos"));
     let fora_do_prefixo = |slug: &str| prefixos.iter().any(|p| slug.starts_with(p.as_str()));
     // A skill de entrega contínua é anexada pelo roteador; se entrasse no classificador,

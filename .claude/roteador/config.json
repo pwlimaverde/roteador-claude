@@ -8,7 +8,7 @@
     "timeout_s": 4.0,
     "chave_env": "TYPESAFE_API_KEY"
   },
-  "projeto": "<descrição curta do projeto para o classificador: stack, domínio e onde fica o quê>",
+  "projeto": "Roteador de modelo, seletor de skill e continuidade para o Claude Code: plugin cujo motor é um binário em Rust (rust/nucleo = política e tarefas; rust/cli = ganchos, execução, verificador e instalação; rust/ferramentas = corpus, medição e reversão). Ganchos em hooks/, comandos em commands/, contrato em corpus/casos.json, CI no GitHub Actions.",
   "niveis": {
     "simples": {
       "modelo": "haiku",

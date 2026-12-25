@@ -13,7 +13,7 @@ continuidade retoma a sessão no ponto certo.
 
 | Caminho | Papel |
 |---|---|
-| `.claude-plugin/` | Manifesto (`userConfig.chave_classificador`, sensível) e marketplace de um plugin só |
+| `.claude-plugin/` | Manifesto e marketplace de um plugin só |
 | `hooks/` | `hooks.json` registra os eventos; todos passam por `roteador.sh`, que confere se o binário roda e lhe entrega o evento |
 | `bin/roteador` (`.exe` no Windows) | Binário do motor, copiado de `rust/target/release/` após o build. Não é versionado (`.gitignore`) |
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
@@ -41,11 +41,13 @@ TYPESAFE_API_KEY=<sua chave>
 # ROTEADOR_JEV_MODELO=<modelo>   (opcional)
 ```
 
-A ordem de busca é: variável de ambiente, `.env` do projeto, `.env` do usuário e, por último, a
-chave digitada na configuração do plugin. `ROTEADOR_ENV=<arquivo>` troca os dois `.env` por um só.
+A ordem de busca é: variável de ambiente, `.env` do projeto e `.env` do usuário. `ROTEADOR_ENV=<arquivo>` troca os dois `.env` por um só.
 Sem a chave, o início da sessão mostra um aviso, `roteador validar` reprova e as mensagens seguem
 só com atalhos e padrões. O `validar` também reprova `.env` que esteja no git ou que outros
 usuários possam ler. `roteador modo` diz de onde a chave veio, sem mostrar o valor.
+
+A chave só vai para `https://api.typesafe.ai`. Outro endereço exige `ROTEADOR_JEV_URL` no ambiente
+ou no `.env` do usuário: a configuração de um repositório clonado não pode desviar a chave.
 
 ## Instalação
 

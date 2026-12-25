@@ -458,7 +458,6 @@ impl<'a> Verificador<'a> {
         let resultado = exe.and_then(|exe| {
             let mut cmd = Command::new(exe);
             cmd.args(["verificar", "--sessao", sid])
-                .envs(self.c.ambiente_filho())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -1159,8 +1158,13 @@ impl<'a> Verificador<'a> {
             comando.push(texto_simples(permissao));
         }
         comando.push(self.instrucao(s, cfg, fork.then_some(sid), nome, execucoes));
-        let mut ambiente = self.c.ambiente_filho();
-        ambiente.push((ENV_ORIGEM.into(), sid.into()));
+        let mut ambiente: Vec<(String, String)> = vec![
+            (ENV_ORIGEM.into(), sid.into()),
+            (
+                "CLAUDE_PROJECT_DIR".into(),
+                self.c.projeto.to_string_lossy().into_owned(),
+            ),
+        ];
         // A instrução pede primeiro plano, mas nem sempre é seguida: a espera vai até pouco
         // antes do prazo da retomada, para o subagente terminar e o relatório sair.
         let timeout_min = num(cfg, "timeout_retomada_min");
@@ -1393,6 +1397,26 @@ impl<'a> Verificador<'a> {
 
     /// Uma sessão: decide, retoma com o `claude -p` (fora da trava) e registra o resultado.
     fn tratar(&self, sid: &str, cfg: &Map<String, Value>, seco: bool) -> Result<(), Falha> {
+        let pasta = self.cont().com_estado(false, |_, estado| {
+            Ok(estado
+                .get("sessoes")
+                .and_then(|todas| todas.get(sid))
+                .and_then(Value::as_object)
+                .and_then(|s| proj(s).as_str())
+                .map(PathBuf::from))
+        })?;
+        match pasta.and_then(|p| self.c.da_sessao(&p)) {
+            Some(c) => Verificador::novo(&c, self.executor).tratar_no_projeto(sid, cfg, seco),
+            None => self.tratar_no_projeto(sid, cfg, seco),
+        }
+    }
+
+    fn tratar_no_projeto(
+        &self,
+        sid: &str,
+        cfg: &Map<String, Value>,
+        seco: bool,
+    ) -> Result<(), Falha> {
         let mut cont = self.cont();
         let preparo = cont.com_estado(!seco, |cont, estado| {
             Ok(self.preparar(cont, estado, sid, cfg, seco))
@@ -1892,6 +1916,41 @@ mod testes {
         assert!(avisos
             .iter()
             .any(|a| a["texto"].as_str().unwrap().contains("terminou às")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O timer roda sem projeto; a sessão retomada usa as tarefas e execuções do projeto dela.
+    #[test]
+    fn retomada_usa_o_projeto_da_sessao() {
+        let base = base_temporaria("outro-projeto");
+        let c = caminhos(&base);
+        let outro = base.canonicalize().unwrap().join("outro");
+        let execucoes = outro.join(".claude/roteador/execucao");
+        std::fs::create_dir_all(&execucoes).unwrap();
+        std::fs::create_dir_all(outro.join("sub")).unwrap();
+        std::fs::write(
+            execucoes.join("minha-tarefa.json"),
+            json!({"slug": "minha-tarefa", "situacao": "em_andamento", "session_id": "s1",
+                   "passo_concluido": "push", "proximo_passo": "ci_branch",
+                   "atualizado_em": escrever_iso(agora() - 700)})
+            .to_string(),
+        )
+        .unwrap();
+        let mut sessao = sessao_limite(&c, 1);
+        sessao["cwd"] = json!(outro.join("sub").to_string_lossy());
+        gravar_estado(
+            &c,
+            json!({"s1": sessao}),
+            json!({"retomada_destacada": false, "claude_bin": "/falso/claude"}),
+        );
+        let falso = Falso::ok(r#"{"result": "feito", "subtype": "success", "session_id": "s1"}"#);
+        assert_eq!(Verificador::novo(&c, &falso).verificar(false).unwrap(), 0);
+        let instrucao = falso.ultimo.lock().unwrap().last().unwrap().clone();
+        assert!(instrucao.contains("minha-tarefa"), "{instrucao}");
+        assert!(
+            instrucao.contains(&format!("--projeto {}", outro.display())),
+            "{instrucao}"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

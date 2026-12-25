@@ -1136,12 +1136,9 @@ fn anexar_entrega_continua(
         k if verdadeiro(k) => texto_simples(k),
         _ => SKILL_ENTREGA.into(),
     };
-    if !c
-        .catalogo
-        .join("skills")
-        .join(&skill)
-        .join("SKILL.md")
-        .exists()
+    if !locais_skills(config)
+        .iter()
+        .any(|(_, pasta)| pasta.join(&skill).join("SKILL.md").is_file())
     {
         return contexto;
     }

@@ -79,6 +79,7 @@ impl Classificador for Regras {
 
 /// Configuração do adaptador HTTP.
 pub struct Jev {
+    /// Vazio = endereço da configuração recusado (`segredos::url`).
     pub url: String,
     pub timeout: Duration,
     pub modelo: String,
@@ -98,9 +99,6 @@ impl Jev {
     pub fn de_config(config: &Value) -> Self {
         let cls = campo(config, "classificador");
         let jev = campo(config, "jev");
-        let url = texto_conf(cls, jev, "url")
-            .unwrap_or(URL_PADRAO)
-            .to_string();
         let timeout_s = [campo(cls, "timeout_s"), campo(jev, "timeout_s")]
             .into_iter()
             .find(|v| verdadeiro(v))
@@ -123,6 +121,11 @@ impl Jev {
             .flatten()
             .filter_map(|a| a.as_str().map(PathBuf::from))
             .collect();
+        let url = segredos::url(
+            texto_conf(cls, jev, "url").unwrap_or(URL_PADRAO),
+            &arquivos_env,
+        )
+        .unwrap_or_default();
         let modelo = segredos::valor(modelo_env, &arquivos_env)
             .or_else(|| texto_conf(cls, jev, "modelo").map(str::to_string))
             .unwrap_or_else(|| MODELO_PADRAO.into());
@@ -137,9 +140,7 @@ impl Jev {
     }
 
     fn chave(&self) -> String {
-        segredos::chave(&self.chave_env, &self.arquivos_env)
-            .map(|(valor, _)| valor)
-            .unwrap_or_default()
+        segredos::valor(&self.chave_env, &self.arquivos_env).unwrap_or_default()
     }
 
     fn agente(&self) -> ureq::Agent {
@@ -178,6 +179,9 @@ impl Classificador for Jev {
         let segredo = self.chave();
         if segredo.is_empty() {
             return Err(Erro::Falha("chave_ausente".into()));
+        }
+        if self.url.is_empty() {
+            return Err(Erro::Falha("url_recusada".into()));
         }
         let corpo = json!({"model": self.modelo, "state": estado, "questions": perguntas});
         let inicio = Instant::now();
@@ -333,9 +337,7 @@ mod testes {
             "ROTEADOR_TESTE_CHAVE_INEXISTENTE",
         )
         .classificar(&json!({}), &perguntas());
-        if std::env::var("CLAUDE_PLUGIN_OPTION_CHAVE_CLASSIFICADOR").is_err() {
-            assert_eq!(r, Err(Erro::Falha("chave_ausente".into())));
-        }
+        assert_eq!(r, Err(Erro::Falha("chave_ausente".into())));
     }
 
     #[test]

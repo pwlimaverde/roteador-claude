@@ -620,8 +620,8 @@ fn numeros(tag: &str) -> Vec<u64> {
     saida
 }
 
-/// Nomes do pipeline do projeto (`extensoes.execucao.pipeline` da configuração). Um campo vazio ou
-/// nulo desliga a etapa; sem a chave `pipeline`, valem os nomes de antes de ela existir.
+/// Nomes do pipeline do projeto (`extensoes.execucao.pipeline` da configuração). Workflow, job ou
+/// tag vazios ou nulos desligam a etapa; sem a chave `pipeline`, valem os nomes de antes dela.
 struct Pipeline {
     branch: String,
     ci: String,
@@ -640,17 +640,20 @@ impl Pipeline {
     }
 
     fn da_config(p: &Value) -> Self {
-        let texto = |chave: &str, padrao: &str, antigo: &str| match p {
-            Value::Object(_) => campo(p, chave)
-                .as_str()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .unwrap_or(padrao)
-                .to_string(),
+        let texto = |chave: &str, ausente: &str, antigo: &str| match p {
+            Value::Object(m) => match m.get(chave) {
+                None => ausente.to_string(),
+                Some(v) => v.as_str().unwrap_or("").trim().to_string(),
+            },
             _ => antigo.to_string(),
         };
+        let branch = texto("branch_integracao", "dev", "dev");
         Self {
-            branch: texto("branch_integracao", "dev", "dev"),
+            branch: if branch.is_empty() {
+                "dev".into()
+            } else {
+                branch
+            },
             ci: texto("workflow_ci", "ci.yml", "ci.yml"),
             deploy: texto("workflow_deploy", "", "deploy-dev.yml"),
             job_deploy: texto("job_deploy", "", "Deploy DEV"),
@@ -719,7 +722,13 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
                 provado = Some("push");
             }
         }
-        if let Some(run) = run_verde_que_contem(&cwd, &runs(&cwd, &pipe.ci, &branch), &head) {
+        if pipe.ci.is_empty() {
+            if provado == Some("push") {
+                provado = Some("ci_branch");
+                obs.push("projeto sem workflow de CI: etapa dispensada".into());
+            }
+        } else if let Some(run) = run_verde_que_contem(&cwd, &runs(&cwd, &pipe.ci, &branch), &head)
+        {
             roteador_nucleo::json::objeto_mut(&mut estado, "runs")
                 .insert("ci_branch".into(), campo(&run, "databaseId").clone());
             provado = Some("ci_branch");
@@ -761,15 +770,20 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
         if indice_passo(provado.unwrap_or("planejado")) < indice_passo("merge") {
             provado = Some("merge");
         }
-        if let Some(run) =
+        let ci = if pipe.ci.is_empty() {
+            Some(Value::Null)
+        } else {
             run_verde_que_contem(&cwd, &runs(&cwd, &pipe.ci, &pipe.branch), &merge_sha)
-        {
-            roteador_nucleo::json::objeto_mut(&mut estado, "runs")
-                .insert("ci_dev".into(), campo(&run, "databaseId").clone());
+        };
+        if let Some(run) = ci {
+            if verdadeiro(&run) {
+                roteador_nucleo::json::objeto_mut(&mut estado, "runs")
+                    .insert("ci_dev".into(), campo(&run, "databaseId").clone());
+            }
             provado = Some("ci_dev");
             if pipe.deploy.is_empty() {
                 provado = Some("deploy_dev");
-                obs.push("projeto sem workflow de deploy: o CI verde encerra o pipeline".into());
+                obs.push("projeto sem workflow de deploy: etapa dispensada".into());
             } else if let Some(dep) =
                 run_verde_que_contem(&cwd, &runs(&cwd, &pipe.deploy, &pipe.branch), &merge_sha)
             {

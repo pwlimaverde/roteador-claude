@@ -440,6 +440,45 @@ fn parar_timer(o: &Opcoes) -> Result<bool, String> {
     Ok(estava)
 }
 
+/// Drop-ins da unit (`<unit>.d/*.conf`) que trocam o `ExecStart` pelo motor do plugin. Eles valem
+/// mais que o arquivo da unit.
+fn dropins_do_motor(o: &Opcoes) -> Vec<(PathBuf, String)> {
+    let mut pasta = o.unit.clone().into_os_string();
+    pasta.push(".d");
+    let mut achados: Vec<(PathBuf, String)> = fs::read_dir(PathBuf::from(pasta))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "conf"))
+        .filter_map(|p| {
+            let exec = ultimo_exec(&fs::read_to_string(&p).ok()?)?;
+            exec.contains("roteador").then_some((p, exec))
+        })
+        .collect();
+    achados.sort();
+    achados
+}
+
+/// Último `ExecStart=` não vazio de um arquivo de unit.
+fn ultimo_exec(texto: &str) -> Option<String> {
+    texto
+        .lines()
+        .rfind(|l| l.starts_with("ExecStart=") && l.len() > "ExecStart=".len())
+        .map(str::to_string)
+}
+
+/// Desativa os drop-ins do motor (o systemd só lê `.conf`), guardando o conteúdo.
+fn desativar_dropins(o: &Opcoes) -> Result<Vec<PathBuf>, String> {
+    let mut feitos = Vec::new();
+    for (caminho, _) in dropins_do_motor(o) {
+        let novo = caminho.with_extension("conf.desativado");
+        fs::rename(&caminho, &novo).map_err(|e| format!("{}: {e}", caminho.display()))?;
+        feitos.push(novo);
+    }
+    Ok(feitos)
+}
+
 fn religar_timer(o: &Opcoes, estava: bool) -> Result<(), String> {
     systemctl(o, &["daemon-reload"], true)?;
     if estava {
@@ -463,9 +502,17 @@ fn reverter(o: &Opcoes) -> Result<i32, String> {
     let manifesto = ler_manifesto(&pasta)?;
     let timer_estava = parar_timer(o)?;
     let resultado = restaurar(&pasta, o.forcar);
+    let dropins = if resultado.is_ok() && !o.sem_timer {
+        desativar_dropins(o)
+    } else {
+        Ok(Vec::new())
+    };
     let religado = religar_timer(o, timer_estava);
     for arquivo in resultado? {
         println!("restaurado: {arquivo}");
+    }
+    for arquivo in dropins? {
+        println!("drop-in do timer desativado: {}", arquivo.display());
     }
     religado?;
     // Só apaga o kill switch se não estava ligado antes da troca (ligado de propósito, fica).
@@ -502,11 +549,14 @@ fn status(o: &Opcoes) -> Result<i32, String> {
     }
     if !o.sem_timer && o.unit.exists() {
         let texto = fs::read_to_string(&o.unit).map_err(|e| e.to_string())?;
-        let exec = texto
-            .lines()
-            .find(|l| l.starts_with("ExecStart="))
-            .unwrap_or("?");
-        println!("timer    {}: {exec}", o.unit.display());
+        let (origem, exec) = match dropins_do_motor(o).pop() {
+            Some((caminho, exec)) => (caminho, exec),
+            None => (
+                o.unit.clone(),
+                ultimo_exec(&texto).unwrap_or_else(|| "?".into()),
+            ),
+        };
+        println!("timer    {}: {exec}", origem.display());
     }
     match binario_do_plugin(&o.plugin) {
         Some(b) => println!(

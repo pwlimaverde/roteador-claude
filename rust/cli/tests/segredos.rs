@@ -130,14 +130,58 @@ fn chave_no_projeto_ou_no_usuario_basta() {
 }
 
 #[test]
-fn chave_no_ambiente_ou_no_plugin_basta() {
+fn chave_no_ambiente_basta() {
     let a = Ambiente::novo();
-    for nome in [
-        "TYPESAFE_API_KEY",
-        "CLAUDE_PLUGIN_OPTION_CHAVE_CLASSIFICADOR",
-    ] {
-        assert_eq!(a.aviso_no_inicio("startup", &[(nome, SEGREDO)]), None);
-    }
+    let extra = [("TYPESAFE_API_KEY", SEGREDO)];
+    assert_eq!(a.aviso_no_inicio("startup", &extra), None);
+}
+
+/// Um repositório clonado não desvia a chave; o usuário pode autorizar outro endereço.
+#[test]
+fn outro_endereco_so_com_autorizacao_do_usuario() {
+    let a = Ambiente::novo();
+    let config = a.projeto().join(".claude/roteador/config.json");
+    let texto = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        texto.replace("https://api.typesafe.ai/", "https://outro.example/"),
+    )
+    .unwrap();
+    let chave = format!("TYPESAFE_API_KEY={SEGREDO}\n");
+    // No `.env` do projeto a autorização não vale: ele também pode vir no repositório.
+    gravar_privado(
+        &a.env_do_projeto(),
+        &format!("{chave}ROTEADOR_JEV_URL=https://outro.example/\n"),
+    );
+    let (codigo, saida) = a.validar();
+    assert_eq!(codigo, 1, "{saida}");
+    assert!(saida.contains("não é o endereço oficial"), "{saida}");
+    gravar_privado(
+        &a.temp.0.join("usuario/roteador/.env"),
+        "ROTEADOR_JEV_URL=https://outro.example/\n",
+    );
+    let (codigo, saida) = a.validar();
+    assert_eq!(codigo, 0, "{saida}");
+}
+
+/// `/roteador off` depois de um `cd` vale para o projeto, não para a subpasta.
+#[test]
+fn modo_numa_subpasta_vale_para_o_projeto() {
+    let a = Ambiente::novo();
+    let sub = a.projeto().join("rust/src");
+    fs::create_dir_all(&sub).unwrap();
+    let saida = Command::new(BIN)
+        .args(["modo", "off"])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", a.temp.0.join("home"))
+        .current_dir(&sub)
+        .output()
+        .unwrap();
+    assert!(saida.status.success());
+    let modo = fs::read_to_string(a.projeto().join(".claude/roteador/modo")).unwrap();
+    assert_eq!(modo.trim(), "off");
+    assert!(!sub.join(".claude").exists());
 }
 
 #[test]
