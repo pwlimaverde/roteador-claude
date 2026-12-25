@@ -1887,7 +1887,7 @@ mod testes {
             "{texto}"
         );
         assert!(texto.contains(&format!("`{exec} verificar <slug>`")));
-        assert!(exec.contains(&format!("--projeto {}", exibir(&c.projeto))));
+        assert!(exec.contains(&crate::instalar::aspas_shell(&exibir(&c.projeto))));
         // Nada de interpretador na frente do binário.
         assert!(texto.contains(&format!("seja `{exec} ")), "{texto}");
         let _ = std::fs::remove_dir_all(&base);
