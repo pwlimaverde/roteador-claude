@@ -90,11 +90,16 @@ pub fn migrar_v1_para_v2(v1: &Value) -> Value {
         classificador.insert("modelo".into(), modelo.clone());
     }
     v2.insert("classificador".into(), Value::Object(classificador));
+    // `skills_manuais` é o nome mais antigo da mesma lista.
+    let manuais = tirar(&mut resto, "skills_manuais");
+    let com_stub = tirar(&mut resto, "skills_com_stub")
+        .or(manuais)
+        .unwrap_or(json!([]));
     let catalogo = json!({
         "fontes": ["dotcontext"],
         "fora_do_classificador": tirar(&mut resto, "skills_fora_do_classificador").unwrap_or(json!([])),
         "fora_do_classificador_prefixos": tirar(&mut resto, "skills_fora_do_jev_prefixos").unwrap_or(json!([])),
-        "com_stub": tirar(&mut resto, "skills_com_stub").unwrap_or(json!([])),
+        "com_stub": com_stub,
     });
     v2.insert("catalogo".into(), catalogo);
     let mut regras = verdadeiro_ou(tirar(&mut resto, "regras"), json!({}))
@@ -279,6 +284,23 @@ mod testes {
         assert_eq!(interna["jev"]["modelo"], "m");
         assert_eq!(interna["fase_para_skill"]["P"], "prevc-planning");
         assert!(extensao_ativa(&interna, "prevc"));
+    }
+
+    #[test]
+    fn nome_antigo_das_skills_com_stub() {
+        let mut antiga = v1();
+        antiga["skills_manuais"] = json!(["b"]);
+        // As duas chaves: vale a nova.
+        assert_eq!(
+            migrar_v1_para_v2(&antiga)["catalogo"]["com_stub"],
+            json!(["a"])
+        );
+        if let Some(m) = antiga.as_object_mut() {
+            m.shift_remove("skills_com_stub");
+        }
+        let v2 = migrar_v1_para_v2(&antiga);
+        assert_eq!(v2["catalogo"]["com_stub"], json!(["b"]));
+        assert!(v2.get("skills_manuais").is_none());
     }
 
     #[test]

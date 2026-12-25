@@ -17,18 +17,35 @@ continuidade retoma a sessão no ponto certo.
 | `hooks/` | `hooks.json` registra os eventos; todos passam por `roteador.sh`, que confere se o binário roda e lhe entrega o evento |
 | `bin/roteador` (`.exe` no Windows) | Binário do motor, copiado de `rust/target/release/` após o build. Não é versionado (`.gitignore`) |
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
-| `rust/cli/` | Binário `roteador`: `hook`, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `stubs`, `versao` |
+| `rust/cli/` | Binário `roteador`: `hook`, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `stubs`, `avaliar`, `versao` |
 | `rust/ferramentas/` | Binário `roteador-ferramentas` (só desenvolvimento): `corpus conferir|gravar`, `medir`, `troca --status|--reverter` |
 | `commands/`, `skills/roteador-uso/` | `/roteador`, `/tarefas` e a skill de uso do coordenador |
-| `modelos/` | `config.json` (esquema v2) e `regras.md` (template vazio, copiado pelo `instalar`) |
+| `modelos/` | `config.json` (esquema v2), `regras.md` (vazio) e `env.exemplo`, copiados pelo `instalar` |
 | `config/roteador.config.json` | Configuração do projeto de origem, lida pelas ferramentas de corpus e medição |
 | `corpus/casos.json` | 100 casos sintéticos de contrato (política e ganchos), com a saída esperada |
 | `corpus/catalogo/` | Biblioteca sintética de skills e agentes para os testes |
-| `corpus/avaliar_casos.json` | Casos da calibração do classificador (ainda sem ferramenta em Rust) |
+| `corpus/avaliar_casos.json` | Casos da calibração do classificador (`roteador avaliar`) |
 | `docs/` | Plano 49, checklist, decisões, migração do VPS e registros históricos |
 
-A chave do classificador vem de `TYPESAFE_API_KEY` ou do `userConfig` do plugin
-(cofre de credenciais do Claude Code). Nunca grave o valor em arquivo.
+## Chave do motor de decisão (`.env`)
+
+O classificador Jev exige uma chave da TypeSafe num arquivo `.env`, **sempre fora do git**:
+
+| Arquivo | Vale para |
+|---|---|
+| `<projeto>/.claude/roteador/.env` | Só este projeto (o `instalar` cria, com permissão 600 e ignorado pelo git) |
+| `~/.claude/roteador/.env` | Todos os projetos da máquina |
+
+```bash
+TYPESAFE_API_KEY=<sua chave>
+# ROTEADOR_JEV_MODELO=<modelo>   (opcional)
+```
+
+A ordem de busca é: variável de ambiente, `.env` do projeto, `.env` do usuário e, por último, a
+chave digitada na configuração do plugin. `ROTEADOR_ENV=<arquivo>` troca os dois `.env` por um só.
+Sem a chave, o início da sessão mostra um aviso, `roteador validar` reprova e as mensagens seguem
+só com atalhos e padrões. O `validar` também reprova `.env` que esteja no git ou que outros
+usuários possam ler. `roteador modo` diz de onde a chave veio, sem mostrar o valor.
 
 ## Instalação
 
@@ -42,8 +59,10 @@ bin/roteador instalar --projeto . [--agendador systemd|cron|schtasks [--aplicar]
 
 Sem um `bin/roteador` que rode na máquina, os ganchos saem sem erro e o início da sessão
 mostra um aviso com o comando para gerá-lo.
-A distribuição do binário por release (um artefato por plataforma) ainda não existe: o CI
-gera os artefatos, mas nenhum job publica release. Até lá, o binário vem do build local.
+
+Sem compilar: cada tag `vX.Y.Z` publica pacotes prontos do plugin, com `bin/` preenchido, para
+Linux (musl) e Windows. Baixe com `gh release download`, confira com `SHA256SUMS`, extraia e use a
+pasta extraída no `claude plugin marketplace add`.
 
 As regras injetadas nas sessões são as de `.claude/roteador/regras.md`, que nasce vazio: escreva-o
 e confira com `bin/roteador validar`, que avisa quando o projeto está sem regras.
@@ -87,9 +106,8 @@ Versão 0.5.0 (não lançada). Para clonar e continuar em outra máquina:
 `docs/CLONAR-E-CONTINUAR.md`. Progresso em `docs/checklist.md`, decisões em
 `docs/decisoes.md` e mudanças em `CHANGELOG.md`.
 
-- Pendente: publicação do binário por release (ver Instalação).
-- VPS: o plugin atende as sessões do monorepo desde 2026-12-24. O timer da continuidade ainda
-  usa o script antigo do monorepo até o M5.6 (`docs/migracao-vps.md`).
+- VPS: o plugin atende as sessões do monorepo desde 2026-12-24. O timer da continuidade usa
+  `bin/roteador verificar` (`docs/migracao-vps.md`).
 - Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).
 
 ## Fluxo de trabalho
@@ -116,5 +134,6 @@ Versão 0.5.0 (não lançada). Para clonar e continuar em outra máquina:
 ## Histórico
 
 Extraído em 2026-12-24 a pedido do dono, para desenvolver o plano 49 fora do
-monorepo. Os registros da extração e do porte estão em `docs/historico/`. O comando `execucao`
-ainda segue o pipeline do projeto de origem (nomes de workflow, `dev` e tags `beta`).
+monorepo. Os registros da extração e do porte estão em `docs/historico/`. O pipeline que
+`execucao verificar` confere (branch de integração, workflows, job de deploy e padrão de tag) fica em
+`extensoes.execucao.pipeline` da configuração.

@@ -127,7 +127,7 @@ Aceite: paridade de 100% no corpus (ou cada diferença listada e aceita); binár
 - [x] Revisão `code-review` (10 achados: 5 importantes, 5 menores) e correção de todos (c2f18bc, 41df0c8, 80cdd7f, 40b88c4)
 - [x] Merge na `dev` (88bc8e9)
 - [x] M5.5 Troca dos ganchos no VPS — aplicada em 2026-12-24 por aprovação do dono (ver "Migração do VPS")
-- [ ] M5.6 Aposentadoria do Python — **pendente, não aprovado** (o porte e o M5.5 estão feitos; faltam as 2 semanas de observação a partir de 2026-12-24, a troca do timer para `bin/roteador verificar` e a aprovação do dono)
+- [x] M5.6 Aposentadoria do Python neste repositório e troca do timer do VPS para `bin/roteador verificar` (2026-12-25, a pedido do dono, antes das 2 semanas de observação). Os scripts do monorepo ficam: o vigia dos serviços e o PC Windows usam o `continuidade.py`
 
 ## Fase 6 — segundo projeto (simulado)
 
@@ -194,4 +194,4 @@ Aprovada pelo dono em 2026-12-24 (troca dos ganchos e commit no monorepo).
 - [x] Ganchos do plugin pelo `bin/roteador`, com sonda `versao` e recuo para o Python se o binário não rodar (D60, D63)
 - [x] Troca dos ganchos no VPS aplicada e validada; timer da continuidade inalterado
 - [x] Clone de conferência da `dev` em diretório temporário: árvore limpa, SHA igual ao `origin/dev`, `docs/CLONAR-E-CONTINUAR.md` presente, busca de chaves vazia; diretório apagado
-- [ ] Pendentes: M5.6 (não aprovado), plano 49 no monorepo, passada única de revisão antes da primeira tag, `paridade_arquivos.py --concorrencia 12` no PC Windows antes de usar o binário lá
+- [ ] Pendente: plano 49 no monorepo. O binário do Windows é testado no CI (`windows-latest`)

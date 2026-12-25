@@ -71,10 +71,8 @@ Regras para usar as duas cópias sem perder trabalho:
 
 Os itens abertos ficam em `docs/checklist.md` (caixas `[ ]` e `[~]`). Hoje, em resumo:
 
-- M5.6: trocar o timer da continuidade do VPS, que ainda roda o script antigo do monorepo,
-  para `bin/roteador verificar`. Depende da observação iniciada em 2026-12-24 e do dono;
-- publicar o binário por release (hoje ele vem do build local ou do artefato do CI);
-- plano 49 atualizado na cópia do monorepo;
-- uma revisão única sobre o repositório inteiro antes da primeira tag.
+- tirar do monorepo os scripts antigos (`smart-agent-config/.claude/hooks/`): depende de o vigia
+  dos serviços e o PC Windows deixarem de usar o `continuidade.py`;
+- plano 49 atualizado na cópia do monorepo.
 
 Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).

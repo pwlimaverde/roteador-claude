@@ -173,3 +173,160 @@ fn comando_injetado_pelo_gancho_roda_num_shell() {
     assert_eq!(codigo, 0, "{comando}: {saida}");
     assert!(saida.contains("feature/x"), "{comando}: {saida}");
 }
+
+/// Repositório com `origin` local e um `gh` falso no PATH, que responde pelo workflow pedido.
+#[cfg(unix)]
+struct Pipeline {
+    p: Projeto,
+}
+
+#[cfg(unix)]
+impl Pipeline {
+    fn novo(pipeline: Option<Value>) -> Self {
+        let p = Projeto::novo();
+        let raiz = p.raiz();
+        let s = Self { p };
+        fs::create_dir_all(s.p.temp.0.join("bin")).unwrap();
+        s.git(&["init", "-q", "--bare", "../origin.git"]);
+        s.git(&["init", "-q", "-b", "integra"]);
+        s.git(&["remote", "add", "origin", "../origin.git"]);
+        s.git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        s.git(&["push", "-q", "origin", "integra"]);
+        if let Some(pipeline) = pipeline {
+            let modelo =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modelos/config.json");
+            let mut config: Value =
+                serde_json::from_str(&fs::read_to_string(modelo).unwrap()).unwrap();
+            config["extensoes"]["execucao"] = json!({"ativa": true, "pipeline": pipeline});
+            fs::create_dir_all(raiz.join(".claude/roteador")).unwrap();
+            fs::write(
+                raiz.join(".claude/roteador/config.json"),
+                config.to_string(),
+            )
+            .unwrap();
+        }
+        s
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let saida = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(self.p.raiz())
+            .output()
+            .unwrap();
+        assert!(saida.status.success(), "git {args:?}: {saida:?}");
+        String::from_utf8(saida.stdout).unwrap().trim().to_string()
+    }
+    /// Commit numa branch publicada; devolve o SHA.
+    fn feature(&self, branch: &str) -> String {
+        self.git(&["switch", "-q", "-c", branch, "integra"]);
+        self.git(&["commit", "-q", "--allow-empty", "-m", branch]);
+        self.git(&["push", "-q", "origin", branch]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+    fn mesclar(&self, branch: &str) -> String {
+        self.git(&["switch", "-q", "integra"]);
+        self.git(&["merge", "-q", "--no-ff", "-m", "merge", branch]);
+        self.git(&["push", "-q", "origin", "integra"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+    /// `gh run list` devolve um run verde em `sha` para cada workflow listado, só nele.
+    fn gh(&self, runs: &[(&str, &str)]) {
+        use std::os::unix::fs::PermissionsExt;
+        let casos: String = runs
+            .iter()
+            .map(|(workflow, sha)| {
+                format!(
+                    "*' --workflow {workflow} '*) echo '[{{\"databaseId\":7,\"headSha\":\"{sha}\",\"status\":\"completed\",\"conclusion\":\"success\"}}]';;\n"
+                )
+            })
+            .collect();
+        let arquivo = self.p.temp.0.join("bin/gh");
+        fs::write(
+            &arquivo,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in\n*' run view '*) echo '{{\"jobs\":[{{\"name\":\"Publica site\",\"conclusion\":\"success\"}}]}}';;\n{casos}*) echo '[]';;\nesac\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&arquivo, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fn verificar(&self, slug: &str) -> (Value, String) {
+        let caminho = format!(
+            "{}:{}",
+            self.p.temp.0.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let saida = self
+            .p
+            .comando(BIN)
+            .env("PATH", caminho)
+            .args(["execucao", "--projeto"])
+            .arg(self.p.raiz())
+            .args(["verificar", slug])
+            .output()
+            .unwrap();
+        let (codigo, texto) = resultado(&saida);
+        assert_eq!(codigo, 0, "{texto}");
+        (self.p.estado(slug), texto)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn verificar_segue_o_pipeline_da_configuracao() {
+    let s = Pipeline::novo(Some(json!({"branch_integracao": "integra",
+        "workflow_ci": "testes.yml", "workflow_deploy": "publica.yml",
+        "job_deploy": "Publica", "padrao_tag": "teste-*"})));
+    let head = s.feature("feature/x");
+    s.p.execucao(&["iniciar", "t1", "--branch", "feature/x"]);
+    s.p.execucao(&["passo", "t1", "branch_criada", "--sha", &head]);
+    s.gh(&[]);
+    assert_eq!(s.verificar("t1").0["passo_concluido"], json!("push"));
+    s.gh(&[("testes.yml", &head)]);
+    assert_eq!(s.verificar("t1").0["passo_concluido"], json!("ci_branch"));
+
+    let merge = s.mesclar("feature/x");
+    s.git(&["tag", "teste-10"]);
+    s.git(&["tag", "teste-9"]);
+    s.git(&["push", "-q", "origin", "--tags"]);
+    let (estado, _) = s.verificar("t1");
+    assert_eq!(estado["passo_concluido"], json!("merge"));
+    assert_eq!(estado["merge_sha"], json!(merge));
+    assert_eq!(estado["beta_tag"], json!("teste-9"));
+    s.gh(&[("testes.yml", &merge)]);
+    assert_eq!(s.verificar("t1").0["passo_concluido"], json!("ci_dev"));
+    s.gh(&[("testes.yml", &merge), ("publica.yml", &merge)]);
+    let (estado, _) = s.verificar("t1");
+    assert_eq!(estado["passo_concluido"], json!("deploy_dev"));
+    assert_eq!(estado["deploy_implantou"], json!(true));
+}
+
+#[cfg(unix)]
+#[test]
+fn projeto_sem_deploy_termina_no_ci() {
+    let s = Pipeline::novo(Some(
+        json!({"branch_integracao": "integra", "workflow_deploy": null}),
+    ));
+    let head = s.feature("feature/x");
+    s.p.execucao(&["iniciar", "t1", "--branch", "feature/x"]);
+    s.p.execucao(&["passo", "t1", "push", "--sha", &head]);
+    let merge = s.mesclar("feature/x");
+    s.gh(&[("ci.yml", &merge)]);
+    let (estado, saida) = s.verificar("t1");
+    assert_eq!(estado["passo_concluido"], json!("deploy_dev"));
+    assert!(saida.contains("sem workflow de deploy"), "{saida}");
+}
+
+/// `login` não pode ser confundida com `feature/login`.
+#[cfg(unix)]
+#[test]
+fn branch_de_mesmo_sufixo_nao_conta_como_criada() {
+    let s = Pipeline::novo(None);
+    s.feature("feature/login");
+    s.gh(&[]);
+    s.p.execucao(&["iniciar", "t1", "--branch", "login"]);
+    let (estado, saida) = s.verificar("t1");
+    assert_eq!(estado["passo_concluido"], Value::Null);
+    assert!(saida.contains("não existe"), "{saida}");
+}

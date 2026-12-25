@@ -585,8 +585,8 @@ fn run_verde_que_contem(cwd: &Path, lista: &[Value], sha: &str) -> Option<Value>
         .map(|r| (*r).clone())
 }
 
-fn deploy_implantou(cwd: &Path, run_id: &Value) -> Value {
-    if !verdadeiro(run_id) {
+fn deploy_implantou(cwd: &Path, run_id: &Value, nome_job: &str) -> Value {
+    if !verdadeiro(run_id) || nome_job.is_empty() {
         return Value::Null;
     }
     let id = t(run_id);
@@ -599,7 +599,7 @@ fn deploy_implantou(cwd: &Path, run_id: &Value) -> Value {
         return Value::Null;
     };
     for job in campo(&dados, "jobs").as_array().into_iter().flatten() {
-        if t(campo(job, "name")).starts_with("Deploy DEV") {
+        if t(campo(job, "name")).starts_with(nome_job) {
             return json!(campo(job, "conclusion").as_str() == Some("success"));
         }
     }
@@ -620,6 +620,45 @@ fn numeros(tag: &str) -> Vec<u64> {
     saida
 }
 
+/// Nomes do pipeline do projeto (`extensoes.execucao.pipeline` da configuração). Um campo vazio ou
+/// nulo desliga a etapa; sem a chave `pipeline`, valem os nomes de antes de ela existir.
+struct Pipeline {
+    branch: String,
+    ci: String,
+    deploy: String,
+    job_deploy: String,
+    tag: String,
+}
+
+impl Pipeline {
+    fn do_projeto(c: &Caminhos) -> Self {
+        let config = crate::roteador::carregar_config(c).unwrap_or(Value::Null);
+        Self::da_config(campo(
+            campo(campo(&config, "extensoes"), "execucao"),
+            "pipeline",
+        ))
+    }
+
+    fn da_config(p: &Value) -> Self {
+        let texto = |chave: &str, padrao: &str, antigo: &str| match p {
+            Value::Object(_) => campo(p, chave)
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or(padrao)
+                .to_string(),
+            _ => antigo.to_string(),
+        };
+        Self {
+            branch: texto("branch_integracao", "dev", "dev"),
+            ci: texto("workflow_ci", "ci.yml", "ci.yml"),
+            deploy: texto("workflow_deploy", "", "deploy-dev.yml"),
+            job_deploy: texto("job_deploy", "", "Deploy DEV"),
+            tag: texto("padrao_tag", "", "v*-beta.*"),
+        }
+    }
+}
+
 fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
     let dir = &c.execucao;
     let Some(Value::Object(mut estado)) = ler(dir, slug) else {
@@ -631,6 +670,8 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
     } else {
         c.raiz.clone()
     };
+    let pipe = Pipeline::do_projeto(c);
+    let integracao = format!("origin/{}", pipe.branch);
     let mut obs = Vec::new();
     rodar(
         &["git", "fetch", "--quiet", "--prune", "--tags", "origin"],
@@ -646,7 +687,13 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
     let mut remoto: Option<String> = None;
     if !branch.is_empty() {
         let (codigo, saida) = rodar(
-            &["git", "ls-remote", "--heads", "origin", &branch],
+            // Nome completo: só `login` casaria também com `feature/login`.
+            &[
+                "git",
+                "ls-remote",
+                "origin",
+                &format!("refs/heads/{branch}"),
+            ],
             &cwd,
             60,
         );
@@ -672,18 +719,18 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
                 provado = Some("push");
             }
         }
-        if let Some(run) = run_verde_que_contem(&cwd, &runs(&cwd, "ci.yml", &branch), &head) {
+        if let Some(run) = run_verde_que_contem(&cwd, &runs(&cwd, &pipe.ci, &branch), &head) {
             roteador_nucleo::json::objeto_mut(&mut estado, "runs")
                 .insert("ci_branch".into(), campo(&run, "databaseId").clone());
             provado = Some("ci_branch");
         }
-        if ancestral(&cwd, &head, "origin/dev") {
+        if ancestral(&cwd, &head, &integracao) {
             let negado = format!("^{head}");
             let (codigo, saida) = rodar(
                 &[
                     "git",
                     "log",
-                    "origin/dev",
+                    &integracao,
                     "--merges",
                     "--ancestry-path",
                     "--reverse",
@@ -702,7 +749,7 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
                 }
             }
             provado = Some("merge");
-            obs.push(format!("head {} já está na origin/dev", fatiar(&head, 8)));
+            obs.push(format!("head {} já está na {integracao}", fatiar(&head, 8)));
         }
     }
     let merge_sha = estado
@@ -710,21 +757,26 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if !merge_sha.is_empty() && ancestral(&cwd, &merge_sha, "origin/dev") {
+    if !merge_sha.is_empty() && ancestral(&cwd, &merge_sha, &integracao) {
         if indice_passo(provado.unwrap_or("planejado")) < indice_passo("merge") {
             provado = Some("merge");
         }
-        if let Some(run) = run_verde_que_contem(&cwd, &runs(&cwd, "ci.yml", "dev"), &merge_sha) {
+        if let Some(run) =
+            run_verde_que_contem(&cwd, &runs(&cwd, &pipe.ci, &pipe.branch), &merge_sha)
+        {
             roteador_nucleo::json::objeto_mut(&mut estado, "runs")
                 .insert("ci_dev".into(), campo(&run, "databaseId").clone());
             provado = Some("ci_dev");
-            if let Some(dep) =
-                run_verde_que_contem(&cwd, &runs(&cwd, "deploy-dev.yml", "dev"), &merge_sha)
+            if pipe.deploy.is_empty() {
+                provado = Some("deploy_dev");
+                obs.push("projeto sem workflow de deploy: o CI verde encerra o pipeline".into());
+            } else if let Some(dep) =
+                run_verde_que_contem(&cwd, &runs(&cwd, &pipe.deploy, &pipe.branch), &merge_sha)
             {
                 roteador_nucleo::json::objeto_mut(&mut estado, "runs")
                     .insert("deploy_dev".into(), campo(&dep, "databaseId").clone());
                 provado = Some("deploy_dev");
-                let implantou = deploy_implantou(&cwd, campo(&dep, "databaseId"));
+                let implantou = deploy_implantou(&cwd, campo(&dep, "databaseId"), &pipe.job_deploy);
                 if implantou == json!(false) {
                     obs.push(
                         "Deploy → DEV verde sem implantar (job de deploy pulado: só ferramental/docs \
@@ -735,18 +787,15 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
                 estado.insert("deploy_implantou".into(), implantou);
             }
         }
-        let (codigo, saida) = rodar(
-            &[
-                "git",
-                "tag",
-                "--contains",
-                &merge_sha,
-                "--list",
-                "v*-beta.*",
-            ],
-            &cwd,
-            60,
-        );
+        let (codigo, saida) = if pipe.tag.is_empty() {
+            (0, String::new())
+        } else {
+            rodar(
+                &["git", "tag", "--contains", &merge_sha, "--list", &pipe.tag],
+                &cwd,
+                60,
+            )
+        };
         if codigo == 0 && !saida.is_empty() {
             let mut tags: Vec<&str> = saida.split_whitespace().collect();
             tags.sort_by_key(|t| numeros(t));
@@ -776,7 +825,7 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
                 && indice_passo("merge").is_some_and(|im| ip < im)
             {
                 obs.push(format!(
-                    "DIVERGÊNCIA: estado diz `{a}`, mas o merge não aparece na origin/dev"
+                    "DIVERGÊNCIA: estado diz `{a}`, mas o merge não aparece na {integracao}"
                 ));
             }
         }

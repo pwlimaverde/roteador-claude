@@ -30,6 +30,15 @@ jobs:
       - name: Testes (inclui corpus, biblioteca e segundo projeto)
         run: cargo test --workspace
 
+  # A mesma suíte no Windows (os testes que dependem de sh e systemd ficam só no Unix).
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Testes
+        run: cargo test --workspace --locked --no-fail-fast --manifest-path rust/Cargo.toml
+
   # Corpus e kill switch com o binário de release, como o plugin usa.
   release:
     runs-on: ubuntu-latest
@@ -53,6 +62,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Nenhum .env versionado
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.)|\.env$'; then echo "arquivo .env no git"; exit 1; fi
       - name: Validar plugin e marketplace (estrito)
         run: npx --yes @anthropic-ai/claude-code plugin validate --strict .
 

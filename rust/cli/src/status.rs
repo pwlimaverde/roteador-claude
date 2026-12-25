@@ -219,14 +219,10 @@ pub fn modo(c: &Caminhos, config: &Value, raiz: &Path, acao: &str) -> i32 {
     let ultima = ultima_decisao(c);
     println!("máquina: {}", maquina());
     println!("modo: {atual}");
-    let chave = std::env::var("TYPESAFE_API_KEY")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .is_some();
-    println!(
-        "chave TYPESAFE_API_KEY: {}",
-        if chave { "presente" } else { "AUSENTE" }
-    );
+    let nome = crate::segredos::nome_da_chave(config);
+    let origem = crate::segredos::chave(nome, &crate::segredos::arquivos(c))
+        .map(|(_, origem)| format!("presente ({origem})"));
+    println!("chave {nome}: {}", origem.as_deref().unwrap_or("AUSENTE"));
     let texto = ultima
         .as_ref()
         .map(|u| texto_status(config, raiz, Some(u), &atual))

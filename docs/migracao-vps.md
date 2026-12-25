@@ -12,10 +12,26 @@ A troca dos ganchos manuais pelo plugin foi aplicada em 2026-12-24. O roteiro or
 | Binário | `bin/roteador` (fora do git) |
 | Linha de status | `bin/roteador status-linha`, no mesmo `settings.local.json` |
 | Regras do projeto | `.claude/roteador/regras.md` de cada projeto |
-| Timer `roteador-continuidade` | Ainda no script antigo do monorepo; a troca para `bin/roteador verificar` é a etapa M5.6, que depende do dono |
+| Timer `roteador-continuidade` | `bin/roteador verificar`, por drop-in do systemd (`ops/roteador-continuidade.service.d.conf`), desde 2026-12-25 |
 
 Como a pasta é lida ao vivo, `git switch`, `git pull` ou editar `hooks/` aqui muda os ganchos
 das próximas sessões do monorepo.
+
+## Chave do classificador
+
+`/root/.claude/roteador/.env` (600), para todos os projetos do servidor. O
+`TYPESAFE_API_KEY` do `settings.json` continua lá para os outros plugins que o usam.
+
+## Timer da continuidade
+
+```bash
+install -D -m 644 ops/roteador-continuidade.service.d.conf \
+  /etc/systemd/system/roteador-continuidade.service.d/10-motor-rust.conf
+systemctl daemon-reload && systemctl start roteador-continuidade.service
+```
+
+O drop-in sobrevive ao `instalar-vps.sh` do monorepo, que regrava só a unit. Reverter: apagar o
+drop-in e rodar `systemctl daemon-reload`.
 
 ## Trocar o binário
 
@@ -44,4 +60,5 @@ rust/target/release/roteador-ferramentas troca --reverter [<backup>]  # volta ao
 
 O `--reverter` confere o sha256 de todas as cópias antes de gravar, recusa arquivo alterado depois
 da troca (`--forcar` passa por cima) e, no `settings.local.json`, volta só as chaves da troca. Ele
-religa os scripts do monorepo, que continuam lá até o M5.6.
+religa os scripts do monorepo, que continuam lá porque o vigia dos serviços e o PC Windows ainda
+usam o `continuidade.py`.

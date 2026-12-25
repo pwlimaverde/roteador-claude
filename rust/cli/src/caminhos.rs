@@ -6,7 +6,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 /// Variável de ambiente como caminho: valor sem espaços nas pontas e `~` expandido.
-fn var(nome: &str) -> Option<PathBuf> {
+pub fn var(nome: &str) -> Option<PathBuf> {
     let valor = env::var(nome).ok()?;
     let valor = valor.trim();
     if valor.is_empty() {

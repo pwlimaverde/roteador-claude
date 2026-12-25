@@ -79,7 +79,14 @@
       }
     },
     "execucao": {
-      "ativa": false
+      "ativa": false,
+      "pipeline": {
+        "branch_integracao": "dev",
+        "workflow_ci": "ci.yml",
+        "workflow_deploy": null,
+        "job_deploy": null,
+        "padrao_tag": null
+      }
     },
     "entrega_continua": {
       "ativa": false,

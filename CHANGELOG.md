@@ -8,7 +8,7 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
 ### Removido
 - Todo o código Python do plugin (`python/`, `hooks/*.py`, `ferramentas/*.py`, `instalar/`),
   o `modelos/legado/` e as configurações de continuidade que nenhum código lia. Está no histórico do git.
-- `corpus/avaliar_casos.json` movido de `hooks/` para `corpus/` (dado da calibração, ainda sem ferramenta).
+- `corpus/avaliar_casos.json` movido de `hooks/` para `corpus/` (casos do `roteador avaliar`).
 
 ### Alterado
 - Ganchos passam por `hooks/roteador.sh`, que confere se o binário roda na máquina. Sem ele, saem com
@@ -28,12 +28,20 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
 - Crate `ferramentas` (`roteador-ferramentas`): `corpus conferir|gravar`, `medir` e `troca --status|--reverter`.
 - Raiz do plugin explícita: `CLAUDE_PLUGIN_ROOT`, depois `ROTEADOR_PLUGIN`.
 - `roteador execucao --projeto <pasta>`: o comando injetado nas sessões funciona de qualquer pasta.
+- Chave do classificador em `.env` (do projeto ou do usuário), criada pelo `instalar` com permissão 600 e
+  fora do git. Sem ela, o início da sessão avisa e o `validar` reprova (`--sem-chave` no CI).
+- `roteador avaliar`: calibração com o classificador real.
+- `extensoes.execucao.pipeline`: branch, workflows, job de deploy e tag do `execucao verificar`.
+- Release por tag `vX.Y.Z`, com pacotes prontos do plugin para Linux e Windows.
 - `validar` avisa quando o projeto está sem regras.
 - Testes de integração: corpus, biblioteca de skills, segundo projeto, execução e lançador dos ganchos.
 
 ### Corrigido
 - Corpus: as chaves do `esperado` com a data real faziam o teste falhar na virada do dia.
 - `validar` e `stubs` aceitavam configuração inválida como se fosse vazia; agora reportam o erro e saem com 1.
+- `execucao verificar` confundia `login` com `feature/login` na busca da branch remota.
+- `skills_manuais`, o nome mais antigo de `skills_com_stub`, era ignorada na leitura da configuração v1.
+- Campo faltando na configuração era registrado como `chave_ausente`; agora é `config_incompleta`.
 - Projeto só com `regras.md`, sem `config.json`, ficava sem regras em silêncio (lia o modelo vazio do plugin).
 
 ### Acrescentado

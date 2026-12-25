@@ -236,6 +236,11 @@ pub fn carregar_config(c: &Caminhos) -> Result<Value, Interno> {
         objeto_mut(interna, "regras").insert("texto".into(), json!(texto));
         interna.insert("locais_skills".into(), Value::Array(locais));
         interna.insert("comando_execucao".into(), json!(c.comando_execucao()));
+        let envs: Vec<String> = crate::segredos::arquivos(c)
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        interna.insert("arquivos_env".into(), json!(envs));
     }
     Ok(config)
 }
@@ -645,7 +650,7 @@ fn criterios_choice(itens: &Map<String, Value>, limite: usize) -> Value {
     Value::Object(m)
 }
 
-fn montar_perguntas(
+pub fn montar_perguntas(
     c: &Caminhos,
     cat: &Value,
     elegiveis: &Map<String, Value>,
@@ -899,7 +904,7 @@ fn modelo_do_nivel(config: &Value, nivel: &str) -> Result<Value, Interno> {
         .and_then(|n| n.get(nivel))
         .and_then(|n| n.get("modelo"))
         .cloned()
-        .ok_or(Interno("chave_ausente"))
+        .ok_or(Interno("config_incompleta"))
 }
 
 fn decisao_de_continuidade_base(
@@ -1306,7 +1311,7 @@ fn aplicar_tarefa(
     campos
 }
 
-fn skills_elegiveis(config: &Value, skills: &Map<String, Value>) -> Map<String, Value> {
+pub fn skills_elegiveis(config: &Value, skills: &Map<String, Value>) -> Map<String, Value> {
     let prefixos: Vec<String> = campo(config, "skills_fora_do_jev_prefixos")
         .as_array()
         .map(|l| l.iter().map(texto_simples).collect())
@@ -1570,7 +1575,7 @@ pub fn processar(
         config
             .get("projeto")
             .cloned()
-            .ok_or(Interno("chave_ausente"))?,
+            .ok_or(Interno("config_incompleta"))?,
     );
     if let Some(a) = anterior.as_ref().filter(|a| verdadeiro(a)) {
         let msg = match a.get("mensagem") {

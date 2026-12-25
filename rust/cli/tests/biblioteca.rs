@@ -82,6 +82,7 @@ impl Projeto {
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", self.temp.0.join("home"))
             .env("CLAUDE_PROJECT_DIR", self.raiz())
+            .env("TYPESAFE_API_KEY", "chave-de-teste")
             .env(
                 "ROTEADOR_CONFIG",
                 self.raiz().join(".claude/roteador/config.json"),
@@ -109,7 +110,10 @@ fn configuracao_invalida_e_reprovada_e_nao_passa_como_ok() {
     let (codigo, saida) = p.rodar(&["validar"]);
     assert_eq!(codigo, 1, "{saida}");
     assert!(saida.contains("configuração inválida"), "{saida}");
-    assert!(!saida.contains("biblioteca de skills ok"), "{saida}");
+    assert!(
+        !saida.contains("biblioteca de skills e configuração ok"),
+        "{saida}"
+    );
 }
 
 #[test]
@@ -117,7 +121,10 @@ fn biblioteca_valida_passa() {
     let p = Projeto::novo();
     let (codigo, saida) = p.rodar(&["validar"]);
     assert_eq!(codigo, 0, "{saida}");
-    assert!(saida.contains("biblioteca de skills ok"), "{saida}");
+    assert!(
+        saida.contains("biblioteca de skills e configuração ok"),
+        "{saida}"
+    );
 }
 
 #[test]

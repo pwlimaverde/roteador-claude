@@ -4,6 +4,7 @@
 //! demais comandos são de uso manual ou do agente (`roteador --help`).
 
 mod armazem;
+mod avaliar;
 mod biblioteca;
 mod caminhos;
 mod catalogo;
@@ -13,6 +14,7 @@ mod execucao;
 mod instalar;
 mod relogio;
 mod roteador;
+mod segredos;
 mod status;
 mod tarefa;
 mod tarefas;
@@ -85,6 +87,14 @@ enum Comando {
         /// Teto, em caracteres, das descrições enviadas ao classificador.
         #[arg(long, default_value_t = biblioteca::TETO_PAYLOAD_PADRAO)]
         teto_payload: usize,
+        /// Não exige a chave do classificador (CI, onde ela não deve existir).
+        #[arg(long)]
+        sem_chave: bool,
+    },
+    /// Calibração: roda casos com o classificador real e compara com o esperado. Não grava nada.
+    Avaliar {
+        /// JSON com os casos (padrão: `corpus/avaliar_casos.json` do plugin).
+        casos: Option<PathBuf>,
     },
     /// Gera os comandos de uso manual a partir da biblioteca.
     Stubs {
@@ -336,6 +346,30 @@ fn instalar_guarda_de_panico(evento: &str) {
     }));
 }
 
+/// Sem a chave do classificador o roteador só aplica atalhos e padrões: o usuário é avisado no
+/// início da sessão (não na compactação, que repetiria o aviso no meio do trabalho).
+fn com_aviso_de_chave(
+    c: &caminhos::Caminhos,
+    entrada: &Value,
+    saida: Option<Value>,
+) -> Option<Value> {
+    if entrada.get("source").and_then(Value::as_str) == Some("compact") {
+        return saida;
+    }
+    let aviso = roteador::carregar_config(c)
+        .ok()
+        .filter(|cfg| roteador::ler_modo(c, cfg) != "off")
+        .and_then(|cfg| segredos::falta(c, &cfg));
+    let Some(aviso) = aviso else {
+        return saida;
+    };
+    let mut com = saida
+        .and_then(|s| s.as_object().cloned())
+        .unwrap_or_default();
+    com.insert("systemMessage".into(), json!(format!("roteador: {aviso}")));
+    Some(Value::Object(com))
+}
+
 /// `hook`: todos os eventos. Nunca derruba a
 /// sessão: só o `FileChanged` com despertar sai com 2.
 fn comando_hook() -> i32 {
@@ -363,6 +397,11 @@ fn comando_hook() -> i32 {
         (0, juntar_saidas(&[saida_r, saida_c]), None)
     } else {
         continuidade::Continuidade::nova(&c).gancho(&entrada)
+    };
+    let saida = if evento == "SessionStart" {
+        com_aviso_de_chave(&c, &entrada, saida)
+    } else {
+        saida
     };
     if let Some(texto) = aviso {
         let mut err = std::io::stderr();
@@ -487,10 +526,20 @@ fn executar(cli: Cli) -> i32 {
             verificador::comando(&caminhos::resolver(), &args, desligado())
         }
         Comando::Instalar { args } => instalar::main(&args),
-        Comando::Validar { teto_payload } => {
+        Comando::Validar {
+            teto_payload,
+            sem_chave,
+        } => {
             let c = caminhos::resolver();
             match roteador::carregar_config(&c) {
-                Ok(cfg) => biblioteca::comando_validar(&c, &cfg, teto_payload),
+                Ok(cfg) => biblioteca::comando_validar(&c, &cfg, teto_payload, sem_chave),
+                Err(erro) => configuracao_invalida(erro),
+            }
+        }
+        Comando::Avaliar { casos } => {
+            let c = caminhos::resolver();
+            match roteador::carregar_config(&c) {
+                Ok(cfg) => avaliar::comando(&c, &cfg, casos),
                 Err(erro) => configuracao_invalida(erro),
             }
         }

@@ -9,7 +9,7 @@
 use crate::caminhos::Caminhos;
 use crate::catalogo::{frontmatter, CatalogoArquivos};
 use crate::roteador::SKILL_ENTREGA;
-use roteador_nucleo::config::{extensao_ativa, fontes_catalogo};
+use roteador_nucleo::config::{extensao_ativa, fontes_catalogo, versao};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -190,10 +190,11 @@ pub fn validar(
         }
     }
 
-    if config_bruta.get("skills_manuais").is_some() {
+    // Na v1 a chave é lida como `skills_com_stub`; na v2 seria ignorada em silêncio.
+    if versao(config_bruta) >= 2 && config_bruta.get("skills_manuais").is_some() {
         erros.push(
-            "configuração: chave antiga `skills_manuais`; renomeie para `skills_com_stub` \
-             (e use `skills_fora_do_classificador` para tirar skills do classificador)"
+            "configuração: chave antiga `skills_manuais`; passe para `catalogo.com_stub` \
+             (e use `catalogo.fora_do_classificador` para tirar skills do classificador)"
                 .into(),
         );
     }
@@ -280,14 +281,18 @@ pub fn validar(
     }
 }
 
-/// `roteador validar [--teto-payload N]`.
-pub fn comando_validar(c: &Caminhos, config: &Value, teto: usize) -> i32 {
+/// `roteador validar [--teto-payload N] [--sem-chave]`.
+pub fn comando_validar(c: &Caminhos, config: &Value, teto: usize, sem_chave: bool) -> i32 {
     let bruta = c
         .config
         .as_ref()
         .and_then(|p| crate::armazem::ler_json(p))
         .unwrap_or(Value::Null);
-    let relatorio = validar(c, config, &bruta, teto);
+    let mut relatorio = validar(c, config, &bruta, teto);
+    relatorio.erros.extend(crate::segredos::mal_guardados(c));
+    if !sem_chave {
+        relatorio.erros.extend(crate::segredos::falta(c, config));
+    }
     for aviso in &relatorio.avisos {
         println!("aviso: {aviso}");
     }
@@ -302,7 +307,7 @@ pub fn comando_validar(c: &Caminhos, config: &Value, teto: usize) -> i32 {
         println!("{} erro(s)", relatorio.erros.len());
         return 1;
     }
-    println!("biblioteca de skills ok");
+    println!("biblioteca de skills e configuração ok");
     0
 }
 

@@ -451,6 +451,19 @@ fn instalar_projeto(projeto: &Path, forcar: bool) -> Result<Vec<String>, String>
         &mut relatorio,
         false,
     )?;
+    // Só a primeira vez, mesmo com `--forcar`: o arquivo guarda a chave do usuário.
+    let env = destino.join(".env");
+    if env.exists() {
+        relatorio.push(format!("mantido  {}", exibir(&env)));
+    } else {
+        let exemplo = ler_texto(&dir_modelos.join("env.exemplo")).map_err(|e| e.to_string())?;
+        crate::armazem::gravar_atomico(&env, &destino.join(".env.tmp"), exemplo.as_bytes())
+            .map_err(|e| format!("falha ao gravar {}: {e}", exibir(&env)))?;
+        relatorio.push(format!(
+            "gravado  {} (ponha a chave do classificador aqui; fica fora do git)",
+            exibir(&env)
+        ));
+    }
     relatorio.push(format!("catálogo: {}", fontes.join(", ")));
     Ok(relatorio)
 }

@@ -4,20 +4,22 @@
 //!   `ROTEADOR_CLASSIFICADOR=gravado` no ambiente (corpus e testes, sem rede);
 //! - `regras`: não responde nada (a política decide pelos atalhos e padrões);
 //! - `jev`: HTTP com `ureq` 3 (síncrono, sem tokio), rustls com o provedor `ring` e prazo
-//!   de ponta a ponta (`timeout_global`). A chave vem só do ambiente.
+//!   de ponta a ponta (`timeout_global`). A chave vem do ambiente ou do `.env`
+//!   (`segredos`).
 //!
 //! Erro sai como código curto (`chave_ausente`, `timeout`, `http_<status>`,
 //! `rede_<tipo>`, `resposta_invalida`), nunca o corpo da resposta.
 
+use crate::segredos;
 use roteador_nucleo::json::{campo, numero, texto_simples, verdadeiro};
 use serde_json::{json, Map, Value};
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const MODELO_PADRAO: &str = "jev-1.13.0";
 pub const URL_PADRAO: &str = "https://api.typesafe.ai/v1/systemone";
-const VAR_CHAVE_PLUGIN: &str = "CLAUDE_PLUGIN_OPTION_CHAVE_CLASSIFICADOR";
 
 /// Resultado de uma consulta.
 #[derive(Debug, PartialEq)]
@@ -81,6 +83,8 @@ pub struct Jev {
     pub timeout: Duration,
     pub modelo: String,
     pub chave_env: String,
+    /// Arquivos `.env` consultados depois do ambiente.
+    pub arquivos_env: Vec<PathBuf>,
 }
 
 fn texto_conf<'a>(a: &'a Value, b: &'a Value, chave: &str) -> Option<&'a str> {
@@ -113,33 +117,29 @@ impl Jev {
             .as_str()
             .filter(|s| !s.is_empty())
             .unwrap_or("ROTEADOR_JEV_MODELO");
-        let modelo = std::env::var(modelo_env)
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
+        let arquivos_env: Vec<PathBuf> = campo(config, "arquivos_env")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().map(PathBuf::from))
+            .collect();
+        let modelo = segredos::valor(modelo_env, &arquivos_env)
             .or_else(|| texto_conf(cls, jev, "modelo").map(str::to_string))
             .unwrap_or_else(|| MODELO_PADRAO.into());
-        let chave_env = campo(cls, "chave_env")
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("TYPESAFE_API_KEY")
-            .to_string();
+        let chave_env = segredos::nome_da_chave(config).to_string();
         Jev {
             url,
             timeout: Duration::from_secs_f64(timeout_s),
             modelo,
             chave_env,
+            arquivos_env,
         }
     }
 
     fn chave(&self) -> String {
-        std::env::var(&self.chave_env)
-            .ok()
-            .filter(|v| !v.is_empty())
-            .or_else(|| std::env::var(VAR_CHAVE_PLUGIN).ok())
+        segredos::chave(&self.chave_env, &self.arquivos_env)
+            .map(|(valor, _)| valor)
             .unwrap_or_default()
-            .trim()
-            .to_string()
     }
 
     fn agente(&self) -> ureq::Agent {
@@ -287,6 +287,7 @@ mod testes {
             timeout: Duration::from_secs(5),
             modelo: "jev-teste".into(),
             chave_env: chave_env.into(),
+            arquivos_env: Vec::new(),
         }
     }
 
@@ -332,7 +333,7 @@ mod testes {
             "ROTEADOR_TESTE_CHAVE_INEXISTENTE",
         )
         .classificar(&json!({}), &perguntas());
-        if std::env::var(VAR_CHAVE_PLUGIN).is_err() {
+        if std::env::var("CLAUDE_PLUGIN_OPTION_CHAVE_CLASSIFICADOR").is_err() {
             assert_eq!(r, Err(Erro::Falha("chave_ausente".into())));
         }
     }
