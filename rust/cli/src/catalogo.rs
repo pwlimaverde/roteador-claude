@@ -14,7 +14,7 @@
 //! um catálogo velho apontaria para skill que não existe mais.
 
 use crate::caminhos::Caminhos;
-use crate::descoberta::{self, Achado};
+use crate::descoberta::{self, Achado, Achados};
 use crate::sessao;
 use roteador_nucleo::config::fontes_catalogo;
 use roteador_nucleo::json::{campo, verdadeiro};
@@ -212,18 +212,28 @@ impl CatalogoArquivos {
         self.fontes.iter().map(|f| self.pastas(f).0).collect()
     }
 
-    pub fn skills(&self) -> Map<String, Value> {
-        let mut saida = Map::new();
+    fn skills(&self) -> Vec<Achado> {
+        let mut saida: Vec<Achado> = Vec::new();
         for fonte in &self.fontes {
             for (nome, caminho) in arquivos_skill(&self.pastas(fonte).0) {
                 let meta = frontmatter(&caminho);
-                if let Some(desc) = meta
+                let descricao = meta
                     .get("description")
                     .and_then(Value::as_str)
-                    .filter(|d| !d.is_empty())
-                {
-                    saida.entry(nome).or_insert(json!(desc));
+                    .unwrap_or("");
+                if descricao.is_empty() || saida.iter().any(|a| a.nome == nome) {
+                    continue;
                 }
+                let manual = descoberta::so_manual(&meta);
+                saida.push(Achado {
+                    nome,
+                    descricao: descricao.into(),
+                    origem: "biblioteca".into(),
+                    caminho: Some(caminho),
+                    ferramenta: false,
+                    omitir: manual.then(|| descoberta::MOTIVO_MANUAL.into()),
+                    explicita: manual,
+                });
             }
         }
         saida
@@ -270,24 +280,27 @@ struct Montagem {
 }
 
 impl Montagem {
-    fn fixo(&mut self, nome: &str, descricao: &Value, origem: &str, caminho: Option<PathBuf>) {
-        if self.itens.contains_key(nome) {
+    /// Item das fontes configuradas: entra mesmo que outro tenha a mesma descrição.
+    fn fixo(&mut self, a: &Achado) {
+        if self.itens.contains_key(&a.nome) || self.omitidos.contains_key(&a.nome) {
             return;
         }
-        let texto = descricao.as_str().unwrap_or("");
+        if let Some(motivo) = &a.omitir {
+            self.omitir(a, motivo, a.explicita);
+            return;
+        }
         self.descricoes
-            .entry(texto.to_string())
-            .or_insert_with(|| nome.to_string());
-        self.itens.insert(nome.into(), descricao.clone());
-        let a = Achado {
-            nome: nome.into(),
-            descricao: String::new(),
-            origem: origem.into(),
-            caminho,
-            ferramenta: false,
-            omitir: None,
-        };
-        self.locais.insert(nome.into(), local(&a));
+            .entry(a.descricao.clone())
+            .or_insert_with(|| a.nome.clone());
+        self.itens.insert(a.nome.clone(), json!(a.descricao));
+        self.locais.insert(a.nome.clone(), local(a));
+    }
+
+    fn omitir(&mut self, a: &Achado, motivo: &str, explicita: bool) {
+        let mut l = local(a);
+        l["motivo"] = json!(motivo);
+        l["explicita"] = json!(explicita);
+        self.omitidos.entry(a.nome.clone()).or_insert(l);
     }
 
     fn achado(&mut self, a: &Achado) {
@@ -299,16 +312,16 @@ impl Montagem {
         }
         // Cópias da mesma skill (ex.: a do plugin e a sincronizada do claude.ai) dividiriam as
         // chances entre si e nenhuma passaria do mínimo.
-        let motivo = a.omitir.clone().or_else(|| {
-            (!a.descricao.is_empty())
-                .then(|| self.descricoes.get(&a.descricao))
-                .flatten()
-                .map(|outra| format!("cópia de `{outra}`"))
-        });
-        if let Some(motivo) = motivo {
-            self.omitidos
-                .entry(a.nome.clone())
-                .or_insert(json!({"motivo": motivo, "origem": a.origem}));
+        if let Some(motivo) = &a.omitir {
+            self.omitir(a, motivo, a.explicita);
+            return;
+        }
+        let copia = (!a.descricao.is_empty())
+            .then(|| self.descricoes.get(&a.descricao))
+            .flatten()
+            .map(|outra| format!("cópia de `{outra}`"));
+        if let Some(motivo) = copia {
+            self.omitir(a, &motivo, true);
             return;
         }
         self.omitidos.shift_remove(&a.nome);
@@ -325,28 +338,96 @@ fn do_roteador(nome: &str) -> bool {
     nome == "roteador" || nome.starts_with("roteador:")
 }
 
+/// O que o Claude Code carrega: os locais em disco e a lista da sessão.
+fn descobertos(c: &Caminhos, lista: &sessao::Lista) -> Achados {
+    let mut achados = descoberta::claude_code(c);
+    // Com a lista desta sessão em mãos, o que o Claude Code não carregou não pode ser usado
+    // pela ferramenta Skill nem como `subagent_type`.
+    let ausente = |mapa: &Option<Map<String, Value>>, nome: &str| {
+        lista.atual && mapa.as_ref().is_some_and(|m| !m.contains_key(nome))
+    };
+    for a in &mut achados.skills {
+        if a.omitir.is_none() && ausente(&lista.skills, &a.nome) {
+            a.omitir = Some("não carregada nesta sessão".into());
+        }
+    }
+    for a in &mut achados.agentes {
+        if ausente(&lista.agentes, &a.nome) {
+            a.omitir = Some("não carregado nesta sessão".into());
+        }
+    }
+    for (mapa, montagem, embutidos) in [
+        (&lista.skills, &mut achados.skills, &[][..]),
+        (&lista.agentes, &mut achados.agentes, &lista.embutidos[..]),
+    ] {
+        for (nome, descricao) in mapa.iter().flatten() {
+            montagem.push(Achado {
+                nome: nome.clone(),
+                descricao: mascarar(&colapsar_espacos(descricao.as_str().unwrap_or("")))
+                    .trim()
+                    .to_string(),
+                origem: "sessão".into(),
+                caminho: None,
+                ferramenta: true,
+                omitir: embutidos
+                    .contains(nome)
+                    .then(|| "agente embutido do Claude Code".into()),
+                explicita: false,
+            });
+        }
+    }
+    achados.skills.retain(|a| !do_roteador(&a.nome));
+    achados
+}
+
+/// Os nomes que existem no `.claude/` do projeto. Se outra pasta do Claude Code tem o mesmo nome
+/// e precedência maior, fica a dela, que é a carregada.
+fn do_projeto(achados: &[Achado]) -> impl Iterator<Item = &Achado> {
+    achados
+        .iter()
+        .filter(|a| a.origem == "projeto")
+        .filter_map(|p| achados.iter().find(|a| a.nome == p.nome))
+}
+
 /// Catálogo da mensagem: `skills` e `especialistas` (nome -> descrição), de onde cada um veio
 /// (`locais_skills`, `locais_agentes`) e o que ficou de fora, com o motivo.
 /// `entrada` é o evento do gancho (traz a transcrição da sessão).
 pub fn catalogo(c: &Caminhos, config: &Value, entrada: Option<&Value>) -> Value {
     let conf = campo(config, "catalogo");
     let descobrir = campo(conf, "descoberta").as_bool() != Some(false);
-    let mut fonte = CatalogoArquivos::novo(&fontes_catalogo(config), &c.catalogo, &c.raiz);
-    if descobrir {
-        // `.claude/` do projeto entra pela descoberta, que respeita o que o Claude Code carrega.
-        fonte.fontes.retain(|f| f != "claude");
-    }
+    let fontes = CatalogoArquivos::novo(&fontes_catalogo(config), &c.catalogo, &c.raiz).fontes;
+    let lista = if descobrir {
+        sessao::lista(&c.estado, entrada)
+    } else {
+        sessao::Lista::default()
+    };
+    let achados = if descobrir {
+        descobertos(c, &lista)
+    } else {
+        Achados::default()
+    };
     let (mut skills, mut agentes) = (Montagem::default(), Montagem::default());
-    for (nome, descricao) in &fonte.skills() {
-        let caminho = fonte
-            .pastas_de_skills()
-            .into_iter()
-            .map(|p| p.join(nome).join("SKILL.md"))
-            .find(|p| p.is_file());
-        skills.fixo(nome, descricao, "biblioteca", caminho);
-    }
-    for (nome, (descricao, caminho)) in &fonte.agentes() {
-        agentes.fixo(nome, &json!(descricao), "biblioteca", Some(caminho.clone()));
+    for nome in &fontes {
+        if descobrir && nome == "claude" {
+            // `.claude/` do projeto entra pela descoberta, que respeita o que o Claude Code
+            // carrega, na posição que o usuário deu a esta fonte.
+            do_projeto(&achados.skills).for_each(|a| skills.achado(a));
+            do_projeto(&achados.agentes).for_each(|a| agentes.achado(a));
+            continue;
+        }
+        let fonte = CatalogoArquivos::novo(std::slice::from_ref(nome), &c.catalogo, &c.raiz);
+        fonte.skills().iter().for_each(|a| skills.fixo(a));
+        for (nome, (descricao, caminho)) in fonte.agentes() {
+            agentes.fixo(&Achado {
+                nome,
+                descricao,
+                origem: "biblioteca".into(),
+                caminho: Some(caminho),
+                ferramenta: false,
+                omitir: None,
+                explicita: false,
+            });
+        }
     }
     for pasta in campo(conf, "pastas").as_array().into_iter().flatten() {
         let Some(pasta) = pasta.as_str().filter(|p| !p.trim().is_empty()) else {
@@ -356,56 +437,20 @@ pub fn catalogo(c: &Caminhos, config: &Value, entrada: Option<&Value>) -> Value 
         s.iter().for_each(|x| skills.achado(x));
         a.iter().for_each(|x| agentes.achado(x));
     }
+    achados.skills.iter().for_each(|a| skills.achado(a));
+    achados.agentes.iter().for_each(|a| agentes.achado(a));
     if descobrir {
-        let lista = sessao::lista(&c.estado, entrada);
-        let mut achados = descoberta::claude_code(c);
-        // Com a lista desta sessão em mãos, o que o Claude Code não carregou não pode ser usado
-        // pela ferramenta Skill nem como `subagent_type`.
-        let ausente = |mapa: &Option<Map<String, Value>>, nome: &str| {
-            lista.atual && mapa.as_ref().is_some_and(|m| !m.contains_key(nome))
-        };
-        for a in &mut achados.skills {
-            if a.omitir.is_none() && ausente(&lista.skills, &a.nome) {
-                a.omitir = Some("não carregada nesta sessão".into());
-            }
-        }
-        for a in &mut achados.agentes {
-            if ausente(&lista.agentes, &a.nome) {
-                a.omitir = Some("não carregado nesta sessão".into());
-            }
-        }
-        for (mapa, montagem, embutidos) in [
-            (&lista.skills, &mut achados.skills, &[][..]),
-            (&lista.agentes, &mut achados.agentes, &lista.embutidos[..]),
-        ] {
-            for (nome, descricao) in mapa.iter().flatten() {
-                montagem.push(Achado {
-                    nome: nome.clone(),
-                    descricao: mascarar(&colapsar_espacos(descricao.as_str().unwrap_or("")))
-                        .trim()
-                        .to_string(),
-                    origem: "sessão".into(),
-                    caminho: None,
-                    ferramenta: true,
-                    omitir: embutidos
-                        .contains(nome)
-                        .then(|| "agente embutido do Claude Code".into()),
-                });
-            }
-        }
-        for a in achados.skills.iter().filter(|a| !do_roteador(&a.nome)) {
-            skills.achado(a);
-        }
-        achados.agentes.iter().for_each(|a| agentes.achado(a));
         // Agente que só existe como arquivo da biblioteca: o Claude Code não o conhece, e o
-        // papel dele é lido por um `general-purpose`.
-        if lista.atual {
-            if let Some(carregados) = &lista.agentes {
-                for (nome, l) in agentes.locais.iter_mut() {
-                    if !carregados.contains_key(nome) {
-                        l["por_arquivo"] = json!(true);
-                    }
-                }
+        // papel dele é lido por um `general-purpose`. Antes de a lista desta sessão aparecer,
+        // valem a última vista e o que está nos locais que o Claude Code lê.
+        let certa = lista.agentes.as_ref().filter(|_| lista.atual);
+        for (nome, l) in agentes.locais.iter_mut() {
+            let carregado = match certa {
+                Some(m) => m.contains_key(nome),
+                None => achados.agentes.iter().any(|a| a.nome == *nome),
+            };
+            if !carregado {
+                l["por_arquivo"] = json!(true);
             }
         }
     }
@@ -418,6 +463,7 @@ pub fn catalogo(c: &Caminhos, config: &Value, entrada: Option<&Value>) -> Value 
         .locais
         .values_mut()
         .chain(agentes.locais.values_mut())
+        .chain(skills.omitidos.values_mut())
     {
         if let Some(caminho) = campo(l, "caminho").as_str().map(PathBuf::from) {
             l["exibir"] = json!(c.relativa(&caminho));
@@ -431,6 +477,17 @@ pub fn catalogo(c: &Caminhos, config: &Value, entrada: Option<&Value>) -> Value 
         "skills_omitidas": skills.omitidos,
         "agentes_omitidos": agentes.omitidos,
     })
+}
+
+/// Skills fora da oferta automática que o usuário ainda pode pedir pelo nome: nome -> local.
+pub fn skills_explicitas(cat: &Value) -> Map<String, Value> {
+    campo(cat, "skills_omitidas")
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, l)| verdadeiro(campo(l, "explicita")))
+        .map(|(k, l)| (k.clone(), l.clone()))
+        .collect()
 }
 
 /// Um agente que o Claude Code não carregou: caminho do papel, para outro agente seguir.

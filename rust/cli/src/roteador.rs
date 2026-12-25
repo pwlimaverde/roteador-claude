@@ -57,6 +57,8 @@ const DELEGUE_LONGO: &str = "asse a \
 mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) e o contexto necessário \
 (arquivos citados, decisões recentes e as regras do projeto)";
 
+/// Skills (separadas por vírgula) fora do classificador, no ambiente ou no `.env`.
+const FORA_DO_CLASSIFICADOR_ENV: &str = "ROTEADOR_FORA_DO_CLASSIFICADOR";
 pub const SKILL_ENTREGA: &str = "entrega-continua";
 
 /// Pastas de skills das fontes ativas, na ordem de precedência (preenchidas ao carregar a
@@ -116,6 +118,26 @@ fn uso_da_skill(config: &Value, slug: &str) -> (Option<String>, Option<String>) 
         );
     }
     (None, caminho)
+}
+
+/// A skill existe para esta mensagem: está no catálogo ou é um arquivo da biblioteca. Uma herdada
+/// de outra mensagem pode ter sumido (plugin desabilitado, sessão que não a carregou).
+fn skill_disponivel(config: &Value, slug: &str) -> bool {
+    campo(
+        campo(campo(config, "catalogo_da_mensagem"), "locais_skills"),
+        slug,
+    )
+    .is_object()
+        || locais_skills(config)
+            .iter()
+            .any(|(_, p)| p.join(slug).join("SKILL.md").is_file())
+}
+
+fn tirar_skill_indisponivel(config: &Value, d: &mut Map<String, Value>) {
+    if verdadeiro(v(d, "skill")) && !skill_disponivel(config, &s(d, "skill")) {
+        d.insert("skill".into(), Value::Null);
+        d.insert("skill_motivo".into(), json!("indisponivel"));
+    }
 }
 
 /// "`<caminho>`" (skill em arquivo) ou a chamada da ferramenta Skill, no modo verbal pedido:
@@ -291,7 +313,25 @@ pub fn carregar_config(c: &Caminhos) -> Result<Value, Interno> {
         objeto_mut(interna, "regras").insert("texto".into(), json!(texto));
         interna.insert("locais_skills".into(), Value::Array(locais));
         interna.insert("comando_execucao".into(), json!(c.comando_execucao()));
-        let envs: Vec<String> = crate::segredos::arquivos(c)
+        let arquivos = crate::segredos::arquivos(c);
+        // Skills do usuário que valem sempre (ex.: já acionadas por uma regra global): ficam fora
+        // do classificador em todos os projetos, sem mexer na configuração versionada de nenhum.
+        if let Some(nomes) = crate::segredos::valor(FORA_DO_CLASSIFICADOR_ENV, &arquivos) {
+            let mut fora = campo(
+                &Value::Object(interna.clone()),
+                "skills_fora_do_classificador",
+            )
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+            for nome in nomes.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                if !fora.iter().any(|f| f.as_str() == Some(nome)) {
+                    fora.push(json!(nome));
+                }
+            }
+            interna.insert("skills_fora_do_classificador".into(), Value::Array(fora));
+        }
+        let envs: Vec<String> = arquivos
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
@@ -621,6 +661,7 @@ fn ler_atalhos(
     prompt: &str,
     config: &Value,
     skills: &Map<String, Value>,
+    explicitas: &Map<String, Value>,
 ) -> (String, Option<String>, Option<String>) {
     let mut por_atalho: Vec<(String, String)> = Vec::new();
     if let Some(niveis) = campo(config, "niveis").as_object() {
@@ -651,7 +692,9 @@ fn ler_atalhos(
                 .iter()
                 .find(|(a, _)| a == nome)
                 .map(|(_, k)| k.clone());
-        } else if let Some(nome) = skill_pelo_nome(skills, &token[1..]) {
+        } else if let Some(nome) = skill_pelo_nome(skills, &token[1..])
+            .or_else(|| skill_pelo_nome(explicitas, &token[1..]))
+        {
             skill = Some(nome);
         } else {
             break;
@@ -1019,7 +1062,18 @@ fn decisao_de_continuidade_base(
             .unwrap_or(nivel_em_falha);
         d.insert("nivel_final".into(), json!(nivel));
         d.insert("modelo".into(), modelo_do_nivel(config, &nivel)?);
-        d.insert("especialista".into(), campo(desp, "subagent_type").clone());
+        // Papel lido do arquivo: o despacho só mostra o `general-purpose` que o assumiu.
+        let papel = campo(&anterior_v, "especialista");
+        let assumido = campo(desp, "subagent_type").as_str() == Some("general-purpose")
+            && papel
+                .as_str()
+                .is_some_and(|p| delegado(config, p).1.is_some());
+        let especialista = if assumido {
+            papel
+        } else {
+            campo(desp, "subagent_type")
+        };
+        d.insert("especialista".into(), especialista.clone());
         d.insert("skill".into(), skill_ant);
         d.insert("skill_motivo".into(), motivo_skill);
         d.insert("retomar".into(), json!(true));
@@ -1519,11 +1573,14 @@ pub fn processar(
         ));
     }
     let cat = catalogo::catalogo(c, config, Some(entrada));
+    let explicitas = catalogo::skills_explicitas(&cat);
+    let mut locais = objeto(campo(&cat, "locais_skills"));
+    locais.extend(explicitas.clone());
     let mut config = config.clone();
     if let Some(m) = config.as_object_mut() {
         m.insert(
             "catalogo_da_mensagem".into(),
-            json!({"locais_skills": campo(&cat, "locais_skills"),
+            json!({"locais_skills": locais,
                    "locais_agentes": campo(&cat, "locais_agentes")}),
         );
     }
@@ -1553,6 +1610,7 @@ pub fn processar(
             }
         }
         let mut d = decisao_de_continuidade(config, anterior, despacho.as_ref(), tarefa.as_ref())?;
+        tirar_skill_indisponivel(config, &mut d);
         if origem.as_deref().is_some_and(|o| o != sid) {
             d.insert("fork".into(), json!(true));
         }
@@ -1591,7 +1649,8 @@ pub fn processar(
             None if texto.chars().count() > 1 => primeira_palavra(&texto[1..]).to_string(),
             None => String::new(),
         };
-        let skill = skills.contains_key(&nome).then(|| nome.clone());
+        let skill =
+            (skills.contains_key(&nome) || explicitas.contains_key(&nome)).then(|| nome.clone());
         let motivo = if skill.is_some() {
             json!("comando")
         } else {
@@ -1614,7 +1673,7 @@ pub fn processar(
     }
 
     let (texto, tarefa_forcada) = ler_atalho_tarefa(c, &texto);
-    let (texto, nivel_forcado, skill_forcada) = ler_atalhos(&texto, config, &skills);
+    let (texto, nivel_forcado, skill_forcada) = ler_atalhos(&texto, config, &skills, &explicitas);
     let atalho = if nivel_forcado.is_some() || skill_forcada.is_some() || tarefa_forcada.is_some() {
         json!("manual")
     } else {
@@ -1770,6 +1829,8 @@ pub fn processar(
         }
     };
 
+    tirar_skill_indisponivel(config, &mut d);
+
     let ja = modo == "skills"
         && verdadeiro(v(&d, "skill"))
         && skill_ja_indicada(c, &sid, &s(&d, "skill"));
@@ -1896,12 +1957,17 @@ mod testes {
             json!({"niveis": {"simples": {"atalho": "rapido"}, "dificil": {"atalho": "profundo"}}});
         let mut skills = Map::new();
         skills.insert("code-review".into(), json!("x"));
-        let (t, n, s) = ler_atalhos("#PROFUNDO $code-review revise isto", &config, &skills);
+        let (t, n, s) = ler_atalhos(
+            "#PROFUNDO $code-review revise isto",
+            &config,
+            &skills,
+            &Map::new(),
+        );
         assert_eq!(
             (t.as_str(), n.as_deref(), s.as_deref()),
             ("revise isto", Some("dificil"), Some("code-review"))
         );
-        let (t, n, s) = ler_atalhos("$outra coisa", &config, &skills);
+        let (t, n, s) = ler_atalhos("$outra coisa", &config, &skills, &Map::new());
         assert_eq!((t.as_str(), n, s), ("$outra coisa", None, None));
     }
 }

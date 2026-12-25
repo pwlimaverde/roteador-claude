@@ -20,6 +20,8 @@ pub struct Achado {
     pub ferramenta: bool,
     /// Motivo para não oferecer ao classificador.
     pub omitir: Option<String>,
+    /// Omitida, mas o usuário ainda pode pedi-la pelo nome (`$skill`).
+    pub explicita: bool,
 }
 
 #[derive(Default)]
@@ -35,20 +37,35 @@ fn texto<'a>(m: &'a Map<String, Value>, chave: &str) -> &'a str {
     m.get(chave).and_then(Value::as_str).unwrap_or("")
 }
 
+pub const MOTIVO_MANUAL: &str = "só o usuário a chama (disable-model-invocation)";
+
+/// O autor proibiu o disparo automático.
+pub fn so_manual(meta: &Map<String, Value>) -> bool {
+    texto(meta, "disable-model-invocation") == "true"
+}
+
 fn skill(arquivo: &Path, reserva: &str, prefixo: &str, origem: &str, ferramenta: bool) -> Achado {
     let (meta, descricao) = descrever(arquivo);
     let nome = match texto(&meta, "name") {
         "" => reserva,
         n => n,
     };
-    let manual = ferramenta && texto(&meta, "disable-model-invocation") == "true";
+    let manual = so_manual(&meta);
+    // O Claude Code não repete o prefixo do plugin que já está no `name`.
+    let nome = if nome.starts_with(prefixo) {
+        nome.to_string()
+    } else {
+        format!("{prefixo}{nome}")
+    };
     Achado {
-        nome: format!("{prefixo}{nome}"),
+        nome,
         descricao,
         origem: origem.into(),
         caminho: Some(arquivo.to_path_buf()),
-        ferramenta,
-        omitir: manual.then(|| "só o usuário a chama (disable-model-invocation)".into()),
+        // A ferramenta Skill recusa a de uso manual: num pedido explícito, ela é lida do arquivo.
+        ferramenta: ferramenta && !manual,
+        omitir: manual.then(|| MOTIVO_MANUAL.into()),
+        explicita: manual,
     }
 }
 
@@ -117,6 +134,7 @@ fn agente(arquivo: &Path, prefixo: &str, origem: &str) -> Option<Achado> {
         caminho: Some(arquivo.to_path_buf()),
         ferramenta: true,
         omitir: None,
+        explicita: false,
     })
 }
 
@@ -339,6 +357,8 @@ pub fn claude_code(c: &Caminhos) -> Achados {
             ajustes.get(&a.nome).and_then(Value::as_str)
         {
             a.omitir = Some(format!("skillOverrides: {ajuste}"));
+            a.explicita = ajuste != "off";
+            a.ferramenta = false;
         }
     }
     let mut bases = vec![organizacao];

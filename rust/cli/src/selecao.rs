@@ -14,6 +14,7 @@ use roteador_nucleo::json::{campo, numero};
 use roteador_nucleo::texto::fatiar;
 use serde_json::{json, Map, Value};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Uma pergunta de escolha aceita 255 opções; uma delas é `nenhuma`.
 const OPCOES: usize = 254;
@@ -24,6 +25,12 @@ const POR_PEDIDO: usize = 90_000;
 const DESCRICAO: usize = 400;
 /// Descrição mínima que ainda distingue uma skill.
 const DESCRICAO_MIN: usize = 40;
+
+/// Prazo das duas consultas juntas: o Claude Code mata o gancho aos 12 s (`hooks.json`), e aí nada
+/// seria injetado nem registrado.
+const PRAZO_TOTAL: Duration = Duration::from_secs(10);
+/// Com menos que isto sobrando, a releitura nem começa.
+const PRAZO_MINIMO: Duration = Duration::from_millis(800);
 
 const FINALISTAS: usize = 3;
 /// Chance mínima, na primeira etapa, para uma skill ser relida.
@@ -83,6 +90,14 @@ pub fn agentes(todos: &Map<String, Value>) -> Map<String, Value> {
     saida
 }
 
+/// Skill da primeira etapa que será relida.
+struct Finalista {
+    nome: String,
+    chance: f64,
+    /// Chance de `nenhuma` na pergunta em que ela estava.
+    nenhuma: f64,
+}
+
 fn chances(resposta: &Value) -> Vec<(String, f64)> {
     campo(resposta, "probabilities")
         .as_object()
@@ -95,7 +110,7 @@ fn chances(resposta: &Value) -> Vec<(String, f64)> {
 
 /// Junta os lotes em `skill`: fica a resposta com a skill de maior chance. Devolve as
 /// finalistas, da maior para a menor chance.
-fn juntar(respostas: &mut Map<String, Value>) -> Vec<(String, f64)> {
+fn juntar(respostas: &mut Map<String, Value>) -> Vec<Finalista> {
     let nomes: Vec<String> = respostas
         .keys()
         .filter(|k| pergunta_de_skill(k))
@@ -108,17 +123,22 @@ fn juntar(respostas: &mut Map<String, Value>) -> Vec<(String, f64)> {
             continue;
         };
         let dela = chances(&r);
+        let nenhuma = numero(campo(campo(&r, "probabilities"), "nenhuma")).unwrap_or(0.0);
         let topo = dela.iter().map(|x| x.1).fold(0.0, f64::max);
         if melhor.as_ref().is_none_or(|(m, _)| topo > *m) {
             melhor = Some((topo, r));
         }
-        todas.extend(dela);
+        todas.extend(dela.into_iter().map(|(nome, chance)| Finalista {
+            nome,
+            chance,
+            nenhuma,
+        }));
     }
     if let Some((_, r)) = melhor {
         respostas.insert("skill".into(), r);
     }
-    todas.sort_by(|a, b| b.1.total_cmp(&a.1));
-    todas.retain(|(_, p)| *p >= CHANCE_FINALISTA);
+    todas.sort_by(|a, b| b.chance.total_cmp(&a.chance));
+    todas.retain(|f| f.chance >= CHANCE_FINALISTA);
     todas.truncate(FINALISTAS);
     todas
 }
@@ -127,12 +147,12 @@ fn perguntas_finais(
     config: &Value,
     cat: &Value,
     elegiveis: &Map<String, Value>,
-    finalistas: &[(String, f64)],
+    finalistas: &[Finalista],
 ) -> Map<String, Value> {
     let enviar_trecho = campo(campo(config, "catalogo"), "enviar_trecho").as_bool() != Some(false);
     let mut criterios = Map::new();
     let mut p = Map::new();
-    for (i, (nome, _)) in finalistas.iter().enumerate() {
+    for (i, Finalista { nome, .. }) in finalistas.iter().enumerate() {
         let descricao = elegiveis.get(nome).and_then(Value::as_str).unwrap_or("");
         let descricao = fatiar(descricao, DESCRICAO_COMPLETA);
         let corpo = campo(campo(campo(cat, "locais_skills"), nome), "caminho")
@@ -176,20 +196,42 @@ pub fn perguntar(
     estado: &Value,
     perguntas: &Map<String, Value>,
 ) -> Resultado {
-    let (mut respostas, ms) = motor.classificar(estado, perguntas)?;
+    perguntar_ate(
+        motor,
+        config,
+        cat,
+        elegiveis,
+        estado,
+        perguntas,
+        PRAZO_TOTAL,
+    )
+}
+
+fn perguntar_ate(
+    motor: &dyn Classificador,
+    config: &Value,
+    cat: &Value,
+    elegiveis: &Map<String, Value>,
+    estado: &Value,
+    perguntas: &Map<String, Value>,
+    prazo: Duration,
+) -> Resultado {
+    let inicio = Instant::now();
+    let (mut respostas, ms) = motor.classificar(estado, perguntas, prazo)?;
     if !respostas.keys().any(|k| pergunta_de_skill(k)) {
         return Ok((respostas, ms));
     }
     let finalistas = juntar(&mut respostas);
-    let soma: f64 = finalistas.iter().map(|x| x.1).sum();
-    if soma < CHANCE_RELEITURA {
+    let soma: f64 = finalistas.iter().map(|x| x.chance).sum();
+    let resta = prazo.saturating_sub(inicio.elapsed());
+    if soma < CHANCE_RELEITURA || resta < PRAZO_MINIMO {
         return Ok((respostas, ms));
     }
     let finais = perguntas_finais(config, cat, elegiveis, &finalistas);
-    let Ok((r, ms2)) = motor.classificar(estado, &finais) else {
+    let Ok((r, ms2)) = motor.classificar(estado, &finais, resta) else {
         return Ok((respostas, ms));
     };
-    if let Some(skill) = decidir_final(&respostas, &finalistas, &r) {
+    if let Some(skill) = decidir_final(&finalistas, &r) {
         respostas.insert("skill".into(), skill);
     }
     let total = ms.as_u64().unwrap_or(0) + ms2.as_u64().unwrap_or(0);
@@ -198,38 +240,37 @@ pub fn perguntar(
 
 /// Resposta final da skill: a finalista com a maior soma das chances nas duas etapas, com o
 /// encaixe dela e o que a primeira etapa disse (a política usa os três para aceitar ou não).
-fn decidir_final(
-    respostas: &Map<String, Value>,
-    finalistas: &[(String, f64)],
-    releitura: &Map<String, Value>,
-) -> Option<Value> {
+fn decidir_final(finalistas: &[Finalista], releitura: &Map<String, Value>) -> Option<Value> {
     let depois = releitura.get("final").map(chances).unwrap_or_default();
     if finalistas.len() > 1 && depois.is_empty() {
         return None;
     }
-    let soma = |nome: &str, antes: f64| {
-        antes + depois.iter().find(|(n, _)| n == nome).map_or(0.0, |x| x.1)
+    let soma = |f: &Finalista| {
+        f.chance
+            + depois
+                .iter()
+                .find(|(n, _)| *n == f.nome)
+                .map_or(0.0, |x| x.1)
     };
     let mut melhor = 0;
-    for (i, (nome, antes)) in finalistas.iter().enumerate() {
-        let (n, a) = &finalistas[melhor];
-        if soma(nome, *antes) > soma(n, *a) {
+    for (i, f) in finalistas.iter().enumerate() {
+        if soma(f) > soma(&finalistas[melhor]) {
             melhor = i;
         }
     }
-    let (nome, antes) = finalistas.get(melhor)?;
+    let Finalista {
+        nome,
+        chance,
+        nenhuma,
+    } = finalistas.get(melhor)?;
     let encaixe = numero(campo(releitura.get(&format!("encaixe_{melhor}"))?, "noul"))?;
-    let nenhuma = respostas
-        .get("skill")
-        .and_then(|r| numero(campo(campo(r, "probabilities"), "nenhuma")))
-        .unwrap_or(0.0);
     let mut skill = releitura
         .get("final")
         .cloned()
-        .unwrap_or_else(|| json!({"probabilities": {nome.as_str(): antes}}));
+        .unwrap_or_else(|| json!({"probabilities": {nome.as_str(): chance}}));
     skill["choice"] = json!(nome);
     skill["encaixe"] = json!(encaixe);
-    skill["chance_inicial"] = json!(antes);
+    skill["chance_inicial"] = json!(chance);
     skill["chance_nenhuma"] = json!(nenhuma);
     Some(skill)
 }
@@ -245,7 +286,7 @@ mod testes {
     struct Falso(RefCell<Vec<Value>>, RefCell<Vec<Map<String, Value>>>);
 
     impl Classificador for Falso {
-        fn classificar(&self, _: &Value, perguntas: &Map<String, Value>) -> Resultado {
+        fn classificar(&self, _: &Value, perguntas: &Map<String, Value>, _: Duration) -> Resultado {
             self.1.borrow_mut().push(perguntas.clone());
             match self.0.borrow_mut().remove(0) {
                 Value::Object(m) => Ok((m, json!(10))),
@@ -303,6 +344,38 @@ mod testes {
     }
 
     #[test]
+    fn nenhuma_vem_do_lote_da_vencedora() {
+        let (r, _, _) = rodar(vec![
+            json!({"skill": {"probabilities": {"a": 0.48, "nenhuma": 0.52}},
+                   "skill_2": {"probabilities": {"b": 0.4, "nenhuma": 0.1}}}),
+            json!({"final": {"choice": "b", "probabilities": {"a": 0.05, "b": 0.95}},
+                   "encaixe_0": {"noul": 0.1}, "encaixe_1": {"noul": 0.95}}),
+        ]);
+        assert_eq!(r["skill"]["choice"], "b");
+        assert_eq!(r["skill"]["chance_nenhuma"], 0.1);
+    }
+
+    #[test]
+    fn sem_tempo_a_releitura_nao_comeca() {
+        let falso = Falso(
+            RefCell::new(vec![primeira(0.9, 0.05, 0.05)]),
+            RefCell::default(),
+        );
+        let (r, _) = perguntar_ate(
+            &falso,
+            &json!({}),
+            &json!({}),
+            &Map::new(),
+            &json!({}),
+            json!({"skill": {}}).as_object().unwrap(),
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        assert_eq!(falso.1.borrow().len(), 1);
+        assert_eq!(r["skill"]["choice"], "a");
+    }
+
+    #[test]
     fn biblioteca_grande_vira_lotes_dentro_dos_limites() {
         for total in [1usize, 48, 254, 255, 700, 3000] {
             let skills: Map<String, Value> = (0..total)
@@ -324,7 +397,8 @@ mod testes {
         .as_object()
         .cloned()
         .unwrap();
-        assert_eq!(juntar(&mut r)[0].0, "b");
+        let f = juntar(&mut r);
+        assert_eq!((f[0].nome.as_str(), f[0].nenhuma), ("b", 0.2));
         assert_eq!(r["skill"]["choice"], "b");
         assert!(!r.contains_key("skill_2") && r.contains_key("continuacao"));
     }

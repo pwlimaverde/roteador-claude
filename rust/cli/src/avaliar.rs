@@ -168,7 +168,7 @@ pub fn comando(c: &Caminhos, config: &Value, casos: Option<PathBuf>) -> i32 {
         let s = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("—").to_string();
         let n = |k: &str| d.get(k).and_then(numero).unwrap_or(0.0);
         println!(
-            "{marca} nível {}→{} ({:.2}, risco {:.2}) | skill {}→{} ({:.2}) | {}",
+            "{marca} nível {}→{} ({:.2}, risco {:.2}) | skill {}→{} ({:.2}, encaixe {}){} | {}",
             campo(caso, "nivel").as_str().unwrap_or(ANTERIOR_NIVEL),
             s("nivel_final"),
             n("nivel_confianca"),
@@ -176,6 +176,12 @@ pub fn comando(c: &Caminhos, config: &Value, casos: Option<PathBuf>) -> i32 {
             campo(caso, "skill").as_str().unwrap_or("—"),
             s("skill"),
             n("skill_chance"),
+            d.get("skill_encaixe")
+                .and_then(numero)
+                .map_or_else(|| "—".to_string(), |e| format!("{e:.2}")),
+            d.get("continuacao")
+                .and_then(numero)
+                .map_or_else(String::new, |x| format!(" | continua {x:.2}")),
             mensagem.chars().take(60).collect::<String>()
         );
     }

@@ -75,8 +75,14 @@ bin/roteador catalogo --json
 - **Como a skill é usada:** a que o Claude Code carregou é chamada pela ferramenta Skill; a que está
   só em arquivo é lida pelo caminho. Um agente que o Claude Code não carregou tem o papel lido por
   um `general-purpose`.
-- **Ficam de fora:** skills com `disable-model-invocation`, desligadas em `skillOverrides`, cópias
-  com a mesma descrição e as de `fora_do_classificador` (nome completo ou sem o plugin).
+- **Ficam de fora:** skills com `disable-model-invocation` (de qualquer fonte), desligadas em
+  `skillOverrides`, cópias com a mesma descrição e as de `fora_do_classificador` (nome completo ou
+  sem o plugin). `$nome` ainda chama a de uso manual, a cópia e a de `fora_do_classificador`.
+- **Skill que vale sempre:** uma skill de descrição muito ampla, ou que uma regra global já aciona
+  (ex.: `context7-mcp`), rouba a vez das específicas. Tire-a de todos os projetos no `.env` do
+  usuário: `ROTEADOR_FORA_DO_CLASSIFICADOR=context7-mcp`. `roteador avaliar` mostra o efeito.
+- **Prazo:** as duas consultas cabem juntas em 10 s, abaixo dos 12 s do gancho. Sem tempo para a
+  releitura, vale a primeira resposta.
 - **Primeira mensagem:** a lista da sessão só aparece na transcrição depois dela; vale então a última
   vista no projeto, somada à descoberta em disco.
 - **Privacidade:** nomes, descrições e até 700 caracteres do `SKILL.md` das finalistas vão para a

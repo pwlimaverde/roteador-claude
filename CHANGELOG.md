@@ -12,6 +12,8 @@ plano 49 (uma por fase entregue).
 - `roteador catalogo [--json]`: o que foi achado, de onde veio e o que ficou de fora.
 - Escolha da skill em duas etapas, com releitura das três finalistas; bibliotecas com mais de 254
   skills são divididas em várias perguntas.
+- `ROTEADOR_FORA_DO_CLASSIFICADOR` no `.env` tira skills do classificador em todos os projetos.
+- `roteador avaliar` mostra o encaixe da skill e a chance de continuação.
 - `$nome` aceita o nome curto de uma skill de plugin (`$pdf` para `anthropic-skills:pdf`).
 
 ### Alterado
@@ -19,7 +21,10 @@ plano 49 (uma por fase entregue).
 - Agente que o Claude Code não carregou é lido do arquivo por um `general-purpose`, em vez de virar
   um `subagent_type` que não existe.
 - `description` em bloco YAML (`>` ou `|`) ou em várias linhas é lida; antes chegava só o sinal.
-- Skill com `disable-model-invocation` não é mais indicada.
+- Skill com `disable-model-invocation`, de qualquer fonte, só é usada por pedido explícito (`$nome`).
+- As duas consultas ao Jev dividem um prazo de 10 s, para o gancho nunca ser morto aos 12 s.
+- Skill herdada de outra mensagem que não existe mais nesta sessão deixa de ser indicada.
+- A retomada após limite de uso mantém o papel de agente lido do arquivo.
 
 ### Removido
 - Cache `catalogo.json`, que não percebia arquivo apagado.

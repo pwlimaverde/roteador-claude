@@ -181,8 +181,23 @@ pub fn validar(
     // A configuração pode citar qualquer skill ou agente achado, não só os da biblioteca.
     let cat = crate::catalogo::catalogo(c, config, None);
     let achadas = crate::roteador::objeto_de(&cat, "skills");
+    let omitidas = crate::roteador::objeto_de(&cat, "skills_omitidas");
     for (origem, slug) in slugs_da_config(config) {
-        if !skills.contains_key(&slug) && !achadas.contains_key(&slug) {
+        // Tirar do classificador vale para o nome curto e para o que já está de fora.
+        let so_tirar = origem == "skills_fora_do_classificador"
+            && achadas
+                .keys()
+                .chain(omitidas.keys())
+                .any(|k| *k == slug || k.rsplit_once(':').is_some_and(|(_, n)| n == slug));
+        if skills.contains_key(&slug) || achadas.contains_key(&slug) || so_tirar {
+            continue;
+        }
+        if origem == "skills_fora_do_classificador" {
+            // Tirar uma skill que não está nesta máquina não muda nada.
+            avisos.push(format!(
+                "configuração {origem}: skill `{slug}` não existe nesta máquina"
+            ));
+        } else {
             erros.push(format!(
                 "configuração {origem}: skill `{slug}` não existe em {onde}"
             ));
