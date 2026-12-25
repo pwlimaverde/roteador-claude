@@ -3,15 +3,15 @@
 //! Estado da execução ponta a ponta: um JSON por execução em `<estado>/execucao/<slug>.json`
 //! (ou `ROTEADOR_EXECUCAO_DIR`), histórico em `log.jsonl` na mesma pasta, gravação atômica
 //! com recuo 2. A leitura (`resumo_pendentes`, `ativas`) serve ao gancho; o comando
-//! `roteador execucao ...` tem os mesmos subcomandos e a mesma saída do Python.
+//! `roteador execucao ...` lê e grava o mesmo estado.
 
 use crate::armazem::{acrescentar_linha, gravar_json_recuo, texto_json};
 use crate::caminhos::Caminhos;
 use crate::relogio::agora;
 use crate::tarefas;
+use roteador_nucleo::formato;
 use roteador_nucleo::json::{campo, verdadeiro};
 use roteador_nucleo::mascarar::mascarar;
-use roteador_nucleo::pyjson;
 use roteador_nucleo::tarefas::valido;
 use roteador_nucleo::tempo::escrever_iso;
 use roteador_nucleo::texto::{fatiar, splitlines, strip};
@@ -103,7 +103,7 @@ fn registrar_log(dir: &Path, evento: &str, slug: &str, dados: &[(&str, Value)]) 
     }
     let _ = acrescentar_linha(
         &dir.join("log.jsonl"),
-        &format!("{}\n", pyjson::compacto(&Value::Object(linha))),
+        &format!("{}\n", formato::compacto(&Value::Object(linha))),
     );
 }
 
@@ -161,13 +161,14 @@ pub fn para_retomar(dir: &Path, desde: Option<i64>) -> Vec<Value> {
         .collect()
 }
 
-/// `str(x)` dos campos impressos no resumo (`None` para nulo, como o f-string do Python).
+/// Texto dos campos impressos no resumo.
 fn t(v: &Value) -> String {
-    roteador_nucleo::json::texto_py(v)
+    roteador_nucleo::json::texto_simples(v)
 }
 
 /// Texto curto para o `SessionStart`; `None`: todas. As em curso nunca são cortadas.
-pub fn resumo_pendentes(dir: &Path, limite: Option<usize>) -> String {
+pub fn resumo_pendentes(c: &Caminhos, limite: Option<usize>) -> String {
+    let dir = c.execucao.as_path();
     let itens = pendentes(dir);
     if itens.is_empty() {
         return String::new();
@@ -204,7 +205,7 @@ pub fn resumo_pendentes(dir: &Path, limite: Option<usize>) -> String {
             "[execução] Tarefas ponta a ponta em andamento (plano 41 §12). Antes de agir, rode \
              `{} verificar <slug>` e continue do próximo passo, \
              sem refazer push, merge ou deploy:\n{}",
-            crate::roteador::comando_execucao(),
+            c.comando_execucao(),
             linhas.join("\n")
         ));
     }
@@ -300,7 +301,7 @@ fn iniciar(
         }
     }
     let mut estado = novo_estado(slug, pedido, branch, x);
-    // O Python cria a pasta no `gravar` (e valida o slug antes de gravar).
+    // A pasta é criada ao gravar, depois de validar o slug.
     arquivo(dir, slug)?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     gravar(dir, &mut estado)?;
@@ -420,7 +421,7 @@ fn aplicar_passo(
         None => false,
     };
     if !avanca && !atual.is_null() && atual.as_str().and_then(indice_passo).is_none() {
-        // Passo antigo desconhecido: o `PASSOS.index` do Python levantaria ValueError.
+        // Passo antigo desconhecido: erro, em vez de adivinhar a ordem.
         return Err(format!("'{}' is not in list", t(&atual)));
     }
     if avanca {
@@ -517,7 +518,7 @@ fn rodar(comando: &[&str], cwd: &Path, timeout_s: u64) -> (i32, String) {
             _ => {
                 let _ = filho.kill();
                 let _ = filho.wait();
-                return (127, "TimeoutExpired".into());
+                return (127, "tempo_esgotado".into());
             }
         }
     };
@@ -765,7 +766,7 @@ fn verificar(c: &Caminhos, slug: &str) -> Result<(Value, Vec<String>), String> {
         if atual.is_none() || i_atual.is_some_and(|ia| ip > ia) {
             obs.push(format!(
                 "estado atrasado: `{}` → `{p}` (comprovado no git/GitHub)",
-                atual.as_deref().unwrap_or("None")
+                atual.as_deref().unwrap_or("nenhum")
             ));
             estado.insert("passo_concluido".into(), json!(p));
             estado.insert("proximo_passo".into(), json!(proximo(Some(p))));
@@ -809,7 +810,7 @@ fn imprimir(dados: &Value) {
     println!("{}", texto_json(dados, 2));
 }
 
-/// Argumentos no estilo do `argparse`: posicionais e `--opção valor`/`--opção=valor`.
+/// Argumentos: posicionais e `--opção valor`/`--opção=valor`.
 struct Args {
     posicionais: Vec<String>,
     opcoes: Vec<(String, Option<String>)>,
@@ -909,7 +910,7 @@ pub fn main(c: &Caminhos, argv: &[String]) -> i32 {
             0
         }),
         "pendentes" => cmd_simples(resto, 0).map(|_| {
-            let texto = resumo_pendentes(&c.execucao, None);
+            let texto = resumo_pendentes(c, None);
             println!("{}", if texto.is_empty() { "nenhuma execução pendente" } else { &texto });
             0
         }),

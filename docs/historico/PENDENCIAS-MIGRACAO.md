@@ -1,5 +1,8 @@
 # Pendências para continuar o roteador-claude pela sessão de remote control
 
+> Relatório de 2026-12-24, anterior à remoção do motor antigo: comandos de `python/`,
+> `ferramentas/*.py` e `instalar/` não existem mais (ver `docs/migracao-vps.md`).
+
 Data: 2026-12-24 · Base conferida: `dev` = `origin/dev` = `788c1fbf39658b85cc93648152a5bf87ce63ba8f`
 
 > **Aviso: leia a seção 4 (Riscos) antes de executar qualquer passo.** A sessão remota
@@ -198,7 +201,7 @@ systemd-run --scope -p MemoryMax=2G -p CPUQuota=100% nice -n 19 ionice -c3 \
 ### Encontradas na revisão
 
 **R1. Documentos desatualizados — verificado.**
-- `docs/PARA-SESSAO-SSH.md` ainda trata o porte do `hook` e a troca como pendentes (resumo, seções 5.2, 5.3 e checklist final).
+- `docs/historico/PARA-SESSAO-SSH.md` ainda trata o porte do `hook` e a troca como pendentes (resumo, seções 5.2, 5.3 e checklist final).
 - `docs/migracao-vps.md` abre com "preparada, NÃO executada" e tem "Segunda etapa" já cumprida.
 - Fonte de verdade atual: `docs/checklist.md` (seções "Migração do VPS" e "Estado ... porte concluído e troca aplicada"). Ação: atualizar os dois em `feature/docs-estado`, mesclar `--no-ff` na `dev` (reversão: `git revert`; decide o dono, sem urgência).
 
@@ -250,9 +253,9 @@ Fluxo permitido: `feature/*` a partir da `dev`, commits em pt-br, merge `--no-ff
 - `docs/decisoes.md` — D60 a D65, D-RC1 a D-RC3, D62
 - `docs/remote-control.md` — operação da unit e risco do bypass
 - `docs/migracao-vps.md` — roteiro, validação e reversão da troca
-- `docs/plano-porte-hook-rust.md` — porte e medições
+- `docs/historico/plano-porte-hook-rust.md` — porte e medições
 - `docs/CLONAR-E-CONTINUAR.md` — PC e sincronização com o VPS
-- `docs/PARA-SESSAO-SSH.md` — pendências anteriores (desatualizado, ver R1)
+- `docs/historico/PARA-SESSAO-SSH.md` — pendências anteriores (desatualizado, ver R1)
 - `docs/gitflow.md` — fluxo de branches
 - `ops/claude-rc-roteador.service.example` — cópia da unit
 - `instalar/trocar-ganchos-vps.sh` — troca, `--status` e `--reverter`

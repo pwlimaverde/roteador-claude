@@ -1,7 +1,7 @@
-//! Porta do classificador e os três adaptadores (port de `adaptadores/classificador_*.py`).
+//! Porta do classificador e os três adaptadores.
 //!
 //! - `gravado`: respostas de arquivo (`ROTEADOR_RESPOSTAS`), só com
-//!   `ROTEADOR_CLASSIFICADOR=gravado` no ambiente (corpus e paridade, sem rede);
+//!   `ROTEADOR_CLASSIFICADOR=gravado` no ambiente (corpus e testes, sem rede);
 //! - `regras`: não responde nada (a política decide pelos atalhos e padrões);
 //! - `jev`: HTTP com `ureq` 3 (síncrono, sem tokio), rustls com o provedor `ring` e prazo
 //!   de ponta a ponta (`timeout_global`). A chave vem só do ambiente.
@@ -9,7 +9,7 @@
 //! Erro sai como código curto (`chave_ausente`, `timeout`, `http_<status>`,
 //! `rede_<tipo>`, `resposta_invalida`), nunca o corpo da resposta.
 
-use roteador_nucleo::json::{campo, numero, texto_py, verdadeiro};
+use roteador_nucleo::json::{campo, numero, texto_simples, verdadeiro};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ const VAR_CHAVE_PLUGIN: &str = "CLAUDE_PLUGIN_OPTION_CHAVE_CLASSIFICADOR";
 pub enum Erro {
     /// `FalhaClassificador(motivo)`: a decisão de segurança é aplicada.
     Falha(String),
-    /// Exceção de outro tipo no Python (o gancho inteiro vira "erro interno").
+    /// Resposta fora do contrato: o gancho inteiro vira "erro interno".
     Interno(&'static str),
 }
 
@@ -46,16 +46,16 @@ impl Classificador for Gravado {
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .ok_or_else(|| Erro::Falha("resposta_invalida".into()))?;
-        // `dados.get` num JSON que não é objeto: AttributeError no Python.
+        // JSON que não é objeto.
         let Value::Object(dados) = dados else {
-            return Err(Erro::Interno("AttributeError"));
+            return Err(Erro::Interno("formato_inesperado"));
         };
         if let Some(f) = dados.get("falha").filter(|f| verdadeiro(f)) {
-            return Err(Erro::Falha(texto_py(f)));
+            return Err(Erro::Falha(texto_simples(f)));
         }
         let respostas = match dados.get("respostas") {
             Some(Value::Object(m)) => m.clone(),
-            Some(v) if verdadeiro(v) => return Err(Erro::Interno("AttributeError")),
+            Some(v) if verdadeiro(v) => return Err(Erro::Interno("formato_inesperado")),
             _ => Map::new(),
         };
         // Só as perguntas feitas: o classificador real não responde o que não foi perguntado.
@@ -75,7 +75,7 @@ impl Classificador for Regras {
     }
 }
 
-/// Configuração do adaptador HTTP (mesmas chaves e padrões do Python).
+/// Configuração do adaptador HTTP.
 pub struct Jev {
     pub url: String,
     pub timeout: Duration,
@@ -106,7 +106,7 @@ impl Jev {
             })
             .filter(|s| s.is_finite() && *s > 0.0)
             // Teto de um dia: acima disso `Duration::from_secs_f64` pode entrar em pânico
-            // e o prazo somado ao `Instant` estouraria; para o Python é espera "infinita".
+            // e o prazo somado ao `Instant` estouraria; vale como espera sem limite.
             .map(|s| s.min(86_400.0))
             .unwrap_or(4.0);
         let modelo_env = campo(cls, "modelo_env")
@@ -161,15 +161,15 @@ impl Jev {
     }
 }
 
-/// Código curto da falha de rede (o nome da exceção que o Python veria).
+/// Código curto da falha de rede (vai para o status e o log).
 fn codigo_do_erro(erro: &ureq::Error) -> String {
     match erro {
         ureq::Error::StatusCode(c) => format!("http_{c}"),
         ureq::Error::Timeout(_) => "timeout".into(),
-        ureq::Error::Json(_) => "rede_JSONDecodeError".into(),
+        ureq::Error::Json(_) => "rede_json_invalido".into(),
         ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => "timeout".into(),
-        ureq::Error::Io(_) => "rede_OSError".into(),
-        _ => "rede_URLError".into(),
+        ureq::Error::Io(_) => "rede_erro_de_es".into(),
+        _ => "rede_indisponivel".into(),
     }
 }
 
@@ -186,8 +186,8 @@ impl Classificador for Jev {
             .post(&self.url)
             .header("Authorization", &format!("Bearer {segredo}"))
             .header("Content-Type", "application/json")
-            // Mesmo corpo do Python (`json.dumps(..., ensure_ascii=False)`); o `send_json` recua.
-            .send(roteador_nucleo::pyjson::compacto(&corpo));
+            // Corpo compacto; o `send_json` recuaria.
+            .send(roteador_nucleo::formato::compacto(&corpo));
         let dados: Value = match resposta {
             Ok(mut r) => r
                 .body_mut()

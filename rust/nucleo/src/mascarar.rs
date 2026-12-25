@@ -1,9 +1,9 @@
-//! Regras de segredo: espelha `nucleo/mascarar.py`, na mesma ordem.
+//! Regras de segredo, aplicadas em ordem.
 
 use regex::Regex;
 use std::sync::OnceLock;
 
-/// Padrões na ordem do Python, com o texto de troca.
+/// Padrões, em ordem, com o texto de troca.
 const FONTES: [(&str, &str); 9] = [
     (r"-----BEGIN[\s\S]*?-----END[^-]*-----", "<chave-pem>"),
     (
@@ -128,7 +128,7 @@ mod testes {
     }
 
     #[test]
-    fn mascara_como_o_python() {
+    fn mascara_semantica() {
         assert_eq!(
             mascarar("usa o token=abc123 no header"),
             "usa o token=<segredo> no header"

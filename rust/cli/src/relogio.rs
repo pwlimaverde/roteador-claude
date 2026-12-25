@@ -1,9 +1,8 @@
-//! Relógio e fuso: "agora" em segundos UTC, hora local (`hora_local` do Python) e o
+//! Relógio e fuso: "agora" em segundos UTC, hora local e o
 //! horário de reset escrito no texto do limite (`reset_do_texto`).
 //!
-//! O fuso local vem do sistema pelo `jiff` (respeita `TZ`, como o `localtime` que o
-//! `datetime.astimezone()` do Python usa); o fuso nomeado ("America/Sao_Paulo") vem do
-//! tzdb do sistema, como o `zoneinfo`.
+//! O fuso local vem do sistema pelo `jiff` (respeita `TZ`); o fuso nomeado
+//! ("America/Sao_Paulo") vem do tzdb do sistema.
 
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
@@ -52,7 +51,7 @@ const DIAS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 /// Interpreta "resets 3:45pm", "resets Mon 12:00am", "resets 2:50am (America/Sao_Paulo)".
 ///
-/// Mesma conta do Python: o relógio de parede no fuso do texto (ou no local, com o
+/// O relógio de parede no fuso do texto (ou no local, com o
 /// deslocamento fixo do instante de referência), avançando dia a dia (ou semana a semana,
 /// com dia da semana) até passar da referência.
 pub fn reset_do_texto(texto: &str, referencia: i64) -> Option<i64> {
@@ -67,14 +66,14 @@ pub fn reset_do_texto(texto: &str, referencia: i64) -> Option<i64> {
     let dia = m.get(1).map(|d| d.as_str().to_lowercase());
     let referencia = Timestamp::from_second(referencia).ok()?;
     // Fuso nomeado (zoneinfo) ou, sem ele, o local com o deslocamento fixo da referência
-    // (o `astimezone()` do Python devolve um fuso de deslocamento fixo).
+    // (deslocamento fixo do instante).
     let nomeado = m.get(5).and_then(|n| TimeZone::get(n.as_str().trim()).ok());
     let fuso = match nomeado {
         Some(f) => f,
         None => TimeZone::fixed(fuso_local().to_offset(referencia)),
     };
     let base: DateTime = fuso.to_datetime(referencia);
-    // Python valida hora/minuto no `replace` (ValueError = exceção); aqui, sem reset.
+    // Hora ou minuto inválido: sem reset.
     let mut alvo = base
         .with()
         .hour(i8::try_from(hora).ok()?)

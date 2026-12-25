@@ -1,8 +1,3 @@
-# Python
-__pycache__/
-*.pyc
-.venv/
-
 # Dados de execução do roteador (estado de máquina; nunca versionar).
 # Atenção: sem barra inicial, estes padrões valem em qualquer profundidade. Se um
 # pacote de código-fonte ganhar um destes nomes (ex.: extensoes/execucao/ da fase 4),

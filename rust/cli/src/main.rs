@@ -1,9 +1,7 @@
 //! CLI do roteador (plano 49, fase 5).
 //!
-//! Todos os comandos em Rust, sem o motor Python: `hook` (todos os eventos: roteador +
-//! continuidade), `verificar` (agendador da continuidade), `instalar` (projeto e
-//! agendador), `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`,
-//! `config migrar` e `versao` (ver `docs/plano-porte-hook-rust.md`, passo H7).
+//! `hook` atende os ganchos do Claude Code; `verificar`, o agendador da continuidade; os
+//! demais comandos são de uso manual ou do agente (`roteador --help`).
 
 mod armazem;
 mod biblioteca;
@@ -43,7 +41,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Comando {
-    /// Decisão pura a partir de um JSON no stdin (contrato da paridade).
+    /// Decisão pura a partir de um JSON no stdin (contrato conferido pelo corpus).
     Politica,
     /// Tarefas: listar [--todas] | mostrar <id> | fechar <id> [--abandonar].
     Tarefa {
@@ -60,12 +58,15 @@ enum Comando {
     Versao,
     /// Gancho do Claude Code (JSON do evento no stdin): roteador e continuidade.
     Hook {
-        /// Ignorados (o Python também os ignora); um erro de argumento sairia com 2 e bloquearia.
+        /// Ignorados (evita quebrar a sessão); um erro de argumento sairia com 2 e bloquearia.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         _resto: Vec<String>,
     },
     /// Estado da execução ponta a ponta.
     Execucao {
+        /// Projeto dono do estado (padrão: `CLAUDE_PROJECT_DIR`, senão a pasta atual).
+        #[arg(long)]
+        projeto: Option<PathBuf>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -79,15 +80,17 @@ enum Comando {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Confere a biblioteca de skills e a configuração (`validar [--teto-payload N]`).
+    /// Confere a biblioteca de skills e a configuração.
     Validar {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
+        /// Teto, em caracteres, das descrições enviadas ao classificador.
+        #[arg(long, default_value_t = biblioteca::TETO_PAYLOAD_PADRAO)]
+        teto_payload: usize,
     },
-    /// Gera os comandos de uso manual a partir da biblioteca (`stubs [--check]`).
+    /// Gera os comandos de uso manual a partir da biblioteca.
     Stubs {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
+        /// Só confere: sai com 1 se algum stub estiver fora de sincronia.
+        #[arg(long)]
+        check: bool,
     },
     /// Prepara um projeto e, se pedido, o agendador (systemd, cron ou schtasks).
     #[command(disable_help_flag = true)]
@@ -163,7 +166,7 @@ fn comando_politica() -> i32 {
             politica::decidir(&cfg, &respostas, &entrada)
         }
     };
-    // `sort_keys=True` do Python: ordena antes de imprimir.
+    // Chaves em ordem alfabética na saída.
     let mut pares: Vec<(String, Value)> = decisao.into_iter().collect();
     pares.sort_by(|a, b| a.0.cmp(&b.0));
     println!("{}", Value::Object(pares.into_iter().collect()));
@@ -186,7 +189,7 @@ fn carregar_config(c: &caminhos::Caminhos) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-/// Eventos que o motor trata (os mesmos de `python/entrada.py`); qualquer outro é no-op.
+/// Eventos que o motor trata; qualquer outro é no-op.
 const EVENTOS: [&str; 10] = [
     "UserPromptSubmit",
     "SessionStart",
@@ -200,7 +203,7 @@ const EVENTOS: [&str; 10] = [
     "CwdChanged",
 ];
 
-/// Kill switch: o mesmo de `entrada.desligado()` (variável ou arquivo).
+/// Kill switch: variável ou arquivo.
 fn desligado() -> bool {
     let var = std::env::var("ROTEADOR_DESLIGADO").unwrap_or_default();
     if matches!(
@@ -209,7 +212,7 @@ fn desligado() -> bool {
     ) {
         return true;
     }
-    // Mesma pasta de `entrada.desligado()`: `CLAUDE_CONFIG_DIR` (com `~`), senão a pessoal.
+    // Pasta: `CLAUDE_CONFIG_DIR` (com `~`), senão a pessoal.
     let pessoal = || {
         let ordem = if cfg!(windows) {
             ["USERPROFILE", "HOME"]
@@ -235,7 +238,7 @@ fn desligado() -> bool {
     base.is_some_and(|b| b.join("roteador-desligado").exists())
 }
 
-/// Troca escapes `\\uD800`–`\\uDFFF` soltos (que o `json` do Python aceita e o `serde_json`
+/// Troca escapes `\\uD800`–`\\uDFFF` soltos (que o `serde_json`
 /// recusa) por `\\uFFFD`, para o evento não se perder (D50).
 fn sem_surrogates_soltos(texto: &str) -> String {
     let re = regex::Regex::new(
@@ -258,10 +261,10 @@ fn sem_surrogates_soltos(texto: &str) -> String {
     .into_owned()
 }
 
-/// JSON do evento como o `_ler_stdin` do Python: UTF-8 com troca, objeto ou vazio.
+/// JSON do evento: UTF-8 com troca, objeto ou vazio.
 fn ler_evento() -> Value {
     let mut bruto = Vec::new();
-    // Terminal: evento vazio (como o `_ler_stdin` do Python), em vez de esperar o Ctrl-D.
+    // Terminal: evento vazio, em vez de esperar o Ctrl-D.
     if std::io::stdin().is_terminal() {
         return json!({});
     }
@@ -295,7 +298,7 @@ fn juntar_saidas(saidas: &[Option<Value>]) -> Option<Value> {
             .get("additionalContext")
             .filter(|c| roteador_nucleo::json::verdadeiro(c))
         {
-            contextos.push(roteador_nucleo::json::texto_py(ctx));
+            contextos.push(roteador_nucleo::json::texto_simples(ctx));
         }
         for (k, v) in esp {
             if k != "additionalContext" {
@@ -312,7 +315,7 @@ fn juntar_saidas(saidas: &[Option<Value>]) -> Option<Value> {
     (tem_contexto || final_.len() > 1).then(|| json!({"hookSpecificOutput": final_}))
 }
 
-/// Equivalente ao `except Exception: pass` do `tratar_evento` do Python: com
+/// Nenhum pânico derruba a sessão: com
 /// `panic = "abort"` não há `catch_unwind`, mas o gancho de pânico roda antes do abort.
 /// Registra o erro no `log.jsonl` da continuidade e sai com 0, sem saída (o stdout só é
 /// escrito no fim do evento), para nunca derrubar a sessão.
@@ -333,7 +336,7 @@ fn instalar_guarda_de_panico(evento: &str) {
     }));
 }
 
-/// `hook`: todos os eventos em Rust (o `tratar_evento` do Python). Nunca derruba a
+/// `hook`: todos os eventos. Nunca derruba a
 /// sessão: só o `FileChanged` com despertar sai com 2.
 fn comando_hook() -> i32 {
     if desligado() {
@@ -368,16 +371,16 @@ fn comando_hook() -> i32 {
     }
     if let Some(s) = saida {
         let mut out = std::io::stdout();
-        let _ = out.write_all(roteador_nucleo::pyjson::compacto(&s).as_bytes());
+        let _ = out.write_all(roteador_nucleo::formato::compacto(&s).as_bytes());
         let _ = out.flush();
     }
     codigo_do_gancho(evento, codigo)
 }
 
-/// `config migrar` (o `comando_config` do Python).
+/// `config migrar`.
 fn comando_config(args: &[String]) -> i32 {
     if args.first().map(String::as_str) != Some("migrar") {
-        eprintln!("uso: entrada.py config migrar");
+        eprintln!("uso: roteador config migrar");
         return 2;
     }
     let c = caminhos::resolver();
@@ -472,23 +475,29 @@ fn executar(cli: Cli) -> i32 {
             0
         }
         Comando::Hook { .. } => comando_hook(),
-        Comando::Execucao { args } => execucao::main(&caminhos::resolver(), &args),
+        Comando::Execucao { projeto, args } => {
+            if let Some(p) = projeto.as_ref().filter(|p| !p.is_dir()) {
+                eprintln!("erro: projeto não encontrado: {}", p.display());
+                return 1;
+            }
+            execucao::main(&caminhos::resolver_em(projeto), &args)
+        }
         Comando::Config { args } => comando_config(&args),
         Comando::Verificar { args } => {
             verificador::comando(&caminhos::resolver(), &args, desligado())
         }
         Comando::Instalar { args } => instalar::main(&args),
-        Comando::Validar { args } => {
+        Comando::Validar { teto_payload } => {
             let c = caminhos::resolver();
             match roteador::carregar_config(&c) {
-                Ok(cfg) => biblioteca::comando_validar(&c, &cfg, &args),
+                Ok(cfg) => biblioteca::comando_validar(&c, &cfg, teto_payload),
                 Err(erro) => configuracao_invalida(erro),
             }
         }
-        Comando::Stubs { args } => {
+        Comando::Stubs { check } => {
             let c = caminhos::resolver();
             match roteador::carregar_config(&c) {
-                Ok(cfg) => biblioteca::comando_stubs(&c, &cfg, &args),
+                Ok(cfg) => biblioteca::comando_stubs(&c, &cfg, check),
                 Err(erro) => configuracao_invalida(erro),
             }
         }

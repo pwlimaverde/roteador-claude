@@ -1,8 +1,7 @@
 //! Troca dos ganchos do VPS para o plugin (M5.5): `--status` e `--reverter`.
 //!
-//! Port parcial de `instalar/trocar_ganchos_vps.py`. A troca em si (`--aplicar`) já foi feita em
-//! 2026-12-24 e não é portada; a reversão continua sendo a mesma: restaura o backup, confere o
-//! sha256 de cada cópia antes de tocar em qualquer arquivo e recusa arquivo alterado depois da
+//! A troca em si já foi feita em 2026-12-24; aqui ficam a conferência e a reversão, que restaura
+//! o backup, confere o sha256 de cada cópia antes de tocar em qualquer arquivo e recusa arquivo alterado depois da
 //! troca (a não ser com `--forcar`). Só biblioteca padrão + `sha2`, `regex` e `serde_json`.
 
 use regex::Regex;
@@ -102,7 +101,7 @@ fn ler_json(caminho: &Path) -> Result<Map<String, Value>, String> {
     }
 }
 
-/// JSON com indentação de 2 espaços e quebra final (como o `json.dumps(indent=2)` do script).
+/// JSON com indentação de 2 espaços e quebra final.
 fn texto_json(dados: &Map<String, Value>) -> Result<String, String> {
     serde_json::to_string_pretty(dados)
         .map(|t| format!("{t}\n"))
@@ -156,7 +155,7 @@ fn repor(dados: &mut Map<String, Value>, caminho: &[String], valor: &Value) {
     let Some((ultima, pais)) = caminho.split_last() else {
         return;
     };
-    let mut alvo = dados;
+    let mut alvo = &mut *dados;
     for chave in pais {
         if e_ausente(valor) && !alvo.get(chave).is_some_and(Value::is_object) {
             return;
@@ -169,6 +168,10 @@ fn repor(dados: &mut Map<String, Value>, caminho: &[String], valor: &Value) {
     }
     if e_ausente(valor) {
         alvo.remove(ultima);
+        // O objeto que só existia por causa da chave sai junto, senão sobra um `{}`.
+        if alvo.is_empty() && !pais.is_empty() {
+            repor(dados, pais, valor);
+        }
     } else {
         alvo.insert(ultima.clone(), valor.clone());
     }
@@ -581,6 +584,25 @@ mod testes {
             dados["enabledPlugins"]["roteador@roteador-claude"],
             json!(false)
         );
+    }
+
+    #[test]
+    fn repor_remove_os_pais_que_ficaram_vazios() {
+        let mut dados = json!({"enabledPlugins": {"a": true}, "extra": {"b": {"c": 1}, "d": 2}})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        repor(
+            &mut dados,
+            &["enabledPlugins".into(), "a".into()],
+            &ausente(),
+        );
+        repor(
+            &mut dados,
+            &["extra".into(), "b".into(), "c".into()],
+            &ausente(),
+        );
+        assert_eq!(Value::Object(dados), json!({"extra": {"d": 2}}));
     }
 
     #[test]

@@ -1,5 +1,4 @@
-//! `roteador validar` e `roteador stubs` contra bibliotecas temporárias (port de
-//! `hooks/test_validar_skills.py` e `hooks/test_gerar_stubs_skills.py`).
+//! `roteador validar` e `roteador stubs` contra bibliotecas temporárias.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -146,7 +145,7 @@ fn sem_descricao_e_slug_diferente_da_pasta_sao_reprovados() {
 #[test]
 fn slug_inexistente_na_config_e_reprovado() {
     let p = Projeto::novo();
-    p.config(r#"{"catalogo": {"fontes": ["claude"], "com_stub": ["fantasma"]}}"#);
+    p.config(r#"{"catalogo": {"fontes": ["dotcontext"], "com_stub": ["fantasma"]}}"#);
     let (codigo, saida) = p.rodar(&["validar"]);
     assert_eq!(codigo, 1);
     assert!(saida.contains("skill `fantasma` não existe"), "{saida}");
@@ -194,7 +193,7 @@ fn payload_acima_do_teto_e_reprovado_e_descricao_longa_vira_aviso() {
 fn entrega_continua_dentro_do_classificador_e_reprovada() {
     let p = Projeto::novo();
     // Sem o prefixo `entrega-` na lista de fora do classificador, a skill entra no classificador.
-    p.config(r#"{"catalogo": {"fontes": ["claude"], "fora_do_classificador": [], "fora_do_classificador_prefixos": [], "com_stub": []}}"#);
+    p.config(r#"{"catalogo": {"fontes": ["dotcontext"], "fora_do_classificador": [], "fora_do_classificador_prefixos": [], "com_stub": []}}"#);
     p.skill(
         "entrega-continua",
         "---\nname: entrega-continua\ndescription: entrega\n---\n",
@@ -210,7 +209,7 @@ fn entrega_continua_dentro_do_classificador_e_reprovada() {
 #[test]
 fn stubs_geram_checam_e_detectam_orfao() {
     let p = Projeto::novo();
-    p.config(r#"{"catalogo": {"fontes": ["claude"], "com_stub": ["alfa"]}}"#);
+    p.config(r#"{"catalogo": {"fontes": ["dotcontext"], "com_stub": ["alfa"]}}"#);
     let (codigo, saida) = p.rodar(&["stubs"]);
     assert_eq!(codigo, 0, "{saida}");
     let stub = p.raiz().join(".claude/commands/alfa.md");
@@ -229,8 +228,67 @@ fn stubs_geram_checam_e_detectam_orfao() {
 
     // Órfão com a marca do gerador: some na geração.
     let orfao = p.raiz().join(".claude/commands/velho.md");
-    fs::write(&orfao, "<!-- gerado por `roteador stubs`; não editar -->\n").unwrap();
+    fs::write(
+        &orfao,
+        "<!-- gerado por outra-versao; não editar -->\n<!-- stub-skill:velho -->\n",
+    )
+    .unwrap();
     let (codigo, saida) = p.rodar(&["stubs"]);
     assert_eq!(codigo, 0, "{saida}");
     assert!(!orfao.exists(), "órfão deveria ter sido removido");
+}
+
+#[test]
+fn biblioteca_so_do_claude_e_conferida_e_nao_e_copia() {
+    let p = Projeto::novo();
+    fs::remove_dir_all(p.raiz().join(".context")).unwrap();
+    p.config(
+        r#"{"catalogo": {"fontes": ["claude"], "com_stub": ["beta"]},
+            "skill_para_especialista": {"beta": "especialista-y"}}"#,
+    );
+    escrever(
+        &p.raiz().join(".claude/skills/beta/SKILL.md"),
+        "---\nname: beta\ndescription: faz a coisa beta\n---\n",
+    );
+    escrever(
+        &p.raiz().join(".claude/agents/especialista-y.md"),
+        "---\nname: especialista-y\n---\n",
+    );
+    let (codigo, saida) = p.rodar(&["validar"]);
+    assert_eq!(codigo, 0, "{saida}");
+    let (codigo, saida) = p.rodar(&["stubs"]);
+    assert_eq!(codigo, 0, "{saida}");
+    let stub = fs::read_to_string(p.raiz().join(".claude/commands/beta.md")).unwrap();
+    assert!(stub.contains("`.claude/skills/beta/SKILL.md`"), "{stub}");
+}
+
+#[test]
+fn copia_fora_das_fontes_e_reprovada() {
+    let p = Projeto::novo();
+    p.config(r#"{"catalogo": {"fontes": ["dotcontext"]}}"#);
+    escrever(&p.raiz().join(".claude/skills/alfa/SKILL.md"), "x");
+    let (codigo, saida) = p.rodar(&["validar"]);
+    assert_eq!(codigo, 1);
+    assert!(saida.contains("cópia da biblioteca"), "{saida}");
+}
+
+#[test]
+fn projeto_sem_regras_e_avisado() {
+    let p = Projeto::novo();
+    let (_, saida) = p.rodar(&["validar"]);
+    assert!(saida.contains("aviso: regras do projeto vazias"), "{saida}");
+    escrever(&p.raiz().join(".claude/roteador/regras.md"), "não faça X\n");
+    let (_, saida) = p.rodar(&["validar"]);
+    assert!(!saida.contains("regras do projeto vazias"), "{saida}");
+}
+
+#[test]
+fn opcao_errada_nao_grava_nada() {
+    let p = Projeto::novo();
+    p.config(r#"{"catalogo": {"fontes": ["dotcontext"], "com_stub": ["alfa"]}}"#);
+    let (codigo, _) = p.rodar(&["stubs", "--chek"]);
+    assert_eq!(codigo, 2);
+    assert!(!p.raiz().join(".claude/commands").exists());
+    let (codigo, _) = p.rodar(&["validar", "--teto-payload=1"]);
+    assert_eq!(codigo, 1, "a forma com `=` também vale");
 }

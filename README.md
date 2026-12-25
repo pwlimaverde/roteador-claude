@@ -11,16 +11,13 @@ mensagem, uma chamada ao classificador (TypeSafe/Jev) decide nível, modelo,
 especialista, skill e a tarefa (`T-AAAAMMDD-NNNN`); depois de um limite de uso, a
 continuidade retoma a sessão no ponto certo.
 
-Nenhuma parte do produto é Python: o plugin, os ganchos, a instalação, a troca dos
-ganchos e as ferramentas de desenvolvimento são todos Rust.
-
 | Caminho | Papel |
 |---|---|
 | `.claude-plugin/` | Manifesto (`userConfig.chave_classificador`, sensível) e marketplace de um plugin só |
-| `hooks/hooks.json` | Todos os eventos chamam `${CLAUDE_PLUGIN_ROOT}/bin/roteador hook` |
+| `hooks/` | `hooks.json` registra os eventos; todos passam por `roteador.sh`, que confere se o binário roda e lhe entrega o evento |
 | `bin/roteador` (`.exe` no Windows) | Binário do motor, copiado de `rust/target/release/` após o build. Não é versionado (`.gitignore`) |
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
-| `rust/cli/` | Binário `roteador`: `hook`, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `biblioteca validar`, `biblioteca stubs`, `versao` |
+| `rust/cli/` | Binário `roteador`: `hook`, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `stubs`, `versao` |
 | `rust/ferramentas/` | Binário `roteador-ferramentas` (só desenvolvimento): `corpus conferir|gravar`, `medir`, `troca --status|--reverter` |
 | `commands/`, `skills/roteador-uso/` | `/roteador`, `/tarefas` e a skill de uso do coordenador |
 | `modelos/` | `config.json` (esquema v2) e `regras.md` (template vazio, copiado pelo `instalar`) |
@@ -43,9 +40,13 @@ claude plugin install roteador@roteador-claude --scope project
 bin/roteador instalar --projeto . [--agendador systemd|cron|schtasks [--aplicar]]
 ```
 
-Sem `bin/roteador`, os ganchos saem sem erro e avisam no stderr como gerar o binário.
+Sem um `bin/roteador` que rode na máquina, os ganchos saem sem erro e o início da sessão
+mostra um aviso com o comando para gerá-lo.
 A distribuição do binário por release (um artefato por plataforma) ainda não existe: o CI
 gera os artefatos, mas nenhum job publica release. Até lá, o binário vem do build local.
+
+As regras injetadas nas sessões são as de `.claude/roteador/regras.md`, que nasce vazio: escreva-o
+e confira com `bin/roteador validar`, que avisa quando o projeto está sem regras.
 
 O estado do projeto fica em `.claude/roteador/` (só `config.json` e `regras.md` vão
 para o git) e o da continuidade em `~/.claude/roteador-continuidade/`. Depois de
@@ -86,12 +87,9 @@ Versão 0.5.0 (não lançada). Para clonar e continuar em outra máquina:
 `docs/CLONAR-E-CONTINUAR.md`. Progresso em `docs/checklist.md`, decisões em
 `docs/decisoes.md` e mudanças em `CHANGELOG.md`.
 
-- Motor, ganchos, instalação, troca e ferramentas em Rust. O Python foi removido nesta
-  versão; a versão anterior (com Python) está no histórico do git.
 - Pendente: publicação do binário por release (ver Instalação).
-- VPS: a troca dos ganchos foi aplicada em 2026-12-24 (`docs/migracao-vps.md`). A
-  continuidade e a linha de status do monorepo ainda chamam a versão Python da máquina
-  e só passam para o binário depois da aprovação do M5.6.
+- VPS: o plugin atende as sessões do monorepo desde 2026-12-24. O timer da continuidade ainda
+  usa o script antigo do monorepo até o M5.6 (`docs/migracao-vps.md`).
 - Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).
 
 ## Fluxo de trabalho
@@ -108,17 +106,15 @@ Versão 0.5.0 (não lançada). Para clonar e continuar em outra máquina:
 
 | Item | Motivo |
 |---|---|
-| `guardrails.py` e seus testes | Regras de produção do Smart Core (tag `vX.Y.Z`, `deploy-prod`, prod do compose). Não roteiam nada; são do monorepo |
-| Vigia (`/usr/local/lib/smartcore-vigia/vigia.py`) | Serviço da máquina (VPS), não do roteador |
+| Guardrails de produção | Regras de produção do Smart Core (tag `vX.Y.Z`, `deploy-prod`, prod do compose). Não roteiam nada; são do monorepo |
+| Vigia | Serviço da máquina (VPS), não do roteador |
 | `.claude/roteador/decisoes.jsonl`, `status.txt`, `modo`, `catalogo.json`, `execucao/` | Dados de execução e cache da máquina (ignorados pelo git) |
 | `~/.claude/roteador-continuidade/` | Estado da máquina |
-| Stubs gerados das skills (`.claude/commands/*.md`) | Saída do gerador (`biblioteca stubs`), específica do catálogo do monorepo |
+| Stubs gerados das skills (`.claude/commands/*.md`) | Saída do gerador (`roteador stubs`), específica do catálogo do monorepo |
 | Calibração do classificador (`avaliar`) | Depende de rede e da chave; ainda não portada |
 
 ## Histórico
 
 Extraído em 2026-12-24 a pedido do dono, para desenvolver o plano 49 fora do
-monorepo. Os pontos que prendiam o código ao layout do monorepo (caminhos de skills,
-pipeline do Smart Core, textos com `.claude/hooks/execucao.py`) foram resolvidos na
-versão 0.5.0 e não existem mais no código. A lista detalhada, com linhas da versão
-anterior, está no histórico do git.
+monorepo. Os registros da extração e do porte estão em `docs/historico/`. O comando `execucao`
+ainda segue o pipeline do projeto de origem (nomes de workflow, `dev` e tags `beta`).

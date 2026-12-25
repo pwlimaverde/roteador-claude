@@ -1,7 +1,7 @@
 //! Identidade de tarefa (`T-AAAAMMDD-NNNN`): índice, estados e subagentes.
 //!
-//! Port de `hooks/tarefas.py`: mesmos arquivos (`indice.json` e `<T-id>.json` na pasta de
-//! tarefas), mesma trava (`indice.lock`, 3 s) e gravação atômica. O pedido e o título
+//! Arquivos (`indice.json` e `<T-id>.json` na pasta de
+//! tarefas), trava (`indice.lock`, 3 s) e gravação atômica. O pedido e o título
 //! passam por `mascarar`.
 
 use crate::armazem::{gravar_json, ler_json, travar};
@@ -22,7 +22,7 @@ const LIMITE_RESUMO_SUBAGENTE: usize = 500;
 const HISTORICO_MAX: usize = 50;
 const SUBAGENTES_MAX: usize = 20;
 
-/// Erro de valor (o `ValueError` do Python): transição inválida, ID ou estado desconhecido.
+/// Erro de valor: transição inválida, ID ou estado desconhecido.
 pub fn erro_valor(texto: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, texto)
 }
@@ -206,7 +206,7 @@ pub fn transicionar(
         if !pode_transicionar(de.as_str(), destino) {
             return Err(erro_valor(format!(
                 "transição inválida: {} → {estado}",
-                texto_py(&de)
+                texto_simples(&de)
             )));
         }
         if de.as_str() != Some(estado) {
@@ -217,11 +217,11 @@ pub fn transicionar(
     })
 }
 
-/// `str(valor)` do Python para o texto de erro.
-fn texto_py(v: &Value) -> String {
+/// Valor como texto, para a mensagem de erro.
+fn texto_simples(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
-        Value::Null => "None".into(),
+        Value::Null => "nenhum".into(),
         outro => outro.to_string(),
     }
 }

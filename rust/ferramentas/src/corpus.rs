@@ -87,6 +87,11 @@ pub fn raiz() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn repositorio() -> &'static str {
+    static RAIZ: OnceLock<String> = OnceLock::new();
+    RAIZ.get_or_init(|| raiz().display().to_string())
+}
+
 /// Data do ID da tarefa (`T-AAAAMMDD-NNNN`). `None` só se a expressão fixa não compilar.
 fn re_data_tarefa() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
@@ -302,7 +307,7 @@ fn ler_json(caminho: &Path) -> Option<Value> {
         .and_then(|t| serde_json::from_str(&t).ok())
 }
 
-/// Truthiness de Python: o que `if valor:` aceita.
+/// Valor preenchido? (nulo, falso, zero e vazio não contam)
 fn verdadeiro(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -446,6 +451,8 @@ pub fn normalizar(valor: &Value, base: Option<&str>, binario: &str) -> Value {
         if !binario.is_empty() {
             s = s.replace(binario, "<bin>");
         }
+        // O catálogo sintético mora no repositório: o caminho dele muda de máquina para máquina.
+        s = s.replace(repositorio(), "<repo>");
         match re_data_tarefa() {
             Some(re) => re.replace_all(&s, "T-<dia>-$1").into_owned(),
             None => s,

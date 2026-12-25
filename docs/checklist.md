@@ -1,5 +1,8 @@
 # Check-list do desenvolvimento (plano 49)
 
+> Registro de decisões e etapas passadas. Trechos que citam o motor antigo (`python/`, `*.py`,
+> `instalar/`) valem como histórico: ele foi removido na 0.5.0. O que vale hoje está no `README.md`.
+
 Fonte: `docs/planejamento/49-plano-roteador-modular.md`. Cada caixa fecha com o SHA
 do commit que a entrega (`- [x] ... (abc1234)`). Decisões tomadas onde o plano é
 omisso ou está errado: `docs/decisoes.md`.
@@ -48,7 +51,7 @@ mostra opus ≤ 45% no corpus registrado sem rebaixar `dificil` conhecido; conte
 - [x] 2.2 Avaliação offline (`avaliar_roteador.py --gravado`) sobre o corpus registrado, sem Jev (d8cc1f9)
 - [x] 2.3 (defeito 6) Regras do dono no `SessionStart` (todas as `source`), lembrete de uma linha por mensagem; `REGRA_COORDENADOR` segue por mensagem no `on`; atrás de `regras.no_inicio` (d8cc1f9)
 - [x] 2.4 (10, 12, N4, N6) `sessoes/<sid>.json` com última decisão com nível perguntado; modo `skills` não grava `nivel_final`; `--cli status-linha` por sessão; `decisoes.jsonl` só auditoria com rotação sob trava (N8) (d8cc1f9)
-- [x] 2.5 (defeito 11) Caminho único dos ganchos: documentado e preparado no script de troca (aplicação pendente de aprovação) (documentado em docs/ganchos-registrados.md; script na migração)
+- [x] 2.5 (defeito 11) Caminho único dos ganchos: documentado e preparado no script de troca (aplicação pendente de aprovação) (documentado em docs/historico/ganchos-registrados.md; script na migração)
 - [x] 2.6 (defeito 9) `skills_manuais` → `skills_com_stub` + `skills_fora_do_classificador`; validador acusa a chave antiga (d8cc1f9)
 - [x] 2.7 (N7) `intervalo_min` lido do `config.json` local; modelo com 5 (VPS) e 15 (Windows) (d8cc1f9; aplicação no VPS na migração)
 - [x] Testes do aceite (executor falso paralelo, tamanho do contexto, status por sessão, distribuição de níveis) (hooks/test_fase2.py, d8cc1f9)
@@ -132,7 +135,7 @@ Aceite: instalação do zero num diretório temporário fora do repositório, co
 instalação, e uma tarefa roteada e retomada (simulada, sem Jev).
 
 - [x] Simulação em `mktemp -d` (projeto sem dotcontext, catálogo só de `.claude/`), script reprodutível `ferramentas/simular_segundo_projeto.sh`, `SIMULAÇÃO OK` com o motor Python e com o binário Rust (9d580fa, 5c344d4)
-- [x] Registro do resultado em `docs/simulacao-segundo-projeto.md` (d38b5d8, 5c344d4)
+- [x] Registro do resultado em `docs/historico/simulacao-segundo-projeto.md` (d38b5d8, 5c344d4)
 - [x] Simulação no CI (job `plugin`)
 - [x] Revisão `code-review` (7 achados: 3 importantes, 4 menores) e correção de todos (5c344d4)
 - [x] Merge na `dev` (d17c4b4)

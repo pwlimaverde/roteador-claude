@@ -11,10 +11,15 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
 - `corpus/avaliar_casos.json` movido de `hooks/` para `corpus/` (dado da calibração, ainda sem ferramenta).
 
 ### Alterado
-- Ganchos chamam só `${CLAUDE_PLUGIN_ROOT}/bin/roteador`; sem o binário, saem com código 0 e avisam no stderr.
+- Ganchos passam por `hooks/roteador.sh`, que confere se o binário roda na máquina. Sem ele, saem com
+  código 0 e o início da sessão mostra o aviso ao usuário (`systemMessage`; o stderr não aparecia).
 - A regra pessoal do dono saiu do código: vem só de `regras.md` do projeto. O template `modelos/regras.md` está vazio.
 - Textos injetados e mensagens não citam mais caminhos do monorepo nem `execucao.py`.
-- `roteador execucao` e a mensagem de uso usam o nome do comando real.
+- `/roteador` e `/tarefas` chamam `roteador` pelo `PATH`, onde o Claude Code põe o `bin/` do plugin.
+- Códigos de erro nos registros em português (`tempo_esgotado`, `rede_json_invalido`), no lugar dos nomes
+  de exceção do motor antigo.
+- `validar` e `stubs` seguem todas as fontes do catálogo; saiu a chave `catalogo.pasta`.
+- Registros datados movidos para `docs/historico/`; guias em uso reescritos.
 - CI só em Rust: formatação, clippy com avisos como erro, testes, corpus com o binário de release,
   kill switch, validação do plugin e binários para Linux (musl) e Windows.
 
@@ -22,11 +27,14 @@ plano 49 (uma por fase entregue). Ainda não há tag publicada.
 - `roteador validar` e `roteador stubs` (biblioteca de skills), em Rust.
 - Crate `ferramentas` (`roteador-ferramentas`): `corpus conferir|gravar`, `medir` e `troca --status|--reverter`.
 - Raiz do plugin explícita: `CLAUDE_PLUGIN_ROOT`, depois `ROTEADOR_PLUGIN`.
-- Testes de integração: corpus, biblioteca de skills e simulação do segundo projeto.
+- `roteador execucao --projeto <pasta>`: o comando injetado nas sessões funciona de qualquer pasta.
+- `validar` avisa quando o projeto está sem regras.
+- Testes de integração: corpus, biblioteca de skills, segundo projeto, execução e lançador dos ganchos.
 
 ### Corrigido
 - Corpus: as chaves do `esperado` com a data real faziam o teste falhar na virada do dia.
 - `validar` e `stubs` aceitavam configuração inválida como se fosse vazia; agora reportam o erro e saem com 1.
+- Projeto só com `regras.md`, sem `config.json`, ficava sem regras em silêncio (lia o modelo vazio do plugin).
 
 ### Acrescentado
 - Motor em Rust (`rust/`): crate `nucleo` (política, máscara, retorno interno, tarefas,

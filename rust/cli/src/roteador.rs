@@ -1,6 +1,6 @@
 //! Roteador de modelo + seletor de skill (gancho `UserPromptSubmit`).
 //!
-//! Port de `hooks/roteador.py`: mesmos textos injetados, mesma linha em
+//! Monta os textos injetados e grava a linha em
 //! `<estado>/decisoes.jsonl` (girada sob trava), mesmo `status.txt`, mesmo estado por
 //! sessão em `<estado>/sessoes/<sid>.json` (trava `sessoes.lock`, 2 s) e as mesmas
 //! tarefas. A política e a escolha de tarefa vêm do núcleo.
@@ -9,20 +9,20 @@ use crate::armazem::{
     acrescentar_jsonl, gravar_json, gravar_json_recuo, ler_json, nome_do_erro, travar,
 };
 use crate::caminhos::{maquina, rotulo_maquina, Caminhos};
+use crate::catalogo::CatalogoArquivos;
 use crate::classificador::{self, Erro as ErroCls};
 use crate::relogio::agora;
 use crate::{catalogo, execucao, status, tarefas};
 use regex::Regex;
 use roteador_nucleo::config::{self as nucleo_config, extensao_ativa, fontes_catalogo};
 use roteador_nucleo::interno::{MARCA_CONTINUIDADE, PREFIXOS_RETORNO_INTERNO};
-use roteador_nucleo::json::{campo, numero, objeto, texto_py, verdadeiro};
+use roteador_nucleo::json::{campo, numero, objeto, objeto_mut, texto_simples, verdadeiro};
 use roteador_nucleo::mascarar::mascarar;
 use roteador_nucleo::politica::{self, ORDEM};
 use roteador_nucleo::tarefas::{self as nucleo_tarefas, valido, Motivo};
 use roteador_nucleo::tempo::{escrever_iso, ler_iso};
 use roteador_nucleo::texto::{espaco, fatiar, primeira_palavra, splitlines, strip};
 use serde_json::{json, Map, Value};
-use std::env;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -52,29 +52,54 @@ for código, responda com um resumo do que mudou, arquivos e pendências. Se um 
 não entregar após 2 cobranças, redespache no sonnet e avise. Se ele parar por limite de \
 sessão da API, avise e retome com SendMessage depois.";
 
-const DELEGUE_LONGO: &str = "Passe a \
+// Sem a inicial: cada uso completa com "P" (início de frase) ou "p" (meio).
+const DELEGUE_LONGO: &str = "asse a \
 mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) e o contexto necessário \
-(arquivos citados, decisões recentes e as regras do projeto no início da sessão).";
+(arquivos citados, decisões recentes e as regras do projeto)";
 
 pub const SKILL_ENTREGA: &str = "entrega-continua";
 
-/// Pasta das skills da biblioteca, relativa à raiz do projeto (`catalogo.pasta`).
-pub fn pasta_skills(config: &Value) -> String {
-    let pasta = campo(campo(config, "catalogo"), "pasta")
-        .as_str()
-        .filter(|p| !p.is_empty())
-        .unwrap_or(".context/skills");
-    pasta.trim_end_matches('/').to_string()
+/// Pastas de skills das fontes ativas, na ordem de precedência (preenchidas ao carregar a
+/// configuração): (como aparece no texto, caminho completo).
+fn locais_skills(config: &Value) -> Vec<(String, PathBuf)> {
+    campo(config, "locais_skills")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| Some((l.get(0)?.as_str()?.into(), l.get(1)?.as_str()?.into())))
+        .collect()
 }
 
-/// Comando que o texto injetado manda rodar: o binário que está executando, com `execucao`.
-pub fn comando_execucao() -> String {
-    static CMD: OnceLock<String> = OnceLock::new();
-    CMD.get_or_init(|| match env::current_exe() {
-        Ok(p) => format!("\"{}\" execucao", p.display()),
-        Err(_) => "roteador execucao".into(),
-    })
-    .clone()
+/// Pasta (relativa ao projeto) de onde a skill `slug` vem: a primeira fonte que a tem.
+pub fn pasta_da_skill(config: &Value, slug: &str) -> String {
+    let locais = locais_skills(config);
+    locais
+        .iter()
+        .find(|(_, p)| p.join(slug).join("SKILL.md").is_file())
+        .or(locais.first())
+        .map(|(rel, _)| rel.clone())
+        .unwrap_or_else(|| ".claude/skills".into())
+}
+
+/// Onde procurar uma skill qualquer: `` `<pasta>/<slug>/SKILL.md` `` de cada fonte ativa.
+pub fn onde_ficam_as_skills(config: &Value) -> String {
+    let locais = locais_skills(config);
+    let pastas: Vec<String> = locais
+        .iter()
+        .filter(|(_, p)| p.is_dir())
+        .map(|(rel, _)| format!("`{rel}/<slug>/SKILL.md`"))
+        .collect();
+    if pastas.is_empty() {
+        return format!("`{}/<slug>/SKILL.md`", pasta_da_skill(config, ""));
+    }
+    pastas.join(" ou ")
+}
+
+/// Comando do estado da execução, com o projeto explícito (preenchido ao carregar a configuração).
+fn comando_execucao(config: &Value) -> &str {
+    campo(config, "comando_execucao")
+        .as_str()
+        .unwrap_or("roteador execucao")
 }
 
 /// Regras do projeto (`regras.md`) já carregadas na configuração.
@@ -87,27 +112,26 @@ fn texto_das_regras(config: &Value) -> String {
 
 pub fn regra_delegacao(config: &Value) -> String {
     format!(
-        "[delegação] Ao delegar: {DELEGUE_LONGO} e a linha `tarefa: T-…` da decisão, que o subagente \
-usa em `{exec} iniciar --tarefa T-…`. Skills citadas por uma skill ficam em `{pasta}/<slug>/SKILL.md`. \
+        "[delegação] Ao delegar: p{DELEGUE_LONGO} e a linha `tarefa: T-…` da decisão, que o subagente \
+usa em `{exec} iniciar --tarefa T-…`. Skills citadas por uma skill ficam em {pasta}. \
 Continuação: se já houver subagente da tarefa, continue com SendMessage em vez de abrir outro. \
 {AO_FINAL}",
-        exec = comando_execucao(),
-        pasta = pasta_skills(config),
+        exec = comando_execucao(config),
+        pasta = onde_ficam_as_skills(config),
     )
 }
 
 pub fn regra_entrega_inicio(config: &Value) -> String {
-    let _ = config;
     format!(
         "[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo \
-`on`, o subagente) segue o pipeline da skill até o fim, sem paradas manuais, com o estado de cada \
-passo em `{}`.",
-        comando_execucao()
+`on`, o subagente) segue o pipeline até onde a skill manda, sem outras paradas manuais e respeitando \
+as aprovações humanas que a skill e as regras do projeto exigem, com o estado de cada passo em `{}`.",
+        comando_execucao(config)
     )
 }
 
-pub fn instrucao_retomada() -> String {
-    let exec = comando_execucao();
+pub fn instrucao_retomada(config: &Value) -> String {
+    let exec = comando_execucao(config);
     format!(
         "[retomada] Esta mensagem é a retomada automática depois de um limite de uso, não um \
 pedido novo. Continue a tarefa da decisão acima: retome o subagente existente com \
@@ -122,7 +146,7 @@ pub fn linha_curta(config: &Value, skill: &str) -> String {
     format!(
         "[entrega contínua] Código: siga também `{}/{skill}/SKILL.md` \
          (no modo `on`, repasse ao subagente).",
-        pasta_skills(config)
+        pasta_da_skill(config, skill)
     )
 }
 
@@ -130,9 +154,10 @@ pub fn linha_completa(config: &Value, skill: &str) -> String {
     format!(
         "[entrega contínua] Mudança de código: quem executa (no modo `on`, o subagente: repasse esta \
          linha) segue também `{}/{skill}/SKILL.md` \
-         (pipeline da skill até o fim, sem paradas manuais; estado de cada passo em `{}`).",
-        pasta_skills(config),
-        comando_execucao()
+         (pipeline até onde a skill manda, sem outras paradas manuais e respeitando as aprovações humanas \
+         exigidas; estado de cada passo em `{}`).",
+        pasta_da_skill(config, skill),
+        comando_execucao(config)
     )
 }
 
@@ -171,7 +196,7 @@ const CAMPOS_SO_DO_MODO_ON: [&str; 10] = [
     "especialista_confianca",
 ];
 
-/// Erro que derruba o tratamento da mensagem (o `except Exception` do gancho Python).
+/// Erro que derruba o tratamento da mensagem.
 #[derive(Debug)]
 pub struct Interno(pub &'static str);
 
@@ -189,20 +214,28 @@ pub fn carregar_config(c: &Caminhos) -> Result<Value, Interno> {
         .clone()
         .unwrap_or_else(|| c.home.join("roteador.config.json"));
     let texto = fs::read(&arquivo)?;
-    let texto = String::from_utf8(texto).map_err(|_| Interno("UnicodeDecodeError"))?;
-    let mut dados: Value = serde_json::from_str(&texto).map_err(|_| Interno("JSONDecodeError"))?;
+    let texto = String::from_utf8(texto).map_err(|_| Interno("texto_invalido"))?;
+    let mut dados: Value = serde_json::from_str(&texto).map_err(|_| Interno("json_invalido"))?;
     let eh_v2 = arquivo.file_name().and_then(|n| n.to_str()) == Some("config.json");
     if !dados.is_object() {
-        // `dados.get` numa lista: AttributeError no Python.
-        return Err(Interno("AttributeError"));
+        // A configuração precisa ser um objeto.
+        return Err(Interno("formato_inesperado"));
     }
     if nucleo_config::versao(&dados) < nucleo_config::VERSAO_ATUAL && eh_v2 {
         dados = migrar_config_no_arquivo(&arquivo, &dados);
     }
-    let mut config = nucleo_config::normalizar(&dados).map_err(|_| Interno("ConfigInvalida"))?;
+    let mut config = nucleo_config::normalizar(&dados).map_err(|_| Interno("config_invalida"))?;
     let texto = texto_regras(c, &config);
-    if let Some(regras) = config.get_mut("regras").and_then(Value::as_object_mut) {
-        regras.insert("texto".into(), json!(texto));
+    let fontes = CatalogoArquivos::novo(&fontes_catalogo(&config), &c.catalogo, &c.raiz);
+    let locais: Vec<Value> = fontes
+        .pastas_de_skills()
+        .iter()
+        .map(|p| json!([c.relativa(p), p.to_string_lossy()]))
+        .collect();
+    if let Some(interna) = config.as_object_mut() {
+        objeto_mut(interna, "regras").insert("texto".into(), json!(texto));
+        interna.insert("locais_skills".into(), Value::Array(locais));
+        interna.insert("comando_execucao".into(), json!(c.comando_execucao()));
     }
     Ok(config)
 }
@@ -235,29 +268,31 @@ pub fn regras_no_inicio(config: &Value) -> bool {
     verdadeiro(campo(campo(config, "regras"), "no_inicio"))
 }
 
-/// Texto de `regras.md` (extensão `regras_projeto`); vazio se não houver arquivo.
+/// Texto das regras do projeto (extensão `regras_projeto`): o `regras.arquivo` da configuração
+/// (relativo a ela) e, se ele faltar ou estiver vazio, `regras.md` na pasta de estado. A segunda
+/// opção atende o projeto com configuração anterior à chave e o projeto sem configuração, que lê
+/// o modelo do plugin (regras vazias): os dois ficariam sem regras em silêncio.
 fn texto_regras(c: &Caminhos, config: &Value) -> String {
     if !extensao_ativa(config, "regras_projeto") {
         return String::new();
     }
-    if let Some(nome) = campo(campo(config, "regras"), "arquivo")
+    let da_config = campo(campo(config, "regras"), "arquivo")
         .as_str()
         .filter(|n| !n.is_empty())
-    {
-        let base = c
-            .config
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| c.home.clone());
-        if let Ok(texto) = fs::read_to_string(base.join(nome)) {
-            let texto = strip(&texto);
-            if !texto.is_empty() {
-                return texto.to_string();
-            }
-        }
-    }
-    String::new()
+        .map(|nome| {
+            c.config
+                .as_ref()
+                .and_then(|p| p.parent())
+                .unwrap_or(&c.home)
+                .join(nome)
+        });
+    da_config
+        .into_iter()
+        .chain([c.estado.join("regras.md")])
+        .filter_map(|arquivo| fs::read_to_string(arquivo).ok())
+        .map(|texto| strip(&texto).to_string())
+        .find(|texto| !texto.is_empty())
+        .unwrap_or_default()
 }
 
 pub fn regras_de_inicio(config: &Value, modo: &str) -> String {
@@ -279,8 +314,7 @@ pub fn regras_de_inicio(config: &Value, modo: &str) -> String {
 
 /// Regras para o `SessionStart` (chamado pela continuidade); marca a sessão.
 pub fn regras_para_sessao(c: &Caminhos, sid: &str, source: &Value) -> String {
-    // Erro de configuração no Python vira exceção no gancho da continuidade (evento perdido);
-    // aqui o efeito visível é o mesmo para o contexto: nada de regras.
+    // Configuração inválida: nada de regras; `roteador validar` mostra o motivo.
     let Ok(config) = carregar_config(c) else {
         return String::new();
     };
@@ -519,7 +553,7 @@ fn ler_atalhos(
     if let Some(niveis) = campo(config, "niveis").as_object() {
         for (k, v) in niveis {
             // `{v["atalho"]: k}`: o último nível com o mesmo atalho vence.
-            let atalho = texto_py(campo(v, "atalho"));
+            let atalho = texto_simples(campo(v, "atalho"));
             por_atalho.retain(|(a, _)| a != &atalho);
             por_atalho.push((atalho, k.clone()));
         }
@@ -572,7 +606,7 @@ fn ler_atalho_tarefa(c: &Caminhos, texto: &str) -> (String, Option<String>) {
 }
 
 /// Stub de skill expandido: `<!-- stub-skill:<nome> -->` no início, depois de outros
-/// comentários HTML (o `RE_STUB_SKILL` do Python, sem lookahead).
+/// comentários HTML.
 fn stub_skill(texto: &str) -> Option<String> {
     let mut resto = texto.trim_start_matches(espaco);
     loop {
@@ -603,7 +637,7 @@ fn criterios_choice(itens: &Map<String, Value>, limite: usize) -> Value {
     let mut m = Map::new();
     for (nome, desc) in itens {
         let texto = match desc {
-            v if verdadeiro(v) => texto_py(v),
+            v if verdadeiro(v) => texto_simples(v),
             _ => nome.clone(),
         };
         m.insert(nome.clone(), json!(fatiar(&texto, limite)));
@@ -668,16 +702,16 @@ fn montar_perguntas(
     if !abertas.is_empty() {
         let mut criterios = Map::new();
         for a in abertas {
-            let id = texto_py(campo(a, "id"));
+            let id = texto_simples(campo(a, "id"));
             let titulo = match campo(a, "titulo") {
-                v if verdadeiro(v) => texto_py(v),
+                v if verdadeiro(v) => texto_simples(v),
                 _ => String::new(),
             };
             let pedido = tarefas::ler(&c.tarefas, &id)
                 .map(|t| match campo(&t, "pedido") {
                     Value::String(s) => s.clone(),
                     Value::Null => String::new(),
-                    outro => texto_py(outro),
+                    outro => texto_simples(outro),
                 })
                 .unwrap_or_default();
             criterios.insert(id, json!(format!("{titulo} — {}", fatiar(&pedido, 300))));
@@ -714,7 +748,7 @@ fn regra(config: &Value) -> String {
 }
 
 fn s(d: &Map<String, Value>, chave: &str) -> String {
-    texto_py(d.get(chave).unwrap_or(&Value::Null))
+    texto_simples(d.get(chave).unwrap_or(&Value::Null))
 }
 
 fn v<'a>(d: &'a Map<String, Value>, chave: &str) -> &'a Value {
@@ -732,15 +766,17 @@ fn contexto_para_claude(
         .filter(|x| !x.is_empty())
         .map(str::to_string);
     let skill = skill.or_else(|| verdadeiro(v(d, "skill")).then(|| s(d, "skill")));
-    let pasta = pasta_skills(config);
-    let caminho = skill.as_ref().map(|k| format!("{pasta}/{k}/SKILL.md"));
+    let onde = onde_ficam_as_skills(config);
+    let caminho = skill
+        .as_ref()
+        .map(|k| format!("{}/{k}/SKILL.md", pasta_da_skill(config, k)));
     let mut regra_txt = regra(config);
     if modo == "skills" {
         if verdadeiro(v(d, "tarefa_id")) {
             let t = s(d, "tarefa_id");
             regra_txt = format!(
                 "[tarefa] {t} (use `--tarefa {t}` em `{}` `iniciar`).\n{regra_txt}",
-                comando_execucao()
+                comando_execucao(config)
             );
         }
         let Some(skill) = skill else {
@@ -754,7 +790,7 @@ fn contexto_para_claude(
         }
         return format!(
             "[seletor de skill] Skill indicada: `{skill}`. Leia e siga `{}` antes de \
-             responder. Skills citadas por ela ficam em `{pasta}/<slug>/SKILL.md`.\n{regra_txt}",
+             responder. Skills citadas por ela ficam em {onde}.\n{regra_txt}",
             caminho.unwrap_or_default()
         );
     }
@@ -811,21 +847,21 @@ fn contexto_para_claude(
         return linhas.join("\n");
     }
     linhas.push(format!(
-        "Delegue ao subagente `{}` com `model: {}`. {DELEGUE_LONGO}",
+        "Delegue ao subagente `{}` com `model: {}`. P{DELEGUE_LONGO}.",
         s(d, "especialista"),
         s(d, "modelo")
     ));
     if let Some(c) = &caminho {
         linhas.push(format!(
             "Instrua o subagente a ler e seguir `{c}` antes de começar; skills citadas por \
-             ela ficam em `{pasta}/<slug>/SKILL.md`."
+             ela ficam em {onde}."
         ));
     }
     if verdadeiro(v(d, "tarefa_id")) {
         linhas.push(format!(
             "Repasse ao subagente `tarefa: {}` (ele usa em `{} iniciar --tarefa`).",
             s(d, "tarefa_id"),
-            comando_execucao()
+            comando_execucao(config)
         ));
     }
     if verdadeiro(v(d, "retomar")) {
@@ -863,7 +899,7 @@ fn modelo_do_nivel(config: &Value, nivel: &str) -> Result<Value, Interno> {
         .and_then(|n| n.get(nivel))
         .and_then(|n| n.get("modelo"))
         .cloned()
-        .ok_or(Interno("KeyError"))
+        .ok_or(Interno("chave_ausente"))
 }
 
 fn decisao_de_continuidade_base(
@@ -1029,10 +1065,10 @@ fn linha_tarefa_retomada(d: &Map<String, Value>) -> String {
             .iter()
             .map(|x| {
                 let tipo = match campo(x, "agent_type") {
-                    t if verdadeiro(t) => texto_py(t),
+                    t if verdadeiro(t) => texto_simples(t),
                     _ => "?".into(),
                 };
-                format!("`{}` ({tipo})", texto_py(campo(x, "agent_id")))
+                format!("`{}` ({tipo})", texto_simples(campo(x, "agent_id")))
             })
             .collect();
         let lista = lista.join(", ");
@@ -1054,7 +1090,7 @@ fn contexto_de_continuidade(modo: &str, d: &Map<String, Value>, config: &Value) 
     if modo == "on" {
         let mut partes = vec![
             contexto_para_claude("on", d, false, config),
-            instrucao_retomada(),
+            instrucao_retomada(config),
         ];
         if !tarefa.is_empty() {
             partes.push(tarefa);
@@ -1069,10 +1105,10 @@ fn contexto_de_continuidade(modo: &str, d: &Map<String, Value>, config: &Value) 
         let k = s(d, "skill");
         partes.push(format!(
             "[seletor de skill] Continue seguindo a skill `{k}` (`{}/{k}/SKILL.md`).",
-            pasta_skills(config)
+            pasta_da_skill(config, &k)
         ));
     }
-    partes.push(instrucao_retomada());
+    partes.push(instrucao_retomada(config));
     partes.push(regra(config));
     partes.join("\n")
 }
@@ -1092,7 +1128,7 @@ fn anexar_entrega_continua(
         campo(campo(config, "extensoes"), "entrega_continua"),
         "skill",
     ) {
-        k if verdadeiro(k) => texto_py(k),
+        k if verdadeiro(k) => texto_simples(k),
         _ => SKILL_ENTREGA.into(),
     };
     if !c
@@ -1195,7 +1231,10 @@ fn escolher_tarefa(
                 .is_some_and(|e| tarefas::FINAIS.contains(&e))
         })
     });
-    let ids: Vec<String> = abertas.iter().map(|a| texto_py(campo(a, "id"))).collect();
+    let ids: Vec<String> = abertas
+        .iter()
+        .map(|a| texto_simples(campo(a, "id")))
+        .collect();
     let resposta = respostas.get("tarefa").cloned().unwrap_or(Value::Null);
     let escolhida = campo(&resposta, "choice");
     let confianca = numero(campo(&resposta, "confidence"));
@@ -1239,7 +1278,7 @@ fn aplicar_tarefa(
     let sessao = (!sid.is_empty()).then_some(sid);
     let resultado = match &escolha.tarefa {
         Some(t) => {
-            let id = texto_py(campo(t, "id"));
+            let id = texto_simples(campo(t, "id"));
             tarefas::tocar(&c.tarefas, &id, sessao, Some(&decisao), "mensagem")
                 .map(|_| vec![("tarefa_id", json!(id))])
         }
@@ -1270,11 +1309,11 @@ fn aplicar_tarefa(
 fn skills_elegiveis(config: &Value, skills: &Map<String, Value>) -> Map<String, Value> {
     let prefixos: Vec<String> = campo(config, "skills_fora_do_jev_prefixos")
         .as_array()
-        .map(|l| l.iter().map(texto_py).collect())
+        .map(|l| l.iter().map(texto_simples).collect())
         .unwrap_or_default();
     let fora: Vec<String> = campo(config, "skills_fora_do_classificador")
         .as_array()
-        .map(|l| l.iter().map(texto_py).collect())
+        .map(|l| l.iter().map(texto_simples).collect())
         .unwrap_or_default();
     skills
         .iter()
@@ -1340,11 +1379,11 @@ pub fn processar(
 ) -> Result<(Map<String, Value>, String), Interno> {
     let modo = ler_modo(c, config);
     let prompt = match campo(entrada, "prompt") {
-        p if verdadeiro(p) => texto_py(p),
+        p if verdadeiro(p) => texto_simples(p),
         _ => String::new(),
     };
     let sid = match campo(entrada, "session_id") {
-        x if verdadeiro(x) => texto_py(x),
+        x if verdadeiro(x) => texto_simples(x),
         _ => String::new(),
     };
     let agora_s = agora();
@@ -1428,7 +1467,7 @@ pub fn processar(
             let sessao = (!sid.is_empty()).then_some(sid.as_str());
             tarefas::tocar(
                 &c.tarefas,
-                &texto_py(campo(t, "id")),
+                &texto_simples(campo(t, "id")),
                 sessao,
                 None,
                 "retomada",
@@ -1528,7 +1567,10 @@ pub fn processar(
     state.insert("mensagem".into(), json!(fatiar(&mascarar(&texto), 2000)));
     state.insert(
         "projeto".into(),
-        config.get("projeto").cloned().ok_or(Interno("KeyError"))?,
+        config
+            .get("projeto")
+            .cloned()
+            .ok_or(Interno("chave_ausente"))?,
     );
     if let Some(a) = anterior.as_ref().filter(|a| verdadeiro(a)) {
         let msg = match a.get("mensagem") {
@@ -1600,8 +1642,8 @@ pub fn processar(
                 .get("entregavel_texto")
                 .map(|r| match r {
                     Value::Object(_) => Ok(campo(r, "noul").clone()),
-                    Value::Null => Err(Interno("AttributeError")),
-                    _ => Err(Interno("AttributeError")),
+                    Value::Null => Err(Interno("formato_inesperado")),
+                    _ => Err(Interno("formato_inesperado")),
                 })
                 .transpose()?
                 .unwrap_or(Value::Null);
@@ -1668,8 +1710,8 @@ pub fn versao_plugin() -> Option<String> {
                 .join(".claude-plugin")
                 .join("plugin.json");
             ler_json(&m)
-                .map(|v| texto_py(campo(&v, "version")))
-                .map(|v| if v == "None" { String::new() } else { v })
+                .map(|v| texto_simples(campo(&v, "version")))
+                .map(|v| if v == "nenhum" { String::new() } else { v })
         })
         .filter(|v| !v.is_empty())
 }

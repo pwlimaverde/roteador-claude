@@ -1,4 +1,4 @@
-//! Simulação do segundo projeto (port de `ferramentas/simular_segundo_projeto.sh`):
+//! Simulação do segundo projeto:
 //! instala o roteador num projeto novo, sem dotcontext, roteia uma mensagem, retoma a mesma
 //! tarefa e confere o que é versionável. Tudo num diretório temporário, sem rede e com o
 //! classificador gravado.
@@ -271,4 +271,75 @@ fn segundo_projeto_instala_roteia_retoma_e_versiona_so_o_certo() {
         ],
         "versionáveis inesperados"
     );
+}
+
+#[test]
+fn skill_escolhida_aponta_para_um_arquivo_que_existe() {
+    let amb = preparar();
+    let (codigo, saida) = amb.cli(
+        &["instalar", "--projeto", &amb.proj.display().to_string()],
+        "",
+    );
+    assert_eq!(codigo, 0, "{saida}");
+    respostas(
+        &amb,
+        json!({"respostas": {
+            "nivel": {"choice": "rotina", "confidence": 0.9},
+            "risco": {"noul": 0.1},
+            "especialista": {"choice": "backend", "confidence": 0.9},
+            "skill": {"choice": "revisar-codigo", "confidence": 0.95,
+                      "probabilities": {"revisar-codigo": 0.95}},
+            "entregavel_texto": {"noul": 0.1},
+            "tarefa": {"choice": "nova", "confidence": 0.9}
+        }}),
+    );
+    for modo in ["skills", "on"] {
+        amb.cli(&["modo", modo], "");
+        let saida = amb.gancho(
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": modo,
+                                      "prompt": "revisa o diff antes do merge"}),
+        );
+        assert!(
+            saida.contains("`.claude/skills/revisar-codigo/SKILL.md`"),
+            "{modo}: {saida}"
+        );
+        assert!(!saida.contains(".context/"), "{modo}: {saida}");
+    }
+}
+
+#[test]
+fn configuracao_antiga_sem_a_chave_regras_ainda_recebe_as_regras() {
+    let amb = preparar();
+    let modelo = raiz_do_plugin().join("config/roteador.config.json");
+    let destino = amb.proj.join(".claude/roteador.config.json");
+    fs::copy(modelo, &destino).unwrap();
+    let mut config = ler_json(&destino);
+    config.as_object_mut().unwrap().remove("regras");
+    escrever(&destino, &config.to_string());
+    respostas(&amb, json!({"falha": "timeout"}));
+    let evento = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1",
+                        "prompt": "corrige o bug do login"});
+    escrever(
+        &amb.proj.join(".claude/roteador/regras.md"),
+        "[regra] nada de deploy de produção\n",
+    );
+    let saida = amb.gancho(evento);
+    assert!(saida.contains("nada de deploy de produção"), "{saida}");
+}
+
+/// Projeto só com `regras.md`, sem `config.json`: as regras valem mesmo com o modelo do plugin.
+#[test]
+fn regras_valem_sem_arquivo_de_configuracao() {
+    let temp = Temporario::novo("roteador-regras-").unwrap();
+    let proj = temp.0.join("projeto");
+    escrever(
+        &proj.join(".claude/roteador/regras.md"),
+        "[regra] só do projeto\n",
+    );
+    let amb = Ambiente { temp, proj };
+    let evento = json!({"hook_event_name": "SessionStart", "source": "startup",
+        "session_id": "s", "cwd": amb.proj.display().to_string()});
+    let (rc, saida) = amb.cli(&["hook"], &evento.to_string());
+    assert_eq!(rc, 0);
+    assert!(saida.contains("[regra] só do projeto"), "{saida}");
 }

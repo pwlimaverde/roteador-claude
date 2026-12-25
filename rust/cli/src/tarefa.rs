@@ -1,4 +1,4 @@
-//! `roteador tarefa listar|mostrar|fechar`: mesma saída de `roteador.py --cli tarefas`,
+//! `roteador tarefa listar|mostrar|fechar`: as tarefas na linha de comando,
 //! sobre a biblioteca de tarefas (`tarefas.rs`).
 
 use crate::armazem::texto_json;
@@ -29,8 +29,8 @@ fn linha(resumo: &Value, momento: i64) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or("—");
     let titulo = campo(resumo, "titulo").as_str().unwrap_or("");
-    let id = campo(resumo, "id").as_str().unwrap_or("None");
-    let estado = campo(resumo, "estado").as_str().unwrap_or("None");
+    let id = campo(resumo, "id").as_str().unwrap_or("nenhum");
+    let estado = campo(resumo, "estado").as_str().unwrap_or("nenhum");
     format!("{id} · {estado} · {especialista} · há {idade} · {titulo}")
 }
 

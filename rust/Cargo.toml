@@ -14,7 +14,7 @@ publish = false
 
 [workspace.dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
-# `preserve_order`: a ordem das chaves do JSON decide empates, como no `sorted` estável do Python.
+# `preserve_order`: a ordem das chaves do JSON decide empates.
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 regex = { version = "1.12.3", default-features = false, features = ["std", "unicode", "perf"] }
 thiserror = "2.0.18"

@@ -1,4 +1,4 @@
-//! Configuração: esquema v2, migração v1 → v2 e visão interna. Espelha `nucleo/config.py`.
+//! Configuração: esquema v2, migração v1 → v2 e visão interna.
 
 use serde_json::{json, Map, Value};
 use thiserror::Error;
@@ -33,7 +33,7 @@ pub enum ConfigInvalida {
     NaoObjeto,
 }
 
-/// `versao` (sem ela, 1), com a mesma tolerância do `int()` do Python.
+/// `versao` (sem ela, 1); aceita número, texto numérico e booleano.
 pub fn versao(config: &Value) -> i64 {
     match config.get("versao") {
         None | Some(Value::Null) => 1,

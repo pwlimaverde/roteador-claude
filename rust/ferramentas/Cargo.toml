@@ -1,5 +1,5 @@
 # Ferramentas de desenvolvimento do roteador (não vão para o plugin): corpus de contrato,
-# medição de partida e troca dos ganchos do VPS. Substituem os scripts Python antigos.
+# medição de partida e troca dos ganchos do VPS.
 [package]
 name = "roteador-ferramentas"
 version.workspace = true
@@ -13,6 +13,9 @@ regex.workspace = true
 serde.workspace = true
 clap.workspace = true
 jiff.workspace = true
+
+# Só a reversão da troca (Unix) confere sha256.
+[target.'cfg(unix)'.dependencies]
 sha2 = "0.11"
 
 [lints]

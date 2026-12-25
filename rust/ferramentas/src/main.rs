@@ -6,7 +6,9 @@
 //! troca --status | --reverter [PASTA] [--forcar] [--sem-timer] [--sem-recarregar] ...
 
 use clap::{Parser, Subcommand};
-use roteador_ferramentas::{corpus, medir, troca};
+#[cfg(unix)]
+use roteador_ferramentas::troca;
+use roteador_ferramentas::{corpus, medir};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -34,6 +36,7 @@ enum Comando {
         vezes: usize,
     },
     /// Reversão da troca dos ganchos do VPS (`--status` e `--reverter`).
+    #[cfg(unix)]
     Troca {
         #[arg(long)]
         status: bool,
@@ -111,6 +114,7 @@ fn executar(cli: Cli) -> Result<i32, String> {
             medir::comando(Path::new(&binario), vezes)?;
             Ok(0)
         }
+        #[cfg(unix)]
         Comando::Troca {
             status,
             reverter,

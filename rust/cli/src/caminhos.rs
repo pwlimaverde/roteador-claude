@@ -1,11 +1,11 @@
-//! Caminhos do projeto: os mesmos de `hooks/caminhos.py` + `python/entrada.py`
+//! Caminhos do projeto
 //! (variável de ambiente primeiro; sem ela, o layout do plugin a partir de
 //! `CLAUDE_PROJECT_DIR` ou da pasta atual).
 
 use std::env;
 use std::path::{Path, PathBuf};
 
-/// Como o `_env` de `hooks/caminhos.py`: valor sem espaços nas pontas e `~` expandido.
+/// Variável de ambiente como caminho: valor sem espaços nas pontas e `~` expandido.
 fn var(nome: &str) -> Option<PathBuf> {
     let valor = env::var(nome).ok()?;
     let valor = valor.trim();
@@ -55,7 +55,7 @@ pub struct Caminhos {
     pub claude_usuario: PathBuf,
 }
 
-/// Primeira pasta, de `pasta` para cima, que tem `.git` (o `_raiz_git` de `entrada.py`).
+/// Primeira pasta, de `pasta` para cima, que tem `.git`.
 fn raiz_git(pasta: &Path) -> Option<PathBuf> {
     pasta
         .ancestors()
@@ -63,8 +63,49 @@ fn raiz_git(pasta: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// Executável em uso. No Linux, um binário trocado durante a execução aparece com o sufixo
+/// ` (deleted)`: o caminho sem ele é o do binário novo, que é o que deve ser chamado depois.
+fn executavel() -> String {
+    env::current_exe()
+        .map(|p| {
+            let texto = exibir(&p);
+            texto
+                .strip_suffix(" (deleted)")
+                .map(str::to_string)
+                .unwrap_or(texto)
+        })
+        .unwrap_or_else(|_| "roteador".into())
+}
+
+/// Caminho para textos e comandos: sem o prefixo `\\?\` do Windows e, lá, com `/` (que o Git
+/// Bash e o PowerShell aceitam sem escape).
+fn exibir(p: &Path) -> String {
+    let texto = p.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        texto.trim_start_matches(r"\\?\").replace('\\', "/")
+    } else {
+        texto
+    }
+}
+
 impl Caminhos {
-    /// Variáveis que o `preparar_ambiente` do Python deixa no ambiente dos filhos
+    /// Comando que os textos injetados mandam rodar. Leva o projeto explícito porque o Bash do
+    /// Claude Code não recebe `CLAUDE_PROJECT_DIR`: sem isso, um `cd` ou um worktree leria e
+    /// gravaria o estado em outra pasta.
+    pub fn comando_execucao(&self) -> String {
+        format!(
+            "{} execucao --projeto {}",
+            crate::instalar::aspas_shell(&executavel()),
+            crate::instalar::aspas_shell(&exibir(&self.projeto))
+        )
+    }
+
+    /// Pasta como aparece nos textos: relativa à raiz do projeto quando está dentro dela.
+    pub fn relativa(&self, pasta: &Path) -> String {
+        exibir(pasta.strip_prefix(&self.raiz).unwrap_or(pasta))
+    }
+
+    /// Variáveis postas no ambiente dos filhos
     /// (`notificar_cmd`, `claude -p`, comandos do `execucao`): os caminhos resolvidos.
     pub fn ambiente_filho(&self) -> Vec<(String, String)> {
         let mut vars = vec![
@@ -128,9 +169,15 @@ pub fn raiz_plugin() -> Option<PathBuf> {
 }
 
 pub fn resolver() -> Caminhos {
-    // Mesmos padrões de `preparar_ambiente` (`python/entrada.py`): cada variável vale por
+    resolver_em(None)
+}
+
+/// Como `resolver`, com o projeto dado por quem chama (`execucao --projeto`).
+pub fn resolver_em(projeto: Option<PathBuf>) -> Caminhos {
+    // Cada variável vale por
     // si; o estado padrão é sempre `<projeto>/.claude/roteador`, mesmo com `ROTEADOR_HOME`.
-    let projeto = var("CLAUDE_PROJECT_DIR")
+    let projeto = projeto
+        .or_else(|| var("CLAUDE_PROJECT_DIR"))
         .or_else(|| env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let projeto = projeto.canonicalize().unwrap_or(projeto);

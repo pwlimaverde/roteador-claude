@@ -43,7 +43,7 @@ verificado** = não foi possível conferir.
 | Confiança da pasta `smart-agent-config` (exigida pela troca) | verificado (`--status` → `sim`) | `instalar/trocar-ganchos-vps.sh --status` |
 | Monorepo ainda com `CwdChanged` e `FileChanged` em `smart-agent-config/.claude/settings.json` | verificado | `grep -n 'CwdChanged\|FileChanged' /opt/smartcore/ops/smart-core-assistant-v2/smart-agent-config/.claude/settings.json` |
 | Motor e plugin na versão 0.5.0 | verificado | `python3 -I python/entrada.py versao` |
-| Porte do `hook` para Rust | pendente (D34, D41, D47) | `docs/plano-porte-hook-rust.md` |
+| Porte do `hook` para Rust | pendente (D34, D41, D47) | `docs/historico/plano-porte-hook-rust.md` |
 | Licença | ausente | `ls LICENSE*` não encontra nada |
 | Cópia do plano 49 no monorepo não rastreada | verificado | `git -C /opt/smartcore/ops/smart-core-assistant-v2 status --short smart-agent-config/doc_dev/planejamento/` |
 
@@ -120,7 +120,7 @@ Se estiver ativa, falta só conferir no app (pendência 1, verificação).
 - **Pré-requisito:** nenhum de configuração. **É desenvolvimento, não configuração por
   SSH**: pode ser feito numa sessão do próprio repositório (inclusive pela sessão remota
   `roteador-claude`), em `feature/*`, com paridade verde a cada passo.
-- **Passos:** seguir H1 a H7 de `docs/plano-porte-hook-rust.md` (estado da continuidade
+- **Passos:** seguir H1 a H7 de `docs/historico/plano-porte-hook-rust.md` (estado da continuidade
   → eventos de continuidade → subagentes → `SessionStart` → classificador com `ureq` →
   `UserPromptSubmit` → `execucao`/`verificar`/`instalar`). Builds Rust só com os limites
   da seção 7.
@@ -341,9 +341,9 @@ Se estiver ativa, falta só conferir no app (pendência 1, verificação).
 - `ops/claude-rc-roteador.service.example` — cópia da unit
 - `docs/decisoes.md` — D34, D41, D47, D-RC1, D-RC2, D-RC3
 - `docs/checklist.md` — estado de cada fase do plano 49
-- `docs/plano-porte-hook-rust.md` — porte do `hook` (H1 a H7)
+- `docs/historico/plano-porte-hook-rust.md` — porte do `hook` (H1 a H7)
 - `docs/migracao-vps.md` — roteiro da troca, validação e reversão
-- `docs/ganchos-registrados.md` — ganchos e caminho único
+- `docs/historico/ganchos-registrados.md` — ganchos e caminho único
 - `instalar/trocar-ganchos-vps.sh`, `instalar/trocar_ganchos_vps.py` — script de troca
 - `docs/gitflow.md` — fluxo de branches
 - `docs/planejamento/49-plano-roteador-modular.md` — plano canônico

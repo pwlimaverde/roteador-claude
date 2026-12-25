@@ -1,18 +1,18 @@
-//! JSON no formato do `json.dumps(..., ensure_ascii=False)` do Python.
+//! Formato do JSON gravado e impresso pelo roteador.
 //!
-//! - compacto: separadores `", "` e `": "` (o padrão do Python, não o `,`/`:` do serde);
+//! - compacto: separadores `", "` e `": "` (o serde usa `,` e `:`);
 //! - recuado (`indent=n`): `,` no fim da linha e `": "`;
-//! - `float` como o `repr` do Python (`1e-05`, `1e+16`, `2.0`).
+//! - decimais na forma mais curta (`1e-05`, `1e+16`, `2.0`).
 //!
-//! O conteúdo lido de volta é o mesmo de qualquer forma; o formato igual deixa os arquivos
-//! dos dois motores trocáveis byte a byte (logs JSONL, `estado.json`, cache do catálogo).
+//! O formato é estável de propósito: arquivos de estado e logs já gravados nas máquinas
+//! continuam comparáveis byte a byte entre versões.
 
 use serde::Serialize;
 use serde_json::ser::Formatter;
 use serde_json::Value;
 use std::io::{self, Write};
 
-/// `repr(float)` do Python (forma mais curta que volta ao mesmo valor).
+/// Decimal na forma mais curta que volta ao mesmo valor.
 pub fn repr_float(valor: f64) -> String {
     if valor.is_nan() {
         return "NaN".into();
@@ -50,16 +50,16 @@ pub fn repr_float(valor: f64) -> String {
     format!("{sinal}{mantissa}e{sinal_exp}{:02}", exp.abs())
 }
 
-/// Formatador com as regras do `json.dumps` do Python.
-pub struct FormatoPython {
+/// Formatador com as regras acima.
+pub struct FormatoEstado {
     recuo: Option<Vec<u8>>,
     nivel: usize,
     tem_valor: bool,
 }
 
-impl FormatoPython {
+impl FormatoEstado {
     pub fn compacto() -> Self {
-        FormatoPython {
+        FormatoEstado {
             recuo: None,
             nivel: 0,
             tem_valor: false,
@@ -67,7 +67,7 @@ impl FormatoPython {
     }
 
     pub fn recuado(espacos: usize) -> Self {
-        FormatoPython {
+        FormatoEstado {
             recuo: Some(vec![b' '; espacos]),
             nivel: 0,
             tem_valor: false,
@@ -92,7 +92,7 @@ impl FormatoPython {
     }
 }
 
-impl Formatter for FormatoPython {
+impl Formatter for FormatoEstado {
     fn write_f64<W: ?Sized + Write>(&mut self, w: &mut W, valor: f64) -> io::Result<()> {
         w.write_all(repr_float(valor).as_bytes())
     }
@@ -156,7 +156,7 @@ impl Formatter for FormatoPython {
     }
 }
 
-fn serializar(valor: &Value, formato: FormatoPython) -> String {
+fn serializar(valor: &Value, formato: FormatoEstado) -> String {
     let mut saida = Vec::new();
     let mut ser = serde_json::Serializer::with_formatter(&mut saida, formato);
     if valor.serialize(&mut ser).is_err() {
@@ -165,14 +165,14 @@ fn serializar(valor: &Value, formato: FormatoPython) -> String {
     String::from_utf8(saida).unwrap_or_else(|_| "null".into())
 }
 
-/// `json.dumps(valor, ensure_ascii=False)`.
+/// JSON numa linha.
 pub fn compacto(valor: &Value) -> String {
-    serializar(valor, FormatoPython::compacto())
+    serializar(valor, FormatoEstado::compacto())
 }
 
-/// `json.dumps(valor, ensure_ascii=False, indent=n)`.
+/// JSON com recuo de `n` espaços.
 pub fn recuado(valor: &Value, espacos: usize) -> String {
-    serializar(valor, FormatoPython::recuado(espacos))
+    serializar(valor, FormatoEstado::recuado(espacos))
 }
 
 #[cfg(test)]

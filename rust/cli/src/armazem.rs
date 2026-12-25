@@ -1,8 +1,8 @@
-//! Armazém em arquivos: trava do SO (`File::try_lock`, a mesma `flock` do Python no
+//! Armazém em arquivos: trava do SO (`File::try_lock`, que é `flock` no
 //! Linux), gravação atômica (temporário + `rename`, modo 600) e log privado (append, 600),
-//! no mesmo JSON de `adaptadores/armazem_arquivos.py`.
+//! no JSON de `nucleo::formato`.
 
-use roteador_nucleo::pyjson;
+use roteador_nucleo::formato;
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -25,7 +25,7 @@ fn opcoes_privadas() -> OpenOptions {
     opcoes
 }
 
-/// Trava exclusiva; erro `TimedOut` se não vier em `espera` (o `TimeoutError` do Python).
+/// Trava exclusiva; erro `TimedOut` se não vier em `espera`.
 pub fn travar(caminho: &Path, espera: Duration) -> io::Result<Trava> {
     if let Some(pasta) = caminho.parent() {
         fs::create_dir_all(pasta)?;
@@ -54,7 +54,7 @@ pub fn travar(caminho: &Path, espera: Duration) -> io::Result<Trava> {
     }
 }
 
-/// JSON de objeto (o `ler_json` do Python: qualquer outra coisa vira `None`).
+/// JSON de objeto (qualquer outra coisa vira `None`).
 pub fn ler_json(caminho: &Path) -> Option<Value> {
     let texto = fs::read_to_string(caminho).ok()?;
     serde_json::from_str::<Value>(&texto)
@@ -62,9 +62,9 @@ pub fn ler_json(caminho: &Path) -> Option<Value> {
         .filter(Value::is_object)
 }
 
-/// JSON com o recuo do Python (`json.dumps(..., ensure_ascii=False, indent=n)`).
+/// JSON com recuo de `n` espaços.
 pub fn texto_json(dado: &Value, recuo: usize) -> String {
-    pyjson::recuado(dado, recuo)
+    formato::recuado(dado, recuo)
 }
 
 /// Grava `conteudo` num temporário da mesma pasta e troca pelo destino (atômico).
@@ -78,7 +78,7 @@ pub fn gravar_atomico(caminho: &Path, temporario: &Path, conteudo: &[u8]) -> io:
         arquivo.write_all(conteudo)?;
         drop(arquivo);
         // Windows: um leitor com o destino aberto dá "acesso negado"; tenta de novo com
-        // espera crescente, como o `armazem_arquivos.gravar_json` do Python.
+        // espera crescente.
         for tentativa in 0..20u64 {
             match fs::rename(temporario, caminho) {
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
@@ -113,7 +113,7 @@ pub fn gravar_json_recuo(caminho: &Path, dado: &Value, recuo: usize) -> io::Resu
     gravar_atomico(caminho, &temporario_de(caminho), texto.as_bytes())
 }
 
-/// `gravar_json` com o recuo padrão do Python (1).
+/// `gravar_json` com o recuo padrão (1).
 pub fn gravar_json(caminho: &Path, dado: &Value) -> io::Result<()> {
     gravar_json_recuo(caminho, dado, 1)
 }
@@ -139,7 +139,7 @@ pub fn acrescentar_linha(caminho: &Path, linha: &str) -> io::Result<()> {
 /// `acrescentar_jsonl`: gira para `<nome>.1` acima de `max_bytes`, sob a trava `<nome>.lock`;
 /// sem a trava no prazo, escreve sem girar.
 pub fn acrescentar_jsonl(caminho: &Path, linha: &Value, max_bytes: u64) -> io::Result<()> {
-    let texto = format!("{}\n", pyjson::compacto(linha));
+    let texto = format!("{}\n", formato::compacto(linha));
     let nome = caminho
         .file_name()
         .and_then(|n| n.to_str())
@@ -157,16 +157,16 @@ pub fn acrescentar_jsonl(caminho: &Path, linha: &Value, max_bytes: u64) -> io::R
     }
 }
 
-/// Nome da exceção que o Python levantaria para este erro de E/S (texto de status e log).
+/// Código curto deste erro de E/S, para o status e o log.
 pub fn nome_do_erro(erro: &io::Error) -> &'static str {
     match erro.kind() {
-        io::ErrorKind::NotFound => "FileNotFoundError",
-        io::ErrorKind::PermissionDenied => "PermissionError",
-        io::ErrorKind::TimedOut => "TimeoutError",
-        io::ErrorKind::AlreadyExists => "FileExistsError",
-        io::ErrorKind::IsADirectory => "IsADirectoryError",
-        io::ErrorKind::NotADirectory => "NotADirectoryError",
-        io::ErrorKind::InvalidData => "UnicodeDecodeError",
-        _ => "OSError",
+        io::ErrorKind::NotFound => "arquivo_inexistente",
+        io::ErrorKind::PermissionDenied => "sem_permissao",
+        io::ErrorKind::TimedOut => "tempo_esgotado",
+        io::ErrorKind::AlreadyExists => "arquivo_ja_existe",
+        io::ErrorKind::IsADirectory => "e_uma_pasta",
+        io::ErrorKind::NotADirectory => "nao_e_uma_pasta",
+        io::ErrorKind::InvalidData => "texto_invalido",
+        _ => "erro_de_es",
     }
 }

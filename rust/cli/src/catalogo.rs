@@ -1,12 +1,12 @@
 //! Catálogo de skills e especialistas lido de arquivos, com cache invalidado pelo mtime.
 //!
-//! Port de `adaptadores/catalogo_arquivos.py` + `roteador.catalogo`: fontes `dotcontext`
+//! Fontes `dotcontext`
 //! (`<catalogo>/skills/*/SKILL.md`, `<catalogo>/agents/*.md` com `type: agent`) e `claude`
 //! (`<raiz>/.claude/...`); a primeira fonte vence um nome repetido. Cache em
-//! `<estado>/catalogo.json`, no mesmo JSON do Python (a assinatura é o maior mtime).
+//! `<estado>/catalogo.json` (a assinatura é o maior mtime).
 
+use roteador_nucleo::formato;
 use roteador_nucleo::json::campo;
-use roteador_nucleo::pyjson;
 use roteador_nucleo::texto::{splitlines, strip};
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -40,7 +40,7 @@ pub fn frontmatter(caminho: &Path) -> Map<String, Value> {
     dados
 }
 
-/// Entradas de `pasta` (ocultas incluídas, como o `glob` do pathlib), ordenadas pelo nome.
+/// Entradas de `pasta` (ocultas incluídas), ordenadas pelo nome.
 fn entradas(pasta: &Path) -> Vec<(String, PathBuf)> {
     let Ok(lista) = fs::read_dir(pasta) else {
         return Vec::new();
@@ -79,7 +79,7 @@ fn mtime(caminho: &Path) -> Option<f64> {
         .ok()?
         .duration_since(UNIX_EPOCH)
         .ok()?;
-    // Mesma conta do `st_mtime` do CPython: segundos + nanossegundos * 1e-9.
+    // Conta fixa, para a assinatura do cache ser estável: segundos + nanossegundos * 1e-9.
     Some(d.as_secs() as f64 + f64::from(d.subsec_nanos()) * 1e-9)
 }
 
@@ -117,6 +117,11 @@ impl CatalogoArquivos {
             self.dir_catalogo.join("agents"),
             true,
         )
+    }
+
+    /// Pastas de skills das fontes ativas, na ordem de precedência.
+    pub fn pastas_de_skills(&self) -> Vec<PathBuf> {
+        self.fontes.iter().map(|f| self.pastas(f).0).collect()
     }
 
     /// Maior mtime dos arquivos e das pastas de skills.
@@ -181,7 +186,7 @@ impl CatalogoArquivos {
     }
 }
 
-/// Skills e especialistas, com o cache `catalogo.json` (mesma chave do Python).
+/// Skills e especialistas, com o cache `catalogo.json`.
 pub fn catalogo(fontes: &[String], dir_catalogo: &Path, raiz: &Path, dir_estado: &Path) -> Value {
     let fonte = CatalogoArquivos::novo(fontes, dir_catalogo, raiz);
     let assinatura = fonte.assinatura();
@@ -207,7 +212,7 @@ pub fn catalogo(fontes: &[String], dir_catalogo: &Path, raiz: &Path, dir_estado:
         "especialistas": fonte.especialistas(),
     });
     if fs::create_dir_all(dir_estado).is_ok() {
-        let _ = fs::write(&arq, pyjson::compacto(&dados));
+        let _ = fs::write(&arq, formato::compacto(&dados));
     }
     dados
 }

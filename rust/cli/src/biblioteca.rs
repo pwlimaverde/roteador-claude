@@ -1,5 +1,4 @@
-//! Biblioteca de skills: `roteador validar` e `roteador stubs` (port de `hooks/validar_skills.py`
-//! e `hooks/gerar_stubs_skills.py`).
+//! Biblioteca de skills: `roteador validar` e `roteador stubs`.
 //!
 //! `validar` confere o que o roteador assume sem verificar: frontmatter de cada skill, nomes
 //! citados na configuração, especialistas existentes, ausência de cópias da biblioteca e o
@@ -8,8 +7,9 @@
 //! algum stub estiver fora de sincronia.
 
 use crate::caminhos::Caminhos;
-use crate::catalogo::frontmatter;
+use crate::catalogo::{frontmatter, CatalogoArquivos};
 use crate::roteador::SKILL_ENTREGA;
+use roteador_nucleo::config::{extensao_ativa, fontes_catalogo};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 pub const TETO_PAYLOAD_PADRAO: usize = 2700;
 /// Mesmo truncamento de `_criterios_choice` no roteador.
 const LIMITE_DESCRICAO: usize = 400;
-/// Marca dos stubs gerados. A antiga (do script Python) também é reconhecida para limpar órfãos.
+/// Marca dos stubs gerados.
 const MARCA_GERADO: &str = "<!-- gerado por `roteador stubs`; não editar -->";
-const MARCA_GERADO_ANTIGA: &str =
-    "<!-- gerado por .claude/hooks/gerar_stubs_skills.py; não editar -->";
+/// Um arquivo é stub gerado se tiver as duas marcas, seja qual for a versão do gerador.
+const MARCAS_DE_STUB: [&str; 2] = ["<!-- gerado por ", "<!-- stub-skill:"];
 
 /// Validação completa: (erros, avisos, payload em caracteres).
 pub struct Relatorio {
@@ -76,7 +76,11 @@ fn slugs_da_config(config: &Value) -> Vec<(String, String)> {
             citados.push((chave.into(), slug));
         }
     }
-    if let Some(mapa) = config.get("fase_para_skill").and_then(Value::as_object) {
+    // Extensão desligada não usa as skills que cita.
+    let fases = config
+        .get("fase_para_skill")
+        .filter(|_| extensao_ativa(config, "prevc"));
+    if let Some(mapa) = fases.and_then(Value::as_object) {
         for (fase, slug) in mapa {
             citados.push((
                 format!("fase_para_skill.{fase}"),
@@ -87,16 +91,9 @@ fn slugs_da_config(config: &Value) -> Vec<(String, String)> {
     citados
 }
 
-/// Especialistas válidos: `general-purpose` e os `type: agent` com nome em `agents/*.md`.
-fn especialistas(dir_agentes: &Path) -> BTreeSet<String> {
-    let mut nomes = BTreeSet::from(["general-purpose".to_string()]);
-    for caminho in arquivos_ordenados(dir_agentes, |n| n.ends_with(".md")) {
-        let meta = frontmatter(&caminho);
-        if texto_map(&meta, "type") == "agent" && !texto_map(&meta, "name").is_empty() {
-            nomes.insert(texto_map(&meta, "name").to_string());
-        }
-    }
-    nomes
+/// O mesmo catálogo que o roteador usa nas mensagens (fontes ativas e precedência).
+fn catalogo(c: &Caminhos, config: &Value) -> CatalogoArquivos {
+    CatalogoArquivos::novo(&fontes_catalogo(config), &c.catalogo, &c.raiz)
 }
 
 fn texto_map<'a>(m: &'a Map<String, Value>, chave: &str) -> &'a str {
@@ -119,25 +116,21 @@ fn arquivos_ordenados(pasta: &Path, filtro: impl Fn(&str) -> bool) -> Vec<PathBu
     saida
 }
 
-/// Pastas de skill (`<slug>/SKILL.md`), ordenadas pelo nome.
-fn skills_da_biblioteca(dir_skills: &Path) -> Vec<(String, PathBuf)> {
-    let mut saida: Vec<(String, PathBuf)> = fs::read_dir(dir_skills)
-        .map(|entradas| {
-            entradas
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.join("SKILL.md").is_file())
-                .filter_map(|p| {
-                    let nome = p.file_name()?.to_str()?.to_string();
-                    Some((nome, p.join("SKILL.md")))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    saida.sort();
+/// Skills das fontes ativas (`<slug>` -> `SKILL.md`); a primeira fonte vence um nome repetido.
+fn skills_da_biblioteca(pastas: &[PathBuf]) -> BTreeMap<String, PathBuf> {
+    let mut saida = BTreeMap::new();
+    for pasta in pastas {
+        for entrada in fs::read_dir(pasta).into_iter().flatten().flatten() {
+            let arquivo = entrada.path().join("SKILL.md");
+            if let (true, Ok(nome)) = (arquivo.is_file(), entrada.file_name().into_string()) {
+                saida.entry(nome).or_insert(arquivo);
+            }
+        }
+    }
     saida
 }
 
-/// Confere a biblioteca em `c.catalogo` e a configuração (`config_bruta` para a chave antiga,
+/// Confere as skills das fontes ativas e a configuração (`config_bruta` para a chave antiga,
 /// `config` na visão interna). Não grava nada e não chama a rede.
 pub fn validar(
     c: &Caminhos,
@@ -145,14 +138,20 @@ pub fn validar(
     config_bruta: &Value,
     teto_payload: usize,
 ) -> Relatorio {
-    let dir_skills = c.catalogo.join("skills");
-    let dir_agentes = c.catalogo.join("agents");
+    let fontes = catalogo(c, config);
+    let skills = skills_da_biblioteca(&fontes.pastas_de_skills());
+    let onde = fontes
+        .pastas_de_skills()
+        .iter()
+        .map(|p| c.relativa(p))
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut erros = Vec::new();
     let mut avisos = Vec::new();
     let mut descricoes: BTreeMap<String, String> = BTreeMap::new();
 
-    for (pasta, caminho) in skills_da_biblioteca(&dir_skills) {
-        let meta = frontmatter(&caminho);
+    for (pasta, caminho) in &skills {
+        let meta = frontmatter(caminho);
         let descricao = texto_map(&meta, "description").to_string();
         if texto_map(&meta, "name").is_empty() {
             erros.push(format!("{pasta}: frontmatter sem `name`"));
@@ -173,28 +172,20 @@ pub fn validar(
                 skill_slug
             }
         };
-        if !identificador.is_empty() && identificador != pasta {
+        if !identificador.is_empty() && identificador != pasta.as_str() {
             erros.push(format!(
                 "{pasta}: `skillSlug`/`name` ({identificador}) diferente do nome da pasta"
             ));
         }
         if !descricao.is_empty() && !descricao.starts_with(['>', '|']) {
-            descricoes.insert(pasta, descricao);
+            descricoes.insert(pasta.clone(), descricao);
         }
     }
 
-    let existentes: BTreeSet<String> = skills_da_biblioteca(&dir_skills)
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
     for (origem, slug) in slugs_da_config(config) {
-        if !existentes.contains(&slug) {
+        if !skills.contains_key(&slug) {
             erros.push(format!(
-                "configuração {origem}: skill `{slug}` não existe em {}/",
-                dir_skills
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("skills")
+                "configuração {origem}: skill `{slug}` não existe em {onde}"
             ));
         }
     }
@@ -207,14 +198,14 @@ pub fn validar(
         );
     }
 
-    let nomes = especialistas(&dir_agentes);
+    let nomes = fontes.especialistas();
     if let Some(mapa) = config
         .get("skill_para_especialista")
         .and_then(Value::as_object)
     {
         for (slug, esp) in mapa {
             let esp = esp.as_str().unwrap_or("");
-            if !nomes.contains(esp) {
+            if !nomes.contains_key(esp) {
                 erros.push(format!(
                     "skill_para_especialista.{slug}: especialista `{esp}` não existe"
                 ));
@@ -222,17 +213,31 @@ pub fn validar(
         }
     }
 
+    // Pasta de skills que o Claude Code lê mas que não é fonte do roteador: duas bibliotecas
+    // divergem sem ninguém notar.
+    let ativas = fontes.pastas_de_skills();
     for copia in [
         c.raiz.join(".claude").join("skills"),
         c.raiz.join(".agents").join("skills"),
     ] {
-        if copia.exists() {
+        if copia.exists() && !ativas.contains(&copia) {
             erros.push(format!(
-                "cópia da biblioteca de skills encontrada: {} (a fonte única é {})",
-                copia.display(),
-                crate::roteador::pasta_skills(config)
+                "cópia da biblioteca de skills encontrada: {} (fontes ativas: {onde})",
+                copia.display()
             ));
         }
+    }
+
+    if extensao_ativa(config, "regras_projeto")
+        && config
+            .get("regras")
+            .is_none_or(|r| texto(r, "texto").is_empty())
+    {
+        avisos.push(
+            "regras do projeto vazias ou ausentes: nenhuma regra é injetada nas sessões \
+             (escreva `.claude/roteador/regras.md`)"
+                .into(),
+        );
     }
 
     let prefixos = lista_de_textos(config.get("skills_fora_do_jev_prefixos"));
@@ -276,17 +281,7 @@ pub fn validar(
 }
 
 /// `roteador validar [--teto-payload N]`.
-pub fn comando_validar(c: &Caminhos, config: &Value, args: &[String]) -> i32 {
-    let teto = match args.iter().position(|a| a == "--teto-payload") {
-        Some(i) => match args.get(i + 1).and_then(|v| v.parse::<usize>().ok()) {
-            Some(n) => n,
-            None => {
-                eprintln!("uso: roteador validar [--teto-payload N]");
-                return 2;
-            }
-        },
-        None => TETO_PAYLOAD_PADRAO,
-    };
+pub fn comando_validar(c: &Caminhos, config: &Value, teto: usize) -> i32 {
     let bruta = c
         .config
         .as_ref()
@@ -313,7 +308,7 @@ pub fn comando_validar(c: &Caminhos, config: &Value, args: &[String]) -> i32 {
 
 // ------------------------------------------------------------------ stubs
 
-/// Corta por caracteres (não por bytes), como o Python.
+/// Corta por caracteres (não por bytes).
 fn cortar(texto: &str, n: usize) -> String {
     texto.chars().take(n).collect()
 }
@@ -347,17 +342,26 @@ pub fn stub(slug: &str, descricao: &str, pasta: &str) -> String {
 
 /// Nome do arquivo -> conteúdo de cada stub que deve existir.
 fn esperados(c: &Caminhos, config: &Value) -> BTreeMap<String, String> {
-    let dir_skills = c.catalogo.join("skills");
-    let pasta = crate::roteador::pasta_skills(config);
+    let skills = skills_da_biblioteca(&catalogo(c, config).pastas_de_skills());
     let mut stubs = BTreeMap::new();
     for slug in lista_de_textos(config.get("skills_com_stub")) {
-        let meta = frontmatter(&dir_skills.join(&slug).join("SKILL.md"));
+        let meta = skills
+            .get(&slug)
+            .map(|p| frontmatter(p))
+            .unwrap_or_default();
         let descricao = texto_map(&meta, "description");
         if descricao.is_empty() {
             eprintln!("AVISO: skill {slug} sem SKILL.md/description na biblioteca");
             continue;
         }
-        stubs.insert(format!("{slug}.md"), stub(&slug, descricao, &pasta));
+        stubs.insert(
+            format!("{slug}.md"),
+            stub(
+                &slug,
+                descricao,
+                &crate::roteador::pasta_da_skill(config, &slug),
+            ),
+        );
     }
     stubs
 }
@@ -377,18 +381,17 @@ fn orfaos(pasta: &Path, gerados: &BTreeSet<String>) -> Vec<PathBuf> {
         .filter(|p| {
             let nome = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let conteudo = fs::read_to_string(p).unwrap_or_default();
-            !gerados.contains(nome)
-                && (conteudo.contains(MARCA_GERADO) || conteudo.contains(MARCA_GERADO_ANTIGA))
+            !gerados.contains(nome) && MARCAS_DE_STUB.iter().all(|m| conteudo.contains(m))
         })
         .collect()
 }
 
 /// `roteador stubs [--check]`.
-pub fn comando_stubs(c: &Caminhos, config: &Value, args: &[String]) -> i32 {
+pub fn comando_stubs(c: &Caminhos, config: &Value, check: bool) -> i32 {
     let pasta = pasta_comandos(c);
     let stubs = esperados(c, config);
     let nomes: BTreeSet<String> = stubs.keys().cloned().collect();
-    if args.iter().any(|a| a == "--check") {
+    if check {
         let mut problemas = Vec::new();
         for (nome, conteudo) in &stubs {
             match fs::read_to_string(pasta.join(nome)) {

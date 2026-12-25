@@ -1,12 +1,12 @@
 {
-  "description": "Roteador: decisão por mensagem, tarefas e continuidade após limite de uso (motor Rust em bin/roteador, sem Python).",
+  "description": "Roteador: decisão por mensagem, tarefas e continuidade após limite de uso (motor em bin/roteador).",
   "hooks": {
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" UserPromptSubmit",
             "timeout": 12
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" SessionStart",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" Stop",
             "timeout": 10
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" StopFailure",
             "timeout": 10
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" Notification",
             "timeout": 10
           }
         ]
@@ -63,7 +63,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" PreToolUse",
             "timeout": 10
           }
         ]
@@ -75,7 +75,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" PostToolUse",
             "timeout": 10
           }
         ]
@@ -86,7 +86,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" SubagentStop",
             "timeout": 10
           }
         ]
@@ -97,7 +97,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" FileChanged",
             "timeout": 15,
             "asyncRewake": true
           }
@@ -109,7 +109,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador\"; [ -x \"$r\" ] || r=\"${CLAUDE_PLUGIN_ROOT}/bin/roteador.exe\"; if [ -x \"$r\" ]; then exec \"$r\" hook; fi; echo \"roteador: bin/roteador ausente; gere com 'cargo build --release --manifest-path rust/Cargo.toml' e copie para bin/\" >&2; exit 0",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/roteador.sh\" CwdChanged",
             "timeout": 15
           }
         ]

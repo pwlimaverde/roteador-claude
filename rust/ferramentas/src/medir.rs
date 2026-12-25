@@ -1,6 +1,6 @@
 //! Medição da partida do motor (M5.4): p50 e p95 de `politica`, `status-linha` e `hook`.
 //!
-//! Port de `ferramentas/medir_partida.py`. Sem rede e sem classificador: a política recebe
+//! Sem rede e sem classificador: a política recebe
 //! respostas gravadas do corpus e o `hook` roda com o classificador `gravado`, num projeto
 //! temporário montado como no corpus. A primeira execução de cada `hook` migra a configuração
 //! e enche o cache do catálogo (como a primeira mensagem de uma sessão); as medidas são das

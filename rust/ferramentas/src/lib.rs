@@ -3,4 +3,6 @@
 
 pub mod corpus;
 pub mod medir;
+// systemd, dono e modo de arquivo: só faz sentido (e só compila) em Unix.
+#[cfg(unix)]
 pub mod troca;
