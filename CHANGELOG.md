@@ -8,6 +8,12 @@ plano 49 (uma por fase entregue).
 ### Acrescentado
 - Compactação automática da sessão coordenadora: `/roteador on` grava o limite do Claude Code para o
   Haiku (130 mil tokens), se a pessoa ainda não escolheu um. `/roteador compactar <tokens|auto>` muda.
+- Compactação sem resumo (`roteador compactar`): o Jev dispensa saídas de ferramenta, relatórios de
+  subagente e respostas longas que não importam mais; o resto continua palavra por palavra. Se não
+  compensar ou falhar, vale o resumo do Claude Code. `/roteador compactador <jev|claude>` escolhe, e
+  `compactacoes.jsonl` registra cada uma. Dispensa o plugin `fast-jev-compaction`, de onde vem o método.
+- `hooks/compactar.mjs`: ponte sem lógica, porque o Claude Code só aceita trocar as mensagens a
+  partir de um módulo JavaScript (requer Claude Code 2.1.287 ou mais novo; antes, vale o resumo).
 - Resposta direta: no modo `on`, pergunta simples com a sessão pequena e já no modelo do nível é
   respondida nela mesma, sem subagente. `/roteador direto <tokens|on|off>` controla.
 - Gancho `PreCompact`: o resumo da compactação preserva as tarefas abertas e os `agent_id`.
