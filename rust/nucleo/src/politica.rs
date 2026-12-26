@@ -374,33 +374,41 @@ pub fn decidir(config: &Value, respostas: &Value, e: &Entrada<'_>) -> Map<String
     d
 }
 
-/// Decisão quando o classificador falhou.
-pub fn decisao_de_falha(
-    config: &Value,
-    motivo: &Value,
-    skill_forcada: Option<&str>,
-    fase_skill: Option<&str>,
-) -> Map<String, Value> {
-    let nivel = texto_opcional(campo(config, "nivel_em_falha"))
-        .unwrap_or("rotina")
-        .to_string();
-    let skill = skill_forcada
-        .filter(|s| !s.is_empty())
-        .or(fase_skill.filter(|s| !s.is_empty()));
-    let skill_motivo = match skill {
-        Some(_) if skill_forcada.is_some_and(|s| !s.is_empty()) => "manual",
-        Some(_) => "fase",
-        None => "falha",
+/// Decisão quando o classificador falhou: valem o que o usuário forçou e, no resto, a decisão que
+/// a tarefa já tinha. Só sem as duas entra `nivel_em_falha`.
+pub fn decisao_de_falha(config: &Value, motivo: &Value, e: &Entrada<'_>) -> Map<String, Value> {
+    let forcado = e.nivel_forcado.filter(|n| indice(n).is_some());
+    let da_anterior = |chave: &str| {
+        e.anterior
+            .and_then(|a| texto_opcional(campo(a, chave)))
+            .filter(|t| !t.is_empty())
+    };
+    let nivel = forcado
+        .or(da_anterior("nivel_final").filter(|n| indice(n).is_some()))
+        .or(texto_opcional(campo(config, "nivel_em_falha")))
+        .unwrap_or("rotina");
+    let cheio = |s: Option<&'_ str>| s.filter(|s| !s.is_empty()).map(str::to_string);
+    let (skill, skill_motivo) = if let Some(s) = cheio(e.skill_forcada) {
+        (Some(s), "manual")
+    } else if let Some(s) = cheio(e.fase_skill) {
+        (Some(s), "fase")
+    } else if let Some(s) = cheio(da_anterior("skill")) {
+        (Some(s), "continuacao")
+    } else {
+        (None, "falha")
     };
     let mut d = Map::new();
     d.insert("falha".into(), motivo.clone());
     d.insert("nivel_final".into(), json!(nivel));
-    d.insert("modelo".into(), modelo_do_nivel(config, &nivel));
-    d.insert("especialista".into(), json!("general-purpose"));
+    if forcado.is_some() {
+        d.insert("escalada".into(), json!("manual"));
+    }
+    d.insert("modelo".into(), modelo_do_nivel(config, nivel));
     d.insert(
-        "skill".into(),
-        skill.map(|s| json!(s)).unwrap_or(Value::Null),
+        "especialista".into(),
+        json!(da_anterior("especialista").unwrap_or("general-purpose")),
     );
+    d.insert("skill".into(), json!(skill));
     d.insert("skill_motivo".into(), json!(skill_motivo));
     d.insert("retomar".into(), Value::Bool(false));
     d
@@ -513,10 +521,30 @@ mod testes {
 
     #[test]
     fn falha() {
-        let d = decisao_de_falha(&config(), &json!("timeout"), None, Some("prevc-planning"));
+        let e = Entrada {
+            fase_skill: Some("prevc-planning"),
+            ..Default::default()
+        };
+        let d = decisao_de_falha(&config(), &json!("timeout"), &e);
         assert_eq!(d["skill_motivo"], "fase");
         assert_eq!(d["modelo"], "sonnet");
         assert_eq!(nivel_do_modelo(&config(), Some("opus")), Some("dificil"));
+        let ant = json!({"nivel_final": "dificil", "especialista": "Bug Fixer", "skill": "x"});
+        let mut e = Entrada {
+            anterior: Some(&ant),
+            ..Default::default()
+        };
+        let d = decisao_de_falha(&config(), &json!("timeout"), &e);
+        assert_eq!(
+            (&d["modelo"], &d["especialista"], &d["skill"]),
+            (&json!("opus"), &json!("Bug Fixer"), &json!("x"))
+        );
+        // O nível pedido vence o da tarefa, também para baixo.
+        e.nivel_forcado = Some("simples");
+        assert_eq!(
+            decisao_de_falha(&config(), &json!("timeout"), &e)["modelo"],
+            "haiku"
+        );
     }
 }
 

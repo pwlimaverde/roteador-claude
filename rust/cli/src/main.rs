@@ -170,26 +170,24 @@ fn comando_politica() -> i32 {
             return 1;
         }
     };
-    let skill_forcada = dados.get("skill_forcada").and_then(texto);
-    let fase_skill = dados.get("fase_skill").and_then(texto);
+    let entrada = politica::Entrada {
+        texto: dados.get("texto").and_then(Value::as_str).unwrap_or(""),
+        anterior: dados.get("anterior").filter(|a| a.is_object()),
+        nivel_forcado: dados.get("nivel_forcado").and_then(texto),
+        skill_forcada: dados.get("skill_forcada").and_then(texto),
+        fase_skill: dados.get("fase_skill").and_then(texto),
+    };
     let decisao = match dados
         .get("falha")
         .filter(|f| roteador_nucleo::json::verdadeiro(f))
     {
-        Some(falha) => politica::decisao_de_falha(&cfg, falha, skill_forcada, fase_skill),
+        Some(falha) => politica::decisao_de_falha(&cfg, falha, &entrada),
         None => {
             let respostas = dados
                 .get("respostas")
                 .filter(|r| r.is_object())
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let entrada = politica::Entrada {
-                texto: dados.get("texto").and_then(Value::as_str).unwrap_or(""),
-                anterior: dados.get("anterior").filter(|a| a.is_object()),
-                nivel_forcado: dados.get("nivel_forcado").and_then(texto),
-                skill_forcada,
-                fase_skill,
-            };
             politica::decidir(&cfg, &respostas, &entrada)
         }
     };

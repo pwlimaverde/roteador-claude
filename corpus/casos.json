@@ -1883,6 +1883,51 @@
    }
   },
   {
+   "nome": "politica-falha-nivel-forcado",
+   "tipo": "politica",
+   "texto": "qualquer coisa",
+   "respostas": {},
+   "falha": "timeout",
+   "esperado": {
+    "codigo": 0,
+    "decisao": {
+     "escalada": "manual",
+     "especialista": "general-purpose",
+     "falha": "timeout",
+     "modelo": "opus",
+     "nivel_final": "dificil",
+     "retomar": false,
+     "skill": null,
+     "skill_motivo": "falha"
+    }
+   },
+   "nivel_forcado": "dificil"
+  },
+  {
+   "nome": "politica-falha-com-anterior",
+   "tipo": "politica",
+   "texto": "qualquer coisa",
+   "respostas": {},
+   "falha": "timeout",
+   "esperado": {
+    "codigo": 0,
+    "decisao": {
+     "especialista": "Bug Fixer",
+     "falha": "timeout",
+     "modelo": "opus",
+     "nivel_final": "dificil",
+     "retomar": false,
+     "skill": "bug-investigation",
+     "skill_motivo": "continuacao"
+    }
+   },
+   "anterior": {
+    "nivel_final": "dificil",
+    "especialista": "Bug Fixer",
+    "skill": "bug-investigation"
+   }
+  },
+  {
    "nome": "politica-cont-rotina-anterior-menor",
    "tipo": "politica",
    "texto": "mais um ajuste",
@@ -4253,39 +4298,44 @@
      },
      "registro": {
       "atalho": null,
-      "especialista": "general-purpose",
+      "especialista": "Bug Fixer",
       "falha": "timeout",
-      "injetado": "delegacao+nada+regra",
+      "injetado": "delegacao+caminho+regra",
       "mensagem": "e agora?",
-      "modelo": "sonnet",
+      "modelo": "opus",
       "modo": "on",
-      "nivel_final": "rotina",
+      "nivel_final": "dificil",
       "regras_injetadas": true,
       "retomar": false,
-      "skill": null,
-      "skill_motivo": "falha",
+      "skill": "bug-investigation",
+      "skill_motivo": "continuacao",
       "tarefa_id": "T-<dia>-0001",
       "tarefa_motivo": "falha"
      },
      "sessao": {
+      "skills_indicadas": [
+       "bug-investigation"
+      ],
       "tarefa_corrente": "T-<dia>-0001",
       "ultima": {
-       "especialista": "general-purpose",
+       "especialista": "Bug Fixer",
        "falha": "timeout",
        "mensagem": "e agora?",
-       "modelo": "sonnet",
+       "modelo": "opus",
        "modo": "on",
-       "nivel_final": "rotina",
+       "nivel_final": "dificil",
        "retomar": false,
+       "skill": "bug-investigation",
        "tarefa_id": "T-<dia>-0001"
       }
      },
      "tarefas": {
       "T-<dia>-0001": {
        "decisao": {
-        "especialista": "general-purpose",
-        "modelo": "sonnet",
-        "nivel": "rotina"
+        "especialista": "Bug Fixer",
+        "modelo": "opus",
+        "nivel": "dificil",
+        "skill": "bug-investigation"
        },
        "estado": "em_andamento",
        "execucao_slug": null,
@@ -4296,7 +4346,263 @@
     },
     "saida": {
      "hookSpecificOutput": {
-      "additionalContext": "[regras do projeto — início da sessão; valem para todas as mensagens]\n[delegação] Ao delegar: passe a mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) e o contexto necessário (arquivos citados, decisões recentes e as regras do projeto) e a linha `tarefa: T-…` da decisão, que o subagente usa em `<bin> execucao --projeto <base>/projeto iniciar --tarefa T-…`. Skills citadas por uma skill ficam em `<repo>/corpus/catalogo/skills/<slug>/SKILL.md`. Continuação: se já houver subagente da tarefa, continue com SendMessage em vez de abrir outro. Ao final: se o entregável for texto, entregue ao usuário o texto completo do subagente; se for código, responda com um resumo do que mudou, arquivos e pendências. Se um subagente opus não entregar após 2 cobranças, redespache no sonnet e avise. Se ele parar por limite de sessão da API, avise e retome com SendMessage depois.\n[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo `on`, o subagente) segue o pipeline até onde a skill manda, sem outras paradas manuais e respeitando as aprovações humanas que a skill e as regras do projeto exigem, com o estado de cada passo em `<bin> execucao --projeto <base>/projeto`.\n[roteador] Decisão para esta mensagem:\n- nível: rotina · modelo: sonnet · especialista: general-purpose\n- retomar: não · entregável em texto: não · tarefa: T-<dia>-0001\n- skill: nenhuma\n- o Jev falhou (timeout); decisão de segurança aplicada.\n[papel da sessão principal] Esta sessão é SÓ coordenadora: não responda, não pesquise, não leia nem edite arquivos e não execute comandos para atender à mensagem, nem quando ela parecer simples, não tiver skill ou pedir só texto. Toda interação, inclusive pergunta curta, vai a um subagente com o `model` indicado; aqui você só distribui, acompanha (SendMessage) e devolve o resultado. Pesquisar, executar, conferir e revisar, aqui, é exigir do subagente e checar o relatório. Este parágrafo é só desta sessão: não o repasse ao subagente.\nDelegue a `general-purpose` com `model: sonnet` (bloco [delegação] do início).\n[regras] As regras do início da sessão continuam valendo.",
+      "additionalContext": "[regras do projeto — início da sessão; valem para todas as mensagens]\n[delegação] Ao delegar: passe a mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) e o contexto necessário (arquivos citados, decisões recentes e as regras do projeto) e a linha `tarefa: T-…` da decisão, que o subagente usa em `<bin> execucao --projeto <base>/projeto iniciar --tarefa T-…`. Skills citadas por uma skill ficam em `<repo>/corpus/catalogo/skills/<slug>/SKILL.md`. Continuação: se já houver subagente da tarefa, continue com SendMessage em vez de abrir outro. Ao final: se o entregável for texto, entregue ao usuário o texto completo do subagente; se for código, responda com um resumo do que mudou, arquivos e pendências. Se um subagente opus não entregar após 2 cobranças, redespache no sonnet e avise. Se ele parar por limite de sessão da API, avise e retome com SendMessage depois.\n[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo `on`, o subagente) segue o pipeline até onde a skill manda, sem outras paradas manuais e respeitando as aprovações humanas que a skill e as regras do projeto exigem, com o estado de cada passo em `<bin> execucao --projeto <base>/projeto`.\n[roteador] Decisão para esta mensagem:\n- nível: dificil · modelo: opus · especialista: Bug Fixer\n- retomar: não · entregável em texto: não · tarefa: T-<dia>-0001\n- skill: bug-investigation\n- o Jev falhou (timeout); decisão de segurança aplicada.\n[papel da sessão principal] Esta sessão é SÓ coordenadora: não responda, não pesquise, não leia nem edite arquivos e não execute comandos para atender à mensagem, nem quando ela parecer simples, não tiver skill ou pedir só texto. Toda interação, inclusive pergunta curta, vai a um subagente com o `model` indicado; aqui você só distribui, acompanha (SendMessage) e devolve o resultado. Pesquisar, executar, conferir e revisar, aqui, é exigir do subagente e checar o relatório. Este parágrafo é só desta sessão: não o repasse ao subagente.\nDelegue a `general-purpose` com `model: opus` (bloco [delegação] do início).\nO papel `Bug Fixer` não está carregado no Claude Code: instrua o subagente a ler e assumir `<repo>/corpus/catalogo/agents/bug-fixer.md` antes de começar.\nO subagente lê e segue `<repo>/corpus/catalogo/skills/bug-investigation/SKILL.md` antes de começar.\n[regras] As regras do início da sessão continuam valendo.",
+      "hookEventName": "UserPromptSubmit"
+     }
+    }
+   }
+  },
+  {
+   "nome": "gancho-falha-profundo",
+   "tipo": "gancho",
+   "evento": {
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "#profundo cria o endpoint de exportação"
+   },
+   "respostas": {},
+   "estado_antes": {
+    "modo": "on"
+   },
+   "falha_classificador": "timeout",
+   "esperado": {
+    "codigo": 0,
+    "estado": {
+     "continuidade": {
+      "situacao": "em_andamento"
+     },
+     "registro": {
+      "atalho": "manual",
+      "escalada": "manual",
+      "especialista": "general-purpose",
+      "falha": "timeout",
+      "injetado": "delegacao+nada+regra",
+      "mensagem": "#profundo cria o endpoint de exportação",
+      "modelo": "opus",
+      "modo": "on",
+      "nivel_final": "dificil",
+      "regras_injetadas": true,
+      "retomar": false,
+      "skill": null,
+      "skill_motivo": "falha",
+      "tarefa_id": "T-<dia>-0001",
+      "tarefa_motivo": "nova",
+      "tarefa_nova": true
+     },
+     "sessao": {
+      "tarefa_corrente": "T-<dia>-0001",
+      "ultima": {
+       "atalho": "manual",
+       "escalada": "manual",
+       "especialista": "general-purpose",
+       "falha": "timeout",
+       "mensagem": "#profundo cria o endpoint de exportação",
+       "modelo": "opus",
+       "modo": "on",
+       "nivel_final": "dificil",
+       "retomar": false,
+       "tarefa_id": "T-<dia>-0001"
+      }
+     },
+     "tarefas": {
+      "T-<dia>-0001": {
+       "decisao": {
+        "especialista": "general-purpose",
+        "modelo": "opus",
+        "nivel": "dificil"
+       },
+       "estado": "em_andamento",
+       "execucao_slug": null,
+       "subagentes": [],
+       "titulo": "cria o endpoint de exportação"
+      }
+     }
+    },
+    "saida": {
+     "hookSpecificOutput": {
+      "additionalContext": "[regras do projeto — início da sessão; valem para todas as mensagens]\n[delegação] Ao delegar: passe a mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) e o contexto necessário (arquivos citados, decisões recentes e as regras do projeto) e a linha `tarefa: T-…` da decisão, que o subagente usa em `<bin> execucao --projeto <base>/projeto iniciar --tarefa T-…`. Skills citadas por uma skill ficam em `<repo>/corpus/catalogo/skills/<slug>/SKILL.md`. Continuação: se já houver subagente da tarefa, continue com SendMessage em vez de abrir outro. Ao final: se o entregável for texto, entregue ao usuário o texto completo do subagente; se for código, responda com um resumo do que mudou, arquivos e pendências. Se um subagente opus não entregar após 2 cobranças, redespache no sonnet e avise. Se ele parar por limite de sessão da API, avise e retome com SendMessage depois.\n[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo `on`, o subagente) segue o pipeline até onde a skill manda, sem outras paradas manuais e respeitando as aprovações humanas que a skill e as regras do projeto exigem, com o estado de cada passo em `<bin> execucao --projeto <base>/projeto`.\n[roteador] Decisão para esta mensagem:\n- nível: dificil · modelo: opus · especialista: general-purpose\n- retomar: não · entregável em texto: não · tarefa: T-<dia>-0001\n- skill: nenhuma\n- o Jev falhou (timeout); decisão de segurança aplicada.\n[papel da sessão principal] Esta sessão é SÓ coordenadora: não responda, não pesquise, não leia nem edite arquivos e não execute comandos para atender à mensagem, nem quando ela parecer simples, não tiver skill ou pedir só texto. Toda interação, inclusive pergunta curta, vai a um subagente com o `model` indicado; aqui você só distribui, acompanha (SendMessage) e devolve o resultado. Pesquisar, executar, conferir e revisar, aqui, é exigir do subagente e checar o relatório. Este parágrafo é só desta sessão: não o repasse ao subagente.\nDelegue a `general-purpose` com `model: opus` (bloco [delegação] do início).\n[regras] As regras do início da sessão continuam valendo.",
+      "hookEventName": "UserPromptSubmit"
+     }
+    }
+   }
+  },
+  {
+   "nome": "gancho-falha-tarefa-nivel-forcado",
+   "tipo": "gancho",
+   "evento": {
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "#rapido e agora?"
+   },
+   "respostas": {},
+   "estado_antes": {
+    "modo": "on",
+    "tarefas": [
+     {
+      "id": "T-20261224-0001",
+      "pedido": "investiga o worker que processa mensagem duas vezes",
+      "decisao": {
+       "nivel": "dificil",
+       "modelo": "opus",
+       "especialista": "Bug Fixer",
+       "skill": "bug-investigation"
+      }
+     }
+    ],
+    "sessao": {
+     "tarefa_corrente": "T-20261224-0001",
+     "ultima": {
+      "nivel_final": "dificil",
+      "especialista": "Bug Fixer"
+     }
+    }
+   },
+   "falha_classificador": "timeout",
+   "esperado": {
+    "codigo": 0,
+    "estado": {
+     "continuidade": {
+      "situacao": "em_andamento"
+     },
+     "registro": {
+      "atalho": "manual",
+      "escalada": "manual",
+      "especialista": "Bug Fixer",
+      "falha": "timeout",
+      "injetado": "delegacao+caminho+regra",
+      "mensagem": "#rapido e agora?",
+      "modelo": "haiku",
+      "modo": "on",
+      "nivel_final": "simples",
+      "regras_injetadas": true,
+      "retomar": false,
+      "skill": "bug-investigation",
+      "skill_motivo": "continuacao",
+      "tarefa_id": "T-<dia>-0001",
+      "tarefa_motivo": "falha"
+     },
+     "sessao": {
+      "skills_indicadas": [
+       "bug-investigation"
+      ],
+      "tarefa_corrente": "T-<dia>-0001",
+      "ultima": {
+       "atalho": "manual",
+       "escalada": "manual",
+       "especialista": "Bug Fixer",
+       "falha": "timeout",
+       "mensagem": "#rapido e agora?",
+       "modelo": "haiku",
+       "modo": "on",
+       "nivel_final": "simples",
+       "retomar": false,
+       "skill": "bug-investigation",
+       "tarefa_id": "T-<dia>-0001"
+      }
+     },
+     "tarefas": {
+      "T-<dia>-0001": {
+       "decisao": {
+        "especialista": "Bug Fixer",
+        "modelo": "haiku",
+        "nivel": "simples",
+        "skill": "bug-investigation"
+       },
+       "estado": "em_andamento",
+       "execucao_slug": null,
+       "subagentes": [],
+       "titulo": "investiga o worker que processa mensagem duas vezes"
+      }
+     }
+    },
+    "saida": {
+     "hookSpecificOutput": {
+      "additionalContext": "[regras do projeto — início da sessão; valem para todas as mensagens]\n[delegação] Ao delegar: passe a mensagem do usuário LITERAL (sem os atalhos `#nivel`/`$skill`) e o contexto necessário (arquivos citados, decisões recentes e as regras do projeto) e a linha `tarefa: T-…` da decisão, que o subagente usa em `<bin> execucao --projeto <base>/projeto iniciar --tarefa T-…`. Skills citadas por uma skill ficam em `<repo>/corpus/catalogo/skills/<slug>/SKILL.md`. Continuação: se já houver subagente da tarefa, continue com SendMessage em vez de abrir outro. Ao final: se o entregável for texto, entregue ao usuário o texto completo do subagente; se for código, responda com um resumo do que mudou, arquivos e pendências. Se um subagente opus não entregar após 2 cobranças, redespache no sonnet e avise. Se ele parar por limite de sessão da API, avise e retome com SendMessage depois.\n[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo `on`, o subagente) segue o pipeline até onde a skill manda, sem outras paradas manuais e respeitando as aprovações humanas que a skill e as regras do projeto exigem, com o estado de cada passo em `<bin> execucao --projeto <base>/projeto`.\n[roteador] Decisão para esta mensagem:\n- nível: simples · modelo: haiku · especialista: Bug Fixer\n- retomar: não · entregável em texto: não · tarefa: T-<dia>-0001\n- skill: bug-investigation\n- o Jev falhou (timeout); decisão de segurança aplicada.\n[papel da sessão principal] Esta sessão é SÓ coordenadora: não responda, não pesquise, não leia nem edite arquivos e não execute comandos para atender à mensagem, nem quando ela parecer simples, não tiver skill ou pedir só texto. Toda interação, inclusive pergunta curta, vai a um subagente com o `model` indicado; aqui você só distribui, acompanha (SendMessage) e devolve o resultado. Pesquisar, executar, conferir e revisar, aqui, é exigir do subagente e checar o relatório. Este parágrafo é só desta sessão: não o repasse ao subagente.\nDelegue a `general-purpose` com `model: haiku` (bloco [delegação] do início).\nO papel `Bug Fixer` não está carregado no Claude Code: instrua o subagente a ler e assumir `<repo>/corpus/catalogo/agents/bug-fixer.md` antes de começar.\nO subagente lê e segue `<repo>/corpus/catalogo/skills/bug-investigation/SKILL.md` antes de começar.\n[regras] As regras do início da sessão continuam valendo.",
+      "hookEventName": "UserPromptSubmit"
+     }
+    }
+   }
+  },
+  {
+   "nome": "gancho-falha-mantem-tarefa-skills",
+   "tipo": "gancho",
+   "evento": {
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "e agora?"
+   },
+   "respostas": {},
+   "estado_antes": {
+    "modo": "skills",
+    "tarefas": [
+     {
+      "id": "T-20261224-0001",
+      "pedido": "investiga o worker que processa mensagem duas vezes",
+      "decisao": {
+       "nivel": "dificil",
+       "modelo": "opus",
+       "especialista": "Bug Fixer",
+       "skill": "bug-investigation"
+      }
+     }
+    ],
+    "sessao": {
+     "tarefa_corrente": "T-20261224-0001",
+     "ultima": {
+      "nivel_final": "dificil",
+      "especialista": "Bug Fixer"
+     }
+    }
+   },
+   "falha_classificador": "timeout",
+   "esperado": {
+    "codigo": 0,
+    "estado": {
+     "continuidade": {
+      "situacao": "em_andamento"
+     },
+     "registro": {
+      "atalho": null,
+      "falha": "timeout",
+      "injetado": "caminho+regra",
+      "mensagem": "e agora?",
+      "modo": "skills",
+      "regras_injetadas": true,
+      "retomar": false,
+      "skill": "bug-investigation",
+      "skill_motivo": "continuacao",
+      "tarefa_id": "T-<dia>-0001",
+      "tarefa_motivo": "falha"
+     },
+     "sessao": {
+      "skills_indicadas": [
+       "bug-investigation"
+      ],
+      "tarefa_corrente": "T-<dia>-0001",
+      "ultima": {
+       "falha": "timeout",
+       "mensagem": "e agora?",
+       "modo": "skills",
+       "retomar": false,
+       "skill": "bug-investigation",
+       "tarefa_id": "T-<dia>-0001"
+      }
+     },
+     "tarefas": {
+      "T-<dia>-0001": {
+       "decisao": {
+        "especialista": "Bug Fixer",
+        "modelo": "opus",
+        "nivel": "dificil",
+        "skill": "bug-investigation"
+       },
+       "estado": "em_andamento",
+       "execucao_slug": null,
+       "subagentes": [],
+       "titulo": "investiga o worker que processa mensagem duas vezes"
+      }
+     }
+    },
+    "saida": {
+     "hookSpecificOutput": {
+      "additionalContext": "[regras do projeto — início da sessão; valem para todas as mensagens]\n[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo `on`, o subagente) segue o pipeline até onde a skill manda, sem outras paradas manuais e respeitando as aprovações humanas que a skill e as regras do projeto exigem, com o estado de cada passo em `<bin> execucao --projeto <base>/projeto`.\n[seletor de skill] Skill indicada: `bug-investigation`. Leia e siga `<repo>/corpus/catalogo/skills/bug-investigation/SKILL.md` antes de responder. Skills citadas por ela ficam em `<repo>/corpus/catalogo/skills/<slug>/SKILL.md`.\n[tarefa] T-<dia>-0001 (use `--tarefa T-<dia>-0001` em `<bin> execucao --projeto <base>/projeto` `iniciar`).\n[regras] As regras do início da sessão continuam valendo.",
       "hookEventName": "UserPromptSubmit"
      }
     }

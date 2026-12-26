@@ -1445,6 +1445,7 @@ fn aplicar_tarefa(
     texto: &str,
     sid: &str,
     d: &Map<String, Value>,
+    nivel_forcado: bool,
 ) -> Vec<(&'static str, Value)> {
     let mut campos = vec![
         ("tarefa_motivo", escolha.motivo.clone()),
@@ -1455,7 +1456,19 @@ fn aplicar_tarefa(
     let resultado = match &escolha.tarefa {
         Some(t) => {
             let id = texto_simples(campo(t, "id"));
-            tarefas::tocar(&c.tarefas, &id, sessao, Some(&decisao), "mensagem")
+            // Sem resposta do classificador a decisão da tarefa fica como estava; só muda o nível
+            // que o usuário pediu.
+            let decisao = if !verdadeiro(v(d, "falha")) {
+                Some(decisao)
+            } else if nivel_forcado && !v(d, "nivel_final").is_null() {
+                let mut atual = objeto(campo(t, "decisao"));
+                atual.insert("nivel".into(), v(d, "nivel_final").clone());
+                atual.insert("modelo".into(), v(d, "modelo").clone());
+                Some(Value::Object(atual))
+            } else {
+                None
+            };
+            tarefas::tocar(&c.tarefas, &id, sessao, decisao.as_ref(), "mensagem")
                 .map(|_| vec![("tarefa_id", json!(id))])
         }
         None => tarefas::criar(
@@ -1828,7 +1841,11 @@ pub fn processar(
         },
     );
     let mut escolha = escolha_inicial;
-    if let Some(t) = escolha.tarefa.as_ref().filter(|_| por_escolha) {
+    if let Some(t) = escolha
+        .tarefa
+        .as_ref()
+        .filter(|_| por_escolha || falha.is_some())
+    {
         anterior = Some(Value::Object(anterior_da_tarefa(t)));
         if let Some(conf) = numero(&escolha.confianca) {
             respostas.insert("continuacao".into(), json!({"noul": conf}));
@@ -1837,16 +1854,16 @@ pub fn processar(
 
     let skill_f = skill_forcada.as_deref();
     let fase_s = fase_skill.as_deref();
+    let entrada_pol = politica::Entrada {
+        texto: &texto,
+        anterior: anterior.as_ref(),
+        nivel_forcado: nivel_forcado.as_deref(),
+        skill_forcada: skill_f,
+        fase_skill: fase_s,
+    };
     let mut d = match &falha {
-        Some(motivo) => politica::decisao_de_falha(config, &json!(motivo), skill_f, fase_s),
+        Some(motivo) => politica::decisao_de_falha(config, &json!(motivo), &entrada_pol),
         None => {
-            let entrada_pol = politica::Entrada {
-                texto: &texto,
-                anterior: anterior.as_ref(),
-                nivel_forcado: nivel_forcado.as_deref(),
-                skill_forcada: skill_f,
-                fase_skill: fase_s,
-            };
             let mut d = politica::decidir(config, &Value::Object(respostas.clone()), &entrada_pol);
             let bruto = respostas
                 .get("entregavel_texto")
@@ -1887,7 +1904,7 @@ pub fn processar(
     }
     let direta =
         modo == "on" && economia::vale_direto(c, config, entrada, &d, escolha.tarefa.as_ref());
-    for (k, val) in aplicar_tarefa(c, &escolha, &texto, &sid, &d) {
+    for (k, val) in aplicar_tarefa(c, &escolha, &texto, &sid, &d, nivel_forcado.is_some()) {
         d.insert(k.into(), val);
     }
     let fase_v = json!(fase);
