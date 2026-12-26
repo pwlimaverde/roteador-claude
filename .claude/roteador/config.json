@@ -78,6 +78,12 @@
     "security-audit": "rust-revisor",
     "documentation": "Documentation Writer"
   },
+  "modelo_minimo": {
+    "rust-planejador": "opus",
+    "rust-implementador": "sonnet",
+    "rust-revisor": "opus",
+    "rust-publicador": "sonnet"
+  },
   "pares_concorrentes": [],
   "extensoes": {
     "prevc": {

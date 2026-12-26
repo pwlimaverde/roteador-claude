@@ -7,7 +7,7 @@ pub const VERSAO_ATUAL: i64 = 2;
 pub const EXTENSOES: [&str; 4] = ["prevc", "execucao", "entrega_continua", "regras_projeto"];
 pub const SKILL_ENTREGA: &str = "entrega-continua";
 
-const DIRETAS: [&str; 13] = [
+const DIRETAS: [&str; 14] = [
     "economia",
     "modo_padrao",
     "projeto",
@@ -19,6 +19,7 @@ const DIRETAS: [&str; 13] = [
     "janela_tarefa_anterior_min",
     "log_max_bytes",
     "skill_para_especialista",
+    "modelo_minimo",
     "pares_concorrentes",
     "continuidade",
 ];

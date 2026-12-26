@@ -174,6 +174,30 @@ pub fn nivel_do_modelo(config: &Value, modelo: Option<&str>) -> Option<&'static 
         .find(|n| modelo_do_nivel(config, n).as_str() == Some(modelo))
 }
 
+/// Sobe `modelo` até o piso de `modelo_minimo` para o especialista da decisão. Só o modelo muda: o
+/// nível segue sendo o da tarefa. Nunca desce, e piso fora de `niveis` é ignorado.
+pub fn aplicar_modelo_minimo(config: &Value, d: &mut Map<String, Value>) {
+    let Some(minimo) = d
+        .get("especialista")
+        .and_then(Value::as_str)
+        .and_then(|e| campo(config, "modelo_minimo").get(e))
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    let nivel = d.get("nivel_final").and_then(Value::as_str);
+    let (Some(piso), Some(atual)) = (
+        nivel_do_modelo(config, Some(minimo)).and_then(indice),
+        nivel.and_then(indice),
+    ) else {
+        return;
+    };
+    if atual < piso {
+        d.insert("modelo".into(), json!(minimo));
+        d.insert("modelo_motivo".into(), json!("minimo"));
+    }
+}
+
 fn texto_opcional(v: &Value) -> Option<&str> {
     v.as_str()
 }
@@ -371,6 +395,10 @@ pub fn decidir(config: &Value, respostas: &Value, e: &Entrada<'_>) -> Map<String
     }
     d.insert("especialista".into(), esp);
     d.insert("especialista_motivo".into(), json!(motivo_esp));
+    // O nível pedido na mensagem vence o piso.
+    if e.nivel_forcado.is_none_or(str::is_empty) {
+        aplicar_modelo_minimo(config, &mut d);
+    }
     d
 }
 
@@ -411,6 +439,9 @@ pub fn decisao_de_falha(config: &Value, motivo: &Value, e: &Entrada<'_>) -> Map<
     d.insert("skill".into(), json!(skill));
     d.insert("skill_motivo".into(), json!(skill_motivo));
     d.insert("retomar".into(), Value::Bool(false));
+    if forcado.is_none() {
+        aplicar_modelo_minimo(config, &mut d);
+    }
     d
 }
 
@@ -517,6 +548,72 @@ mod testes {
             ),
             (Some("Code Reviewer"), Some("skill"))
         );
+    }
+
+    fn config_com_piso() -> Value {
+        let mut c = config();
+        c["modelo_minimo"] = json!({"Code Reviewer": "opus", "Bug Fixer": "sonnet", "Outro": "x"});
+        c
+    }
+
+    fn decide(esp: &str, nivel: &str, forcado: Option<&str>) -> Map<String, Value> {
+        let r = json!({"nivel": {"choice": nivel, "confidence": 0.9},
+                       "especialista": {"choice": esp, "confidence": 0.9}});
+        let e = Entrada {
+            nivel_forcado: forcado,
+            ..Default::default()
+        };
+        decidir(&config_com_piso(), &r, &e)
+    }
+
+    #[test]
+    fn modelo_minimo_sobe_o_modelo_sem_mudar_o_nivel() {
+        let d = decide("Code Reviewer", "simples", None);
+        assert_eq!(
+            (&d["modelo"], &d["nivel_final"], &d["modelo_motivo"]),
+            (&json!("opus"), &json!("simples"), &json!("minimo"))
+        );
+        // O especialista que veio da skill também tem piso.
+        let r = json!({"nivel": {"choice": "rotina", "confidence": 0.9},
+                       "skill": {"choice": "code-review", "confidence": 0.9,
+                                 "probabilities": {"code-review": 0.9}}});
+        let d = decidir(&config_com_piso(), &r, &Entrada::default());
+        assert_eq!(d["modelo"], "opus");
+    }
+
+    #[test]
+    fn modelo_minimo_nao_desce_nem_atinge_os_outros() {
+        for (esp, nivel, modelo) in [
+            ("Bug Fixer", "dificil", "opus"),
+            ("Bug Fixer", "rotina", "sonnet"),
+            ("Sem Piso", "simples", "haiku"),
+            // Piso que não é modelo de nenhum nível.
+            ("Outro", "simples", "haiku"),
+        ] {
+            let d = decide(esp, nivel, None);
+            assert_eq!(d["modelo"], modelo, "{esp} {nivel}");
+            assert!(!d.contains_key("modelo_motivo"), "{esp} {nivel}");
+        }
+    }
+
+    #[test]
+    fn nivel_pedido_vence_o_modelo_minimo() {
+        let d = decide("Code Reviewer", "dificil", Some("simples"));
+        assert_eq!(d["modelo"], "haiku");
+    }
+
+    #[test]
+    fn modelo_minimo_vale_com_o_classificador_fora() {
+        let ant = json!({"nivel_final": "simples", "especialista": "Code Reviewer"});
+        let mut e = Entrada {
+            anterior: Some(&ant),
+            ..Default::default()
+        };
+        let d = decisao_de_falha(&config_com_piso(), &json!("timeout"), &e);
+        assert_eq!(d["modelo"], "opus");
+        e.nivel_forcado = Some("simples");
+        let d = decisao_de_falha(&config_com_piso(), &json!("timeout"), &e);
+        assert_eq!(d["modelo"], "haiku");
     }
 
     #[test]

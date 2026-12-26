@@ -11,6 +11,7 @@ use crate::catalogo::{frontmatter, CatalogoArquivos};
 use crate::roteador::SKILL_ENTREGA;
 use roteador_nucleo::config::{extensao_ativa, fontes_catalogo, versao};
 use roteador_nucleo::json::{campo, objeto};
+use roteador_nucleo::politica::nivel_do_modelo;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -224,6 +225,19 @@ pub fn validar(
             if !nomes.contains_key(esp) {
                 erros.push(format!(
                     "skill_para_especialista.{slug}: especialista `{esp}` não existe"
+                ));
+            }
+        }
+    }
+
+    if let Some(mapa) = config.get("modelo_minimo").and_then(Value::as_object) {
+        for (esp, modelo) in mapa {
+            if !nomes.contains_key(esp) {
+                erros.push(format!("modelo_minimo: especialista `{esp}` não existe"));
+            }
+            if nivel_do_modelo(config, modelo.as_str()).is_none() {
+                erros.push(format!(
+                    "modelo_minimo.{esp}: {modelo} não é o modelo de nenhum nível"
                 ));
             }
         }

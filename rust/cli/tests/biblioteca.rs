@@ -172,6 +172,20 @@ fn especialista_inexistente_e_reprovado() {
 }
 
 #[test]
+fn modelo_minimo_invalido_e_reprovado() {
+    let p = Projeto::novo();
+    p.config(r#"{"modelo_minimo": {"nao-existe": "sonnet", "especialista-x": "outro"}}"#);
+    let (codigo, saida) = p.rodar(&["validar"]);
+    assert_eq!(codigo, 1);
+    assert!(
+        saida.contains("modelo_minimo: especialista `nao-existe` não existe"),
+        "{saida}"
+    );
+    assert!(saida.contains("modelo_minimo.especialista-x"), "{saida}");
+    assert!(!saida.contains("modelo_minimo.nao-existe"), "{saida}");
+}
+
+#[test]
 fn chave_antiga_skills_manuais_e_reprovada() {
     let p = Projeto::novo();
     p.config(r#"{"skills_manuais": ["alfa"]}"#);

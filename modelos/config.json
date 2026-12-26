@@ -87,6 +87,7 @@
     "lembrete_por_mensagem": true
   },
   "skill_para_especialista": {},
+  "modelo_minimo": {},
   "pares_concorrentes": [],
   "extensoes": {
     "prevc": {
