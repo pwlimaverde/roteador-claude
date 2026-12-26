@@ -52,6 +52,7 @@
   "economia": {
     "modelo_coordenador": "claude-haiku-5-5",
     "compactar_em": 130000,
+    "compactador": "jev",
     "direto_ate_tokens": 100000
   },
   "catalogo": {

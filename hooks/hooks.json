@@ -1,5 +1,8 @@
 {
   "description": "Roteador: decisão por mensagem, tarefas e continuidade após limite de uso (motor em bin/roteador).",
+  "modules": [
+    "./compactar.mjs"
+  ],
   "hooks": {
     "UserPromptSubmit": [
       {

@@ -9,6 +9,7 @@ mod biblioteca;
 mod caminhos;
 mod catalogo;
 mod classificador;
+mod compactador;
 mod continuidade;
 mod descoberta;
 mod economia;
@@ -55,11 +56,14 @@ enum Comando {
         acao: Option<AcaoTarefa>,
     },
     /// Modo do roteador (on | skills | off), o estado atual ou os controles de economia:
-    /// `compactar <tokens|auto>` e `direto <tokens|on|off>`.
+    /// `compactar <tokens|auto>`, `compactador <jev|claude>` e `direto <tokens|on|off>`.
     Modo {
         acao: Option<String>,
         valor: Option<String>,
     },
+    /// Compacta a conversa sem resumo (evento `session.compact` no stdin; usado por
+    /// `hooks/compactar.mjs`).
+    Compactar,
     /// Linha de status do Claude Code (JSON da sessão no stdin).
     StatusLinha,
     /// Mascara segredos do texto do stdin.
@@ -507,13 +511,21 @@ fn executar(cli: Cli) -> i32 {
             let acao = acao.unwrap_or_else(|| "status".into());
             match acao.as_str() {
                 "compactar" => economia::compactar(&c, &cfg, valor.as_deref()),
+                "compactador" => economia::compactador(&c, &cfg, valor.as_deref()),
                 "direto" => economia::direto(&c, &cfg, valor.as_deref()),
                 _ if valor.is_some() => {
-                    eprintln!("erro: `{acao}` não aceita valor (use `compactar` ou `direto`)");
+                    eprintln!("erro: `{acao}` não aceita valor (use `compactar`, `compactador` ou `direto`)");
                     2
                 }
                 _ => status::modo(&c, &cfg, &raiz, &acao),
             }
+        }
+        Comando::Compactar => {
+            if desligado() {
+                println!("{}", json!({"motivo": "desligado"}));
+                return 0;
+            }
+            compactador::comando(&caminhos::resolver(), &ler_evento())
         }
         Comando::StatusLinha => {
             let c = caminhos::resolver();

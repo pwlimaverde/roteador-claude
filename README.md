@@ -14,10 +14,10 @@ continuidade retoma a sessão no ponto certo.
 | Caminho | Papel |
 |---|---|
 | `.claude-plugin/` | Manifesto e marketplace de um plugin só |
-| `hooks/` | `hooks.json` registra os eventos; todos passam por `roteador.sh`, que confere se o binário roda e lhe entrega o evento |
+| `hooks/` | `hooks.json` registra os eventos; todos passam por `roteador.sh`, que confere se o binário roda e lhe entrega o evento. `compactar.mjs` é a única peça fora do Rust: a ponte, sem lógica, que o Claude Code exige para trocar as mensagens na compactação |
 | `bin/roteador` (`.exe` no Windows) | Binário do motor, copiado de `rust/target/release/` após o build. Não é versionado (`.gitignore`) |
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
-| `rust/cli/` | Binário `roteador`: `hook`, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `versao` |
+| `rust/cli/` | Binário `roteador`: `hook`, `compactar`, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `versao` |
 | `rust/ferramentas/` | Binário `roteador-ferramentas` (só desenvolvimento): `corpus conferir|gravar`, `medir`, `troca --status|--reverter` |
 | `commands/`, `skills/roteador-uso/` | `/roteador`, `/tarefas` e a skill de uso do coordenador |
 | `modelos/` | `config.json` (esquema v2), `regras.md` (vazio) e `env.exemplo`, copiados pelo `instalar` |
@@ -98,11 +98,15 @@ A sessão coordenadora recebe todos os pedidos e cresce. O roteador cuida disso 
 | Automático | Controle |
 |---|---|
 | **Compactação por tamanho.** `/roteador on` grava o limite do Claude Code para o Haiku, no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões desse modelo e não troca um limite já escolhido | `/roteador compactar 130k` ou `auto` |
-| **Resumo com as tarefas.** Ao compactar, o resumo mantém as tarefas abertas e os `agent_id` dos subagentes | sempre, exceto em `off` |
+| **Compactação sem resumo.** O Jev diz o que ainda importa: saídas de ferramenta, relatórios de subagente e respostas longas dispensadas são encurtadas ou saem; o resto fica palavra por palavra, e o que você escreveu nunca é tocado. Leva menos de 1 s | `/roteador compactador jev` ou `claude` |
+| **Resumo com as tarefas.** Quando a etapa acima não reduz o bastante (comum em sessão só de coordenação), falha ou você passa instruções ao `/compact`, vale o resumo do Claude Code. Ele mantém as tarefas abertas e os `agent_id` dos subagentes | sempre, exceto em `off` |
 | **Resposta direta.** Pergunta simples, com a sessão pequena e já no modelo do nível, é respondida nela mesma. Mudança de código sempre vai a um subagente | `/roteador direto 80k`, `on` ou `off` |
 
 Os padrões ficam em `economia` no `config.json` (`compactar_em: 0` não mexe no limite). O `/clear`
 continua manual: apagar a conversa sem pedido perderia contexto.
+
+Cada compactação fica em `.claude/roteador/compactacoes.jsonl` (tamanhos, tempo e, se houve resumo, o
+motivo). Desative o plugin `fast-jev-compaction`, se o tiver: os dois tratariam o mesmo evento.
 
 ## Instalação
 

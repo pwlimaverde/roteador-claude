@@ -49,7 +49,7 @@ jobs:
         run: |
           nome="roteador-${GITHUB_REF_NAME}-${{ matrix.alvo }}"
           mkdir -p "pacote/$nome/bin"
-          cp -r .claude-plugin commands corpus hooks modelos skills README.md CHANGELOG.md "pacote/$nome/"
+          cp -r .claude-plugin commands corpus hooks modelos skills README.md CHANGELOG.md LICENCAS-DE-TERCEIROS.md "pacote/$nome/"
           cp "rust/target/${{ matrix.alvo }}/release/${{ matrix.binario }}" "pacote/$nome/bin/"
           tar -czf "$nome.tar.gz" -C pacote "$nome"
       - uses: actions/upload-artifact@v4
