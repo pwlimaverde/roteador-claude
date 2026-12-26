@@ -2,6 +2,8 @@
 type: agent
 name: AI Specialist
 description: Design and tune the classifier integration (Jev questions, thresholds, fallback)
+model: sonnet
+tools: Read, Edit, Write, Bash
 agentType: ai-specialist
 phases: [P, E]
 generated: 2026-06-10
