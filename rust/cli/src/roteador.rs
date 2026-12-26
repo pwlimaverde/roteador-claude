@@ -489,7 +489,7 @@ pub fn regras_para_sessao(c: &Caminhos, sid: &str, source: &Value) -> String {
 }
 
 // ------------------------------------------------------- estado por sessão
-fn sid_valido(sid: &str) -> bool {
+pub fn sid_valido(sid: &str) -> bool {
     let mut chars = sid.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
         && sid.len() <= 128

@@ -425,6 +425,62 @@ pub fn tarefa_do_subagente(pasta: &Path, agent_id: &str, sessao: Option<&str>) -
         .map(str::to_string)
 }
 
+/// O que a retenção faz com uma tarefa.
+pub enum Destino {
+    Manter,
+    /// `abandonada`: sai da lista, mas dá para retomar.
+    Abandonar,
+    Apagar,
+}
+
+/// Aplica a retenção às tarefas do índice, sob a trava (sem espera). Os contadores ficam.
+pub fn limpar(pasta: &Path, decidir: impl Fn(&str, &Value) -> Destino) -> io::Result<()> {
+    if !pasta.join("indice.json").is_file() {
+        return Ok(());
+    }
+    let _trava = travar(&pasta.join("indice.lock"), Duration::ZERO)?;
+    let mut indice = ler_indice(pasta);
+    let ids: Vec<String> = indice
+        .get("tarefas")
+        .and_then(Value::as_object)
+        .map(|t| t.keys().filter(|id| valido(id)).cloned().collect())
+        .unwrap_or_default();
+    let mut mudou = false;
+    for id in ids {
+        let (Some(arq), Some(mut tarefa)) = (arquivo(pasta, &id), ler(pasta, &id)) else {
+            continue;
+        };
+        if !std::fs::symlink_metadata(&arq).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        match decidir(&id, &tarefa) {
+            Destino::Manter => continue,
+            Destino::Abandonar => {
+                if let Some(t) = tarefa.as_object_mut() {
+                    let de = t.get("estado").cloned().unwrap_or(Value::Null);
+                    let dados = [("de", de), ("motivo", json!("sem_atividade"))];
+                    evento(t, "abandonada", &dados);
+                    t.insert("estado".into(), json!("abandonada"));
+                    // O prazo para apagar conta daqui.
+                    t.insert("atualizada_em".into(), json!(escrever_iso(agora())));
+                }
+                gravar(pasta, &mut indice, &tarefa)?;
+            }
+            Destino::Apagar => {
+                std::fs::remove_file(&arq)?;
+                if let Some(t) = indice.get_mut("tarefas").and_then(Value::as_object_mut) {
+                    t.shift_remove(&id);
+                }
+            }
+        }
+        mudou = true;
+    }
+    if mudou {
+        gravar_indice(pasta, &mut indice)?;
+    }
+    Ok(())
+}
+
 /// Marca que o relatório já foi pedido; `false` se já estava marcado ou se não deu para gravar.
 pub fn marcar_lembrete(pasta: &Path, id: &str) -> bool {
     const CHAVE: &str = "relatorio_pedido_em";

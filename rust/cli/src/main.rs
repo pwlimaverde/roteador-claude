@@ -19,6 +19,7 @@ mod instalar;
 mod pausa;
 mod relatorio;
 mod relogio;
+mod retencao;
 mod roteador;
 mod segredos;
 mod selecao;
@@ -496,6 +497,13 @@ fn comando_hook() -> i32 {
         let mut out = std::io::stdout();
         let _ = out.write_all(roteador_nucleo::formato::compacto(&s).as_bytes());
         let _ = out.flush();
+    }
+    if evento == "SessionStart" {
+        if let Ok(cfg) = roteador::carregar_config(&c) {
+            if roteador::ler_modo(&c, &cfg) != "off" {
+                retencao::limpar(&c, &cfg);
+            }
+        }
     }
     codigo_do_gancho(evento, codigo)
 }
