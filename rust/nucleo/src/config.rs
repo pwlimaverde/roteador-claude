@@ -221,6 +221,9 @@ pub fn normalizar(config: &Value) -> Result<Value, ConfigInvalida> {
     regras.entry("no_inicio").or_insert(json!(false));
     regras.entry("lembrete_por_mensagem").or_insert(json!(true));
     interna.insert("regras".into(), Value::Object(regras));
+    let mut relatorios = objeto_de(v2.get("relatorios"));
+    relatorios.entry("pasta").or_insert(Value::Null);
+    interna.insert("relatorios".into(), Value::Object(relatorios));
     interna.entry("modo_padrao").or_insert(json!("skills"));
     interna.entry("nivel_em_falha").or_insert(json!("rotina"));
     interna
@@ -237,6 +240,28 @@ pub fn normalizar(config: &Value) -> Result<Value, ConfigInvalida> {
         }
     }
     Ok(Value::Object(interna))
+}
+
+/// `relatorios.pasta`, relativa ao projeto; `None` é a pasta padrão. Recusa caminho absoluto (nas
+/// formas do Linux e do Windows) e com `..`: a gravação nunca sai do projeto.
+pub fn pasta_dos_relatorios(config: &Value) -> Result<Option<String>, String> {
+    let texto = match config.get("relatorios").and_then(|r| r.get("pasta")) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) => s.trim(),
+        Some(_) => return Err("relatorios.pasta deve ser um texto".into()),
+    };
+    if texto.is_empty() {
+        return Ok(None);
+    }
+    let fora = texto.starts_with(['/', '\\', '~'])
+        || texto.contains([':', '\0'])
+        || texto.split(['/', '\\']).any(|p| p == "..");
+    if fora {
+        return Err(format!(
+            "relatorios.pasta deve ser relativa ao projeto, sem `..`: '{texto}'"
+        ));
+    }
+    Ok(Some(texto.to_string()))
 }
 
 /// Extensão ligada (sem a chave `extensoes`, todas ligadas, como na v1).
@@ -314,5 +339,27 @@ mod testes {
             normalizar(&json!({"versao": 2, "niveis": {}, "limiares": {}})),
             Err(ConfigInvalida::SemChave("projeto"))
         );
+    }
+
+    #[test]
+    fn pasta_dos_relatorios_fica_no_projeto() {
+        let p = |v: Value| pasta_dos_relatorios(&json!({"relatorios": {"pasta": v}}));
+        assert_eq!(
+            p(json!("docs/relatorios")),
+            Ok(Some("docs/relatorios".into()))
+        );
+        assert_eq!(p(Value::Null), Ok(None));
+        assert_eq!(pasta_dos_relatorios(&json!({})), Ok(None));
+        for fora in [
+            "/tmp/x",
+            "../x",
+            "a/../../x",
+            r"C:\x",
+            r"\\srv\x",
+            r"a\..\x",
+            "~/x",
+        ] {
+            assert!(p(json!(fora)).is_err(), "{fora}");
+        }
     }
 }

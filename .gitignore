@@ -10,6 +10,7 @@ tarefas/
 modo
 status.txt
 catalogo.json
+/.claude/roteador/relatorios/
 
 # Segredos e configuração local
 .env

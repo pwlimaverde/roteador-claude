@@ -487,6 +487,15 @@ fn aplicar_passo(
 
 // ------------------------------------------------------------- verificação
 /// Roda um comando com prazo: (código, stdout sem espaços nas pontas). 127 se não iniciou.
+/// Saída de um comando git (sem travas opcionais, para não atrapalhar quem está usando o
+/// repositório); `None` em erro, fora de um repositório ou depois de `timeout_s`.
+pub(crate) fn git(pasta: &Path, args: &[&str], timeout_s: u64) -> Option<String> {
+    let mut comando = vec!["git", "--no-optional-locks"];
+    comando.extend(args);
+    let (codigo, saida) = rodar(&comando, pasta, timeout_s);
+    (codigo == 0).then(|| saida.trim_end().to_string())
+}
+
 fn rodar(comando: &[&str], cwd: &Path, timeout_s: u64) -> (i32, String) {
     let Some((programa, args)) = comando.split_first() else {
         return (127, String::new());
@@ -514,7 +523,7 @@ fn rodar(comando: &[&str], cwd: &Path, timeout_s: u64) -> (i32, String) {
     let codigo = loop {
         match filho.try_wait() {
             Ok(Some(s)) => break s.code().unwrap_or(1),
-            Ok(None) if Instant::now() < limite => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < limite => std::thread::sleep(Duration::from_millis(5)),
             _ => {
                 let _ = filho.kill();
                 let _ = filho.wait();

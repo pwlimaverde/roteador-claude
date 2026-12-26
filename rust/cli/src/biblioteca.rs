@@ -363,6 +363,9 @@ pub fn comando_validar(c: &Caminhos, config: &Value, teto: usize, sem_chave: boo
         .unwrap_or(Value::Null);
     let mut relatorio = validar(c, config, &bruta, teto);
     relatorio.erros.extend(crate::segredos::mal_guardados(c));
+    relatorio
+        .erros
+        .extend(roteador_nucleo::config::pasta_dos_relatorios(config).err());
     if !sem_chave {
         relatorio.erros.extend(crate::segredos::falta(c, config));
     }

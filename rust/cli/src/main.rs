@@ -16,6 +16,7 @@ mod descoberta;
 mod economia;
 mod execucao;
 mod instalar;
+mod relatorio;
 mod relogio;
 mod roteador;
 mod segredos;
@@ -55,6 +56,14 @@ enum Comando {
     Tarefa {
         #[command(subcommand)]
         acao: Option<AcaoTarefa>,
+    },
+    /// Relatórios de tarefa: salvar | listar | buscar <palavras> | mostrar <id>.
+    Relatorio {
+        /// Projeto dono do estado (padrão: `CLAUDE_PROJECT_DIR`, senão a pasta atual).
+        #[arg(long, global = true)]
+        projeto: Option<PathBuf>,
+        #[command(subcommand)]
+        acao: Option<AcaoRelatorio>,
     },
     /// Modo do roteador (on | skills | off), o estado atual ou os controles de economia:
     /// `compactar <tokens|auto>`, `compactador <jev|claude>` e `direto <tokens|on|off>`.
@@ -125,6 +134,36 @@ enum Comando {
     Instalar {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AcaoRelatorio {
+    /// Grava o relatório da tarefa, com os quatro tópicos em markdown no stdin.
+    Salvar {
+        #[arg(long)]
+        tarefa: String,
+        #[arg(long, value_parser = roteador_nucleo::relatorio::TIPOS)]
+        tipo: String,
+        /// `concluida` fecha a tarefa; as outras a mantêm aberta.
+        #[arg(long, value_parser = roteador_nucleo::relatorio::SITUACOES)]
+        situacao: String,
+        /// Padrão: a linha `# …` do texto ou o título da tarefa.
+        #[arg(long)]
+        titulo: Option<String>,
+    },
+    Listar {
+        #[arg(long)]
+        dias: Option<u32>,
+        #[arg(long, value_parser = roteador_nucleo::relatorio::TIPOS)]
+        tipo: Option<String>,
+    },
+    Buscar {
+        #[arg(required = true)]
+        palavras: Vec<String>,
+    },
+    Mostrar {
+        id: String,
     },
 }
 
@@ -505,6 +544,40 @@ fn codigo_do_gancho(evento: &str, codigo: i32) -> i32 {
     }
 }
 
+fn comando_relatorio(projeto: Option<PathBuf>, acao: Option<AcaoRelatorio>) -> i32 {
+    if let Some(p) = projeto.as_ref().filter(|p| !p.is_dir()) {
+        eprintln!("erro: projeto não encontrado: {}", p.display());
+        return 1;
+    }
+    let c = caminhos::resolver_em(projeto);
+    let cfg = match roteador::carregar_config(&c) {
+        Ok(cfg) => cfg,
+        Err(erro) => return configuracao_invalida(erro),
+    };
+    match acao.unwrap_or(AcaoRelatorio::Listar {
+        dias: None,
+        tipo: None,
+    }) {
+        AcaoRelatorio::Salvar {
+            tarefa,
+            tipo,
+            situacao,
+            titulo,
+        } => {
+            let pedido = relatorio::Salvar {
+                tarefa: &tarefa,
+                tipo: &tipo,
+                situacao: &situacao,
+                titulo: titulo.as_deref(),
+            };
+            relatorio::salvar(&c, &cfg, &pedido, &ler_stdin())
+        }
+        AcaoRelatorio::Listar { dias, tipo } => relatorio::listar(&c, &cfg, dias, tipo.as_deref()),
+        AcaoRelatorio::Buscar { palavras } => relatorio::buscar(&c, &cfg, &palavras),
+        AcaoRelatorio::Mostrar { id } => relatorio::mostrar(&c, &cfg, &id),
+    }
+}
+
 fn executar(cli: Cli) -> i32 {
     match cli.comando {
         Comando::Politica => comando_politica(),
@@ -516,6 +589,7 @@ fn executar(cli: Cli) -> i32 {
                 AcaoTarefa::Fechar { id, abandonar } => tarefa::fechar(&c, &id, abandonar),
             }
         }
+        Comando::Relatorio { projeto, acao } => comando_relatorio(projeto, acao),
         Comando::Modo { acao, valor } => {
             let c = caminhos::resolver();
             let cfg = carregar_config(&c);
