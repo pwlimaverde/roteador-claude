@@ -91,6 +91,19 @@ bin/roteador catalogo --json
 
 A qualidade depende da `description` de cada skill: diga o que ela faz e quando usar.
 
+## Economia de tokens no modo `on`
+
+A sessão coordenadora recebe todos os pedidos e cresce. O roteador cuida disso sozinho:
+
+| Automático | Controle |
+|---|---|
+| **Compactação por tamanho.** `/roteador on` grava o limite do Claude Code para o Haiku, no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões desse modelo e não troca um limite já escolhido | `/roteador compactar 130k` ou `auto` |
+| **Resumo com as tarefas.** Ao compactar, o resumo mantém as tarefas abertas e os `agent_id` dos subagentes | sempre, exceto em `off` |
+| **Resposta direta.** Pergunta simples, com a sessão pequena e já no modelo do nível, é respondida nela mesma. Mudança de código sempre vai a um subagente | `/roteador direto 80k`, `on` ou `off` |
+
+Os padrões ficam em `economia` no `config.json` (`compactar_em: 0` não mexe no limite). O `/clear`
+continua manual: apagar a conversa sem pedido perderia contexto.
+
 ## Instalação
 
 ```bash
@@ -146,7 +159,7 @@ estado; `troca --reverter [<backup>]` desfaz a troca. A troca em si foi aplicada
 
 ## Estado atual
 
-Versão 0.6.0. Para clonar e continuar em outra máquina:
+Versão 0.7.0. Para clonar e continuar em outra máquina:
 `docs/CLONAR-E-CONTINUAR.md`. Progresso em `docs/checklist.md`, decisões em
 `docs/decisoes.md` e mudanças em `CHANGELOG.md`.
 

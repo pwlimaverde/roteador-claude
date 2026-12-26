@@ -1,0 +1,165 @@
+//! Economia da sessão coordenadora: compactação, resposta direta e instruções do resumo.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use roteador_ferramentas::corpus::Temporario;
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+struct Casa(Temporario);
+
+impl Casa {
+    fn novo() -> Self {
+        let c = Casa(Temporario::novo("roteador-economia-").unwrap());
+        let modelo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modelos/config.json");
+        let estado = c.projeto().join(".claude/roteador");
+        fs::create_dir_all(&estado).unwrap();
+        fs::create_dir_all(c.0 .0.join("usuario")).unwrap();
+        fs::copy(modelo, estado.join("config.json")).unwrap();
+        c
+    }
+    fn projeto(&self) -> PathBuf {
+        self.0 .0.join("app")
+    }
+    fn ajustes(&self) -> PathBuf {
+        self.0 .0.join("usuario/settings.json")
+    }
+    fn rodar(&self, args: &[&str], entrada: &str) -> (i32, String) {
+        let mut filho = Command::new(env!("CARGO_BIN_EXE_roteador"))
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", self.0 .0.join("home"))
+            .env("CLAUDE_CONFIG_DIR", self.0 .0.join("usuario"))
+            .env("CLAUDE_PROJECT_DIR", self.projeto())
+            .env("ROTEADOR_CONTINUIDADE_DIR", self.0 .0.join("continuidade"))
+            .env("TYPESAFE_API_KEY", "chave-de-teste")
+            .env("ROTEADOR_CLASSIFICADOR", "gravado")
+            .env("ROTEADOR_RESPOSTAS", self.0 .0.join("respostas.json"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = filho.stdin.take().unwrap();
+        let _ = stdin.write_all(entrada.as_bytes());
+        drop(stdin);
+        let s = filho.wait_with_output().unwrap();
+        (
+            s.status.code().unwrap(),
+            String::from_utf8(s.stdout).unwrap(),
+        )
+    }
+    fn janela(&self) -> Value {
+        let v: Value = serde_json::from_str(&fs::read_to_string(self.ajustes()).unwrap()).unwrap();
+        v["modelSettings"]["claude-haiku-5-5"]["autoCompactWindow"].clone()
+    }
+    /// Contexto injetado para uma mensagem, com a sessão num modelo e tamanho dados.
+    fn mensagem(&self, modelo: &str, tokens: u64, nivel: &str, texto: f64) -> String {
+        let t = self.0 .0.join("t.jsonl");
+        let fala = json!({"type": "assistant", "message": {"model": modelo,
+            "usage": {"input_tokens": 0, "cache_read_input_tokens": tokens}}});
+        fs::write(&t, format!("{fala}\n")).unwrap();
+        fs::write(
+            self.0 .0.join("respostas.json"),
+            json!({"respostas": {
+                "nivel": {"choice": nivel, "confidence": 0.99},
+                "especialista": {"choice": "general-purpose", "confidence": 0.9},
+                "risco": {"noul": 0.0}, "entregavel_texto": {"noul": texto}}})
+            .to_string(),
+        )
+        .unwrap();
+        let e = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s",
+            "prompt": "o que significa esse erro?", "transcript_path": t});
+        let v: Value = serde_json::from_str(&self.rodar(&["hook"], &e.to_string()).1).unwrap();
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+}
+
+const HAIKU: &str = "claude-haiku-5-5";
+
+#[test]
+fn ligar_aplica_o_limite_sem_perder_ajustes() {
+    let c = Casa::novo();
+    let antes = json!({"env": {"X": "1"}, "modelSettings": {HAIKU: {"effortLevel": "low"}}});
+    fs::write(c.ajustes(), antes.to_string()).unwrap();
+    assert_eq!(c.rodar(&["modo", "on"], "").0, 0);
+    assert_eq!(c.janela(), 130_000);
+    let v: Value = serde_json::from_str(&fs::read_to_string(c.ajustes()).unwrap()).unwrap();
+    assert_eq!(v["env"]["X"], "1");
+    assert_eq!(v["modelSettings"][HAIKU]["effortLevel"], "low");
+    // A escolha da pessoa não é desfeita ao religar.
+    assert_eq!(c.rodar(&["modo", "compactar", "auto"], "").0, 0);
+    c.rodar(&["modo", "on"], "");
+    assert_eq!(c.janela(), "auto");
+    c.rodar(&["modo", "compactar", "200k"], "");
+    assert_eq!(c.janela(), 200_000);
+    assert_eq!(c.rodar(&["modo", "compactar", "50k"], "").0, 1);
+    assert_eq!(c.janela(), 200_000);
+}
+
+#[test]
+fn ajustes_ilegiveis_ficam_intactos() {
+    let c = Casa::novo();
+    fs::write(c.ajustes(), "{ quebrado").unwrap();
+    assert_eq!(c.rodar(&["modo", "compactar", "130k"], "").0, 1);
+    assert_eq!(c.rodar(&["modo", "on"], "").0, 0);
+    assert_eq!(fs::read_to_string(c.ajustes()).unwrap(), "{ quebrado");
+}
+
+#[test]
+fn pergunta_simples_e_respondida_na_sessao_pequena() {
+    let c = Casa::novo();
+    c.rodar(&["modo", "on"], "");
+    let direto = |t: &str| t.contains("responda você mesmo") && !t.contains("SÓ coordenadora");
+    assert!(direto(&c.mensagem(HAIKU, 60_000, "simples", 0.9)));
+    // Sessão grande, outro modelo, nível maior ou entrega de código: delega.
+    for (modelo, tokens, nivel, texto) in [
+        (HAIKU, 150_000, "simples", 0.9),
+        ("claude-opus-5-6", 60_000, "simples", 0.9),
+        (HAIKU, 60_000, "dificil", 0.9),
+        (HAIKU, 60_000, "simples", 0.1),
+    ] {
+        let t = c.mensagem(modelo, tokens, nivel, texto);
+        assert!(t.contains("SÓ coordenadora") && !direto(&t), "{t}");
+    }
+    assert_eq!(c.rodar(&["modo", "direto", "off"], "").0, 0);
+    assert!(!direto(&c.mensagem(HAIKU, 60_000, "simples", 0.9)));
+    assert_eq!(c.rodar(&["modo", "direto", "80"], "").0, 1);
+    assert_eq!(c.rodar(&["modo", "on", "80k"], "").0, 2);
+    let (_, saida) = c.rodar(&["modo", "direto", "80k"], "");
+    assert!(saida.contains("80000"), "{saida}");
+    let (_, saida) = c.rodar(&["modo", "direto", "on"], "");
+    assert!(saida.contains("100000"), "{saida}");
+    assert!(direto(&c.mensagem(HAIKU, 60_000, "simples", 0.9)));
+}
+
+#[test]
+fn resumo_preserva_as_tarefas_da_sessao() {
+    let c = Casa::novo();
+    c.rodar(&["modo", "on"], "");
+    c.mensagem(HAIKU, 150_000, "dificil", 0.1);
+    let evento = |sid: &str, extra: Value| {
+        let mut e = json!({"hook_event_name": "PreCompact", "session_id": sid, "trigger": "auto"});
+        e.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        c.rodar(&["hook"], &e.to_string())
+    };
+    let (codigo, texto) = evento("s", json!({}));
+    assert_eq!(codigo, 0);
+    assert!(
+        texto.contains("- T-") && texto.contains("o que significa esse erro?"),
+        "{texto}"
+    );
+    assert!(!evento("outra", json!({})).1.contains("- T-"));
+    assert_eq!(evento("s", json!({"agent_id": "a1"})).1, "");
+    c.rodar(&["modo", "off"], "");
+    assert_eq!(evento("s", json!({})).1, "");
+}

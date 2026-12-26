@@ -12,7 +12,7 @@ use crate::caminhos::{maquina, rotulo_maquina, Caminhos};
 use crate::catalogo::CatalogoArquivos;
 use crate::classificador::{self, Erro as ErroCls};
 use crate::relogio::agora;
-use crate::{catalogo, execucao, selecao, status, tarefas};
+use crate::{catalogo, economia, execucao, selecao, status, tarefas};
 use regex::Regex;
 use roteador_nucleo::config::{self as nucleo_config, extensao_ativa, fontes_catalogo};
 use roteador_nucleo::interno::{MARCA_CONTINUIDADE, PREFIXOS_RETORNO_INTERNO};
@@ -45,6 +45,12 @@ devolve o resultado. Pesquisar, executar, conferir e revisar, aqui, é exigir do
 checar o relatório. Este parágrafo é só desta sessão: não o repasse ao subagente.";
 
 pub const LEMBRETE_REGRAS: &str = "[regras] As regras do início da sessão continuam valendo.";
+
+/// Abre a decisão de responder na própria sessão (`economia::vale_direto`).
+const DIRETO: &str =
+    "[roteador] Pergunta simples e sessão pequena: responda você mesmo, nesta sessão, sem abrir \
+subagente. Vale só para esta mensagem. Se ela exigir mudar arquivos ou uma investigação longa, \
+delegue a um subagente.";
 
 const AO_FINAL: &str =
     "Ao final: se o entregável for texto, entregue ao usuário o texto completo do subagente; se \
@@ -518,7 +524,10 @@ fn registrar_sessao(c: &Caminhos, registro: &Map<String, Value>, status: &str) {
             .and_then(Value::as_str)
             .unwrap_or("");
         if let Some(skill) = registro.get("skill").filter(|s| verdadeiro(s)) {
-            if injetado.starts_with("caminho") || injetado.starts_with("delegacao+caminho") {
+            if ["caminho", "delegacao+caminho", "direto+caminho"]
+                .iter()
+                .any(|p| injetado.starts_with(p))
+            {
                 let indicadas = roteador_nucleo::json::lista_mut(estado, "skills_indicadas");
                 if !indicadas.contains(skill) {
                     indicadas.push(skill.clone());
@@ -1876,6 +1885,8 @@ pub fn processar(
             };
         }
     }
+    let direta =
+        modo == "on" && economia::vale_direto(c, config, entrada, &d, escolha.tarefa.as_ref());
     for (k, val) in aplicar_tarefa(c, &escolha, &texto, &sid, &d) {
         d.insert(k.into(), val);
     }
@@ -1893,8 +1904,18 @@ pub fn processar(
         "nada"
     };
     let mut injetado = format!("{injetado}+regra");
-    let contexto = contexto_para_claude(&modo, &d, ja, config);
-    if modo == "on" {
+    let contexto = if direta {
+        registro.insert("execucao_direta".into(), json!(true));
+        format!(
+            "{DIRETO}\n{}",
+            contexto_para_claude("skills", &d, ja, config)
+        )
+    } else {
+        contexto_para_claude(&modo, &d, ja, config)
+    };
+    if direta {
+        injetado = format!("direto+{injetado}");
+    } else if modo == "on" {
         injetado = format!("delegacao+{injetado}");
     }
     registro.insert("injetado".into(), json!(injetado));

@@ -168,6 +168,9 @@ pub fn texto_status(config: &Value, raiz: &Path, decisao: Option<&Value>, modo: 
         v if roteador_nucleo::json::verdadeiro(v) => format!(" ↑{}", texto(v)),
         _ => String::new(),
     };
+    if campo(d, "execucao_direta").as_bool() == Some(true) {
+        return format!("{aviso}roteador: simples{conf} → nesta sessão · {parte_skill}{sufixo}");
+    }
     let nome_nivel = if nivel.as_str() == Some("dificil") {
         "difícil".to_string()
     } else {
@@ -213,6 +216,7 @@ pub fn modo(c: &Caminhos, config: &Value, raiz: &Path, acao: &str) -> i32 {
         println!("roteador: modo {acao}");
         if acao == "on" {
             println!("Lembrete: ponha a sessão principal no Haiku com /model haiku.");
+            crate::economia::ao_ligar(c, config);
         }
         return 0;
     }
@@ -229,5 +233,6 @@ pub fn modo(c: &Caminhos, config: &Value, raiz: &Path, acao: &str) -> i32 {
         .map(|u| texto_status(config, raiz, Some(u), &atual))
         .unwrap_or_else(|| "nenhuma".into());
     println!("última decisão: {texto}");
+    println!("{}", crate::economia::linhas_status(c, config));
     0
 }
