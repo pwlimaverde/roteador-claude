@@ -11,23 +11,23 @@ scaffoldVersion: "2.0.0"
 
 ## Responsibilities
 
-- Seguir o padrão canônico da skill **test-rust**: unitários inline (`#[cfg(test)]`), integração em `tests/` com agregador `integration_tests.rs` + submódulos, helpers em `tests/common/mod.rs`, AAA, `anyhow::Result<()>` com `?`.
+- Seguir o padrão canônico da skill **test-rust**: unitários inline (`#[cfg(test)]`), integração com um arquivo por assunto em `tests/`, helpers na struct `Projeto` do próprio arquivo, AAA.
 - Escrever testes unitários para regras puras (`rust/nucleo`) sem I/O e sem mocks.
-- Escrever testes de integração em `rust/cli/tests/` com projeto temporário.
+- Escrever testes de integração em `rust/cli/tests/` com o binário real, projeto temporário (`Temporario`) e ambiente limpo.
 - Cobrir os casos críticos: política de roteamento, tarefas, retomada, idempotência, mascaramento.
 - Nunca chamar o classificador real nos testes: usar as respostas gravadas no corpus.
 
 ## Critical Test Cases
 
 ```rust
-#[test] fn repeticao_do_gancho_nao_duplica_tarefa() { ... }
-#[test] fn falha_do_classificador_usa_nivel_padrao() { ... }
-#[test] fn chave_nao_aparece_na_saida() { ... }
+#[test] fn corpus_de_contrato_bate_com_o_esperado() { ... }
+#[test] fn tentativa_de_ci_alem_do_maximo_bloqueia() { ... }
+#[test] fn outro_endereco_so_com_autorizacao_do_usuario() { ... }
 ```
 
 ## Available Skills
 
 | Skill | Description |
 |-------|-------------|
-| [test-rust](./../skills/test-rust/SKILL.md) | Padrão canônico de testes da stack Rust (unitário, integração, async, banco) |
+| [test-rust](./../skills/test-rust/SKILL.md) | Padrão canônico de testes (unitário, integração, corpus) |
 | [test-generation](./../skills/test-generation/SKILL.md) | Gerar casos de teste abrangentes |

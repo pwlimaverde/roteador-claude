@@ -1,7 +1,7 @@
 ---
 type: agent
 name: Backend Specialist
-description: Design and implement server-side architecture
+description: Implement the Rust engine (rules in rust/nucleo, hooks and commands in rust/cli)
 agentType: backend-specialist
 phases: [P, E]
 generated: 2026-05-29

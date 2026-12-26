@@ -1,7 +1,7 @@
 ---
 type: agent
 name: Performance Optimizer
-description: Identify performance bottlenecks
+description: Reduce hook latency, binary size and classifier payload
 agentType: performance-optimizer
 phases: [E, V]
 generated: 2026-05-29

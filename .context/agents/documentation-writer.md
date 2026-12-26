@@ -19,7 +19,7 @@ scaffoldVersion: "2.0.0"
 ## Language Convention
 
 - Comentários no código (`///`, inline): **português pt-br** com acentuação correta.
-- Identificadores, nomes de arquivos: **inglês**.
+- Identificadores e nomes de arquivos: seguem o vizinho (o código usa nomes em pt-br).
 
 ## Available Skills
 
