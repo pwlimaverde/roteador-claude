@@ -7232,6 +7232,89 @@
    }
   },
   {
+   "nome": "continuidade-subagente-entrega-relatorio",
+   "tipo": "gancho",
+   "evento": {
+    "hook_event_name": "PostToolUse",
+    "agent_id": "a2",
+    "agent_type": "Bug Fixer",
+    "tool_name": "SubagentHandback",
+    "tool_input": {
+     "message": "Relatório entregue pela ferramenta, com --password hunter2fake."
+    }
+   },
+   "respostas": {},
+   "estado_antes": {
+    "modo": "on",
+    "tarefas": [
+     {
+      "id": "T-20261224-0001",
+      "pedido": "investiga o worker que processa mensagem duas vezes",
+      "decisao": {
+       "nivel": "dificil",
+       "modelo": "opus",
+       "especialista": "Bug Fixer",
+       "skill": "bug-investigation"
+      },
+      "estado": "pausada_limite",
+      "subagentes": [
+       {
+        "agent_id": "a2",
+        "agent_type": "Bug Fixer",
+        "modelo": "opus",
+        "estado": "async_launched"
+       }
+      ]
+     }
+    ],
+    "sessao": {
+     "tarefa_corrente": "T-20261224-0001",
+     "ultima": {
+      "nivel_final": "dificil",
+      "especialista": "Bug Fixer"
+     }
+    }
+   },
+   "esperado": {
+    "codigo": 0,
+    "estado": {
+     "continuidade": {
+      "situacao": "em_andamento"
+     },
+     "sessao": {
+      "tarefa_corrente": "T-<dia>-0001",
+      "ultima": {
+       "especialista": "Bug Fixer",
+       "nivel_final": "dificil"
+      }
+     },
+     "tarefas": {
+      "T-<dia>-0001": {
+       "decisao": {
+        "especialista": "Bug Fixer",
+        "modelo": "opus",
+        "nivel": "dificil",
+        "skill": "bug-investigation"
+       },
+       "estado": "pausada_limite",
+       "execucao_slug": null,
+       "subagentes": [
+        {
+         "agent_id": "a2",
+         "agent_type": "Bug Fixer",
+         "estado": "completed",
+         "modelo": "opus",
+         "resumo": "Relatório entregue pela ferramenta, com --password <segredo>"
+        }
+       ],
+       "titulo": "investiga o worker que processa mensagem duas vezes"
+      }
+     }
+    },
+    "saida": null
+   }
+  },
+  {
    "nome": "gancho-notification",
    "tipo": "gancho",
    "evento": {

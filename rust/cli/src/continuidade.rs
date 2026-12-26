@@ -6,6 +6,7 @@
 //! agendador (`verificar`) fica em `verificador.rs`, sobre este mesmo estado.
 
 use crate::armazem::{acrescentar_linha, gravar_atomico, nome_do_erro, travar};
+use crate::brutos::{self, Origem};
 use crate::caminhos::{real, Caminhos};
 use crate::relogio::{agora, hora_local, reset_do_texto};
 use crate::{execucao, roteador, tarefas};
@@ -1163,26 +1164,54 @@ impl<'a> Continuidade<'a> {
                 ],
             );
         }
+        // O subagente pode ter entregado antes de este evento dizer de qual tarefa ele é.
+        if let Some(agent_id) = texto_cheio(campo(despacho, "agent_id")) {
+            if brutos::ler(self.c, agent_id).is_some() {
+                self.concluir_subagente(s, &tid, agent_id, "");
+            }
+        }
     }
 
-    fn subagente_parou(&self, s: &Map<String, Value>, entrada: &Value) {
-        let Some(agent_id) = texto_cheio(campo(entrada, "agent_id")) else {
+    /// Relatório do subagente: pela ferramenta de entrega ou pela última mensagem, ao parar.
+    fn subagente_entregou(
+        &self,
+        s: &Map<String, Value>,
+        agent_id: &Value,
+        texto: &Value,
+        origem: Origem,
+    ) {
+        let Some(agent_id) = texto_cheio(agent_id).filter(|a| brutos::id_valido(a)) else {
             return;
         };
         if !self.no_projeto_ou_cwd(s) {
             return;
         }
+        let texto = texto.as_str().unwrap_or("");
+        if let Err(e) = brutos::guardar(self.c, agent_id, texto, origem) {
+            self.registrar_log(
+                "erro_relatorio_subagente",
+                &[
+                    ("agent_id", json!(agent_id)),
+                    ("erro", json!(crate::armazem::nome_do_erro(&e))),
+                ],
+            );
+        }
         let sid = s.get("sid").and_then(Value::as_str);
-        let tid = tarefas::tarefa_do_subagente(&self.c.tarefas, agent_id, sid)
-            .or_else(|| self.tarefa_corrente_do_roteador(s));
-        let Some(tid) = tid else {
-            return;
+        // Sem tarefa conhecida, o texto fica guardado e o `PostToolUse` do `Agent` o liga depois.
+        if let Some(tid) = tarefas::tarefa_do_subagente(&self.c.tarefas, agent_id, sid) {
+            self.concluir_subagente(s, &tid, agent_id, texto);
+        }
+    }
+
+    /// Junta à tarefa o resumo e o caminho do relatório guardado; `reserva` é o texto do evento,
+    /// para quando não deu para guardar.
+    fn concluir_subagente(&self, s: &Map<String, Value>, tid: &str, agent_id: &str, reserva: &str) {
+        let bruto = brutos::ler(self.c, agent_id);
+        let (texto, caminho) = match &bruto {
+            Some(b) => (b.texto.as_str(), Some(b.caminho.as_str())),
+            None => (reserva, None),
         };
-        let resumo = match campo(entrada, "last_assistant_message") {
-            v if !verdadeiro(v) => String::new(),
-            v => texto_simples(v),
-        };
-        if let Ok(true) = tarefas::parar_subagente(&self.c.tarefas, &tid, agent_id, &resumo) {
+        if let Ok(true) = tarefas::parar_subagente(&self.c.tarefas, tid, agent_id, texto, caminho) {
             self.registrar_log(
                 "subagente_parado",
                 &[
@@ -1453,12 +1482,22 @@ impl<'a> Continuidade<'a> {
                     }
                 }
             }
-            "PreToolUse" | "PostToolUse" => {
-                if matches!(campo(entrada, "tool_name").as_str(), Some("Agent" | "Task")) {
-                    self.registrar_despacho(s, entrada);
-                }
-            }
-            "SubagentStop" => self.subagente_parou(s, entrada),
+            "PreToolUse" | "PostToolUse" => match campo(entrada, "tool_name").as_str() {
+                Some("Agent" | "Task") => self.registrar_despacho(s, entrada),
+                Some("SubagentHandback") if evento == "PostToolUse" => self.subagente_entregou(
+                    s,
+                    campo(entrada, "agent_id"),
+                    campo(campo(entrada, "tool_input"), "message"),
+                    Origem::Entrega,
+                ),
+                _ => {}
+            },
+            "SubagentStop" => self.subagente_entregou(
+                s,
+                campo(entrada, "agent_id"),
+                campo(entrada, "last_assistant_message"),
+                Origem::Parada,
+            ),
             "Notification"
                 if campo(entrada, "notification_type").as_str()
                     == Some("quota_auto_resume_fired")

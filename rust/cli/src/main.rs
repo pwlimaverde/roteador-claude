@@ -6,6 +6,7 @@
 mod armazem;
 mod avaliar;
 mod biblioteca;
+mod brutos;
 mod caminhos;
 mod catalogo;
 mod classificador;

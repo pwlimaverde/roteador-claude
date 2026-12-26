@@ -337,8 +337,10 @@ pub fn ligar_subagente(
             });
             match existente.and_then(Value::as_object_mut) {
                 Some(s) => {
+                    // O `SubagentStop` pode chegar antes deste evento: parado não volta a rodar.
+                    let parado = campo_de(s, "estado") == Some("completed");
                     for (k, v) in dados.as_object().into_iter().flatten() {
-                        if !v.is_null() {
+                        if !v.is_null() && !(parado && k == "estado") {
                             s.insert(k.clone(), v.clone());
                         }
                     }
@@ -360,8 +362,19 @@ pub fn ligar_subagente(
     })
 }
 
-/// `SubagentStop`: estado `completed` e os primeiros 500 caracteres da última mensagem.
-pub fn parar_subagente(pasta: &Path, id: &str, agent_id: &str, resumo: &str) -> io::Result<bool> {
+fn campo_de<'a>(m: &'a Map<String, Value>, chave: &str) -> Option<&'a str> {
+    m.get(chave).and_then(Value::as_str)
+}
+
+/// O subagente entregou ou parou: estado `completed`, os primeiros 500 caracteres do relatório
+/// e o caminho do texto integral. `false` se a tarefa não tem esse subagente.
+pub fn parar_subagente(
+    pasta: &Path,
+    id: &str,
+    agent_id: &str,
+    resumo: &str,
+    relatorio: Option<&str>,
+) -> io::Result<bool> {
     let mut achou = false;
     atualizar(pasta, id, |t| {
         if let Some(lista) = t.get_mut("subagentes").and_then(Value::as_array_mut) {
@@ -376,6 +389,9 @@ pub fn parar_subagente(pasta: &Path, id: &str, agent_id: &str, resumo: &str) -> 
                                 "resumo".into(),
                                 json!(fatiar(&mascarado, LIMITE_RESUMO_SUBAGENTE)),
                             );
+                        }
+                        if let Some(r) = relatorio {
+                            m.insert("relatorio".into(), json!(r));
                         }
                     }
                     achou = true;
