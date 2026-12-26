@@ -10,7 +10,7 @@ use crate::caminhos::Caminhos;
 use crate::catalogo::{frontmatter, CatalogoArquivos};
 use crate::roteador::SKILL_ENTREGA;
 use roteador_nucleo::config::{extensao_ativa, fontes_catalogo, versao};
-use roteador_nucleo::json::campo;
+use roteador_nucleo::json::{campo, objeto};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -319,6 +319,32 @@ pub fn comando_catalogo(c: &Caminhos, config: &Value, em_json: bool) -> i32 {
             json!({"motivo": "fora do classificador (configuração)", "origem": origem});
     }
     cat["skills"] = Value::Object(elegiveis);
+    // O que passa do limite de uma consulta nunca é escolhido: aparece como cortado.
+    let especialistas = cat["especialistas"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let cortadas = crate::selecao::skills_cortadas(&objeto(&cat["skills"]));
+    let cortados = crate::selecao::agentes_cortados(&especialistas);
+    cat["cortados"] = json!({"skills": cortadas.len(), "agentes": cortados.len()});
+    for (nomes, itens, locais, omitidos) in [
+        (cortadas, "skills", "locais_skills", "skills_omitidas"),
+        (
+            cortados,
+            "especialistas",
+            "locais_agentes",
+            "agentes_omitidos",
+        ),
+    ] {
+        for nome in nomes {
+            if let Some(m) = cat[itens].as_object_mut() {
+                m.shift_remove(&nome);
+            }
+            let origem = cat[locais][&nome]["origem"].clone();
+            cat[omitidos][&nome] =
+                json!({"motivo": "cortado pelo limite do classificador", "origem": origem});
+        }
+    }
     if em_json {
         println!("{}", roteador_nucleo::formato::recuado(&cat, 2));
         return 0;
@@ -342,6 +368,10 @@ pub fn comando_catalogo(c: &Caminhos, config: &Value, em_json: bool) -> i32 {
             };
             println!("  {nome} [{origem}] {descricao}");
         }
+        let n = cat["cortados"][titulo].as_u64().unwrap_or(0);
+        if n > 0 {
+            println!("{titulo} cortados pelo limite do classificador: {n}");
+        }
         let fora = cat[omitidos].as_object().cloned().unwrap_or_default();
         if !fora.is_empty() {
             println!("{titulo} de fora: {}", fora.len());
@@ -363,6 +393,9 @@ pub fn comando_validar(c: &Caminhos, config: &Value, teto: usize, sem_chave: boo
         .unwrap_or(Value::Null);
     let mut relatorio = validar(c, config, &bruta, teto);
     relatorio.erros.extend(crate::segredos::mal_guardados(c));
+    relatorio
+        .erros
+        .extend(roteador_nucleo::config::pasta_dos_relatorios(config).err());
     if !sem_chave {
         relatorio.erros.extend(crate::segredos::falta(c, config));
     }

@@ -27,13 +27,26 @@ tarefa parou e os `agent_id` dos subagentes dela: retome-os pelo `agent_id`. Num
 em fork, os subagentes são da sessão original: abra um novo com o mesmo especialista e
 modelo e passe o contexto.
 
+## Relatórios de tarefa
+
+- Quem executou a tarefa grava um relatório curto ao terminar uma mudança ou pesquisa:
+  `roteador relatorio salvar --tarefa T-… --tipo correcao|funcionalidade|pesquisa|operacao
+  --situacao concluida|parcial|bloqueada`, com `## Objetivo`, `## O que foi feito` (em pesquisa,
+  `## O que foi descoberto`), `## Resultado` e `## Pendências` no stdin. Alvo: 1.500 caracteres,
+  sem narrativa nem saída de comando. Datas, branch e commits o comando preenche; `concluida`
+  fecha a tarefa. Pergunta simples não gera relatório.
+- Para "o que foi corrigido?", "por que mudou?" ou "o que falta?", consulte os relatórios antes
+  de reler código e git: `roteador relatorio buscar <palavras>`, `listar [--dias N] [--tipo …]` e
+  `mostrar T-…`.
+
 ## Atalhos do usuário
 
 - `@T-AAAAMMDD-NNNN` no início força a tarefa.
 - `#rapido`, `#padrao`, `#profundo` forçam o nível; `$<skill>` força a skill (o nome
   curto basta: `$pdf`).
 - `>>` no início pula o roteador (a tarefa corrente continua).
-- `/roteador on|skills|off|status` troca o modo; `/tarefas` lista as tarefas abertas.
+- `/roteador on|skills|off|status` troca o modo; `/tarefas` lista as tarefas abertas;
+  `/relatorios` lista e busca os relatórios.
 - `/roteador compactar <tokens|auto>` muda o limite de compactação da sessão coordenadora;
   `/roteador direto <tokens|on|off>`, até que tamanho ela responde perguntas simples sozinha.
 

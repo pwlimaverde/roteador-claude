@@ -8,6 +8,7 @@ pub mod interno;
 pub mod json;
 pub mod mascarar;
 pub mod politica;
+pub mod relatorio;
 pub mod tarefas;
 pub mod tempo;
 pub mod texto;

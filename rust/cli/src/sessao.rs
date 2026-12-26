@@ -6,8 +6,10 @@
 //! sincronizadas do claude.ai, `--add-dir`, subpastas). O formato não é documentado: se mudar,
 //! nada é achado aqui e o catálogo segue só com a descoberta em disco (`catalogo`).
 //!
-//! A leitura é incremental: `<estado>/catalogo_sessao.json` guarda a posição já lida. A primeira
-//! mensagem de uma sessão chega antes da lista; vale então a última lista vista no projeto.
+//! A leitura é incremental: `<estado>/catalogo_sessao/<sid>.json` guarda a posição já lida, um
+//! arquivo por sessão, para duas sessões abertas não relerem a transcrição inteira a cada troca.
+//! A primeira mensagem de uma sessão chega antes da lista; vale então a última lista vista no
+//! projeto (`_ultima.json`).
 
 use crate::armazem::{gravar_json, ler_json};
 use roteador_nucleo::json::campo;
@@ -16,7 +18,12 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 
-const ARQUIVO: &str = "catalogo_sessao.json";
+/// Pasta do cache, dentro da de estado.
+pub const PASTA: &str = "catalogo_sessao";
+/// O `_` não abre um ID de sessão válido.
+const ULTIMA: &str = "_ultima.json";
+/// Cache único das versões até a 0.7: lido uma vez, para migrar.
+const ANTIGO: &str = "catalogo_sessao.json";
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Lista {
@@ -163,7 +170,20 @@ fn varrer(arquivo: &Path, posicao: u64, lista: &mut Lista) -> std::io::Result<u6
 
 /// Lista desta sessão ou, antes de ela aparecer, a última vista neste projeto.
 pub fn lista(estado: &Path, entrada: Option<&Value>) -> Lista {
-    let guardado = ler_json(&estado.join(ARQUIVO)).unwrap_or(Value::Null);
+    let pasta = estado.join(PASTA);
+    let da_sessao = entrada
+        .and_then(|e| campo(e, "session_id").as_str())
+        .filter(|s| crate::roteador::sid_valido(s))
+        .map(|s| pasta.join(format!("{s}.json")));
+    let ultima = || {
+        ler_json(&pasta.join(ULTIMA))
+            .or_else(|| ler_json(&estado.join(ANTIGO)))
+            .unwrap_or(Value::Null)
+    };
+    let guardado = da_sessao
+        .as_ref()
+        .and_then(|a| ler_json(a))
+        .unwrap_or_else(ultima);
     let anterior = Lista::de_json(&guardado);
     let Some(transcricao) = entrada
         .and_then(|e| campo(e, "transcript_path").as_str())
@@ -187,12 +207,20 @@ pub fn lista(estado: &Path, entrada: Option<&Value>) -> Lista {
         return anterior;
     }
     if fim != inicio || !continua {
-        let _ = std::fs::create_dir_all(estado);
-        let _ = gravar_json(
-            &estado.join(ARQUIVO),
-            &json!({"transcricao": transcricao, "posicao": fim, "skills": nova.skills,
-                    "agentes": nova.agentes, "embutidos": nova.embutidos}),
-        );
+        let dados = json!({"transcricao": transcricao, "posicao": fim, "skills": nova.skills,
+                           "agentes": nova.agentes, "embutidos": nova.embutidos});
+        // A posição muda a cada mensagem; a última lista do projeto, só quando ela é outra.
+        let igual = {
+            let u = Lista::de_json(&ultima());
+            u.skills == nova.skills && u.agentes == nova.agentes && u.embutidos == nova.embutidos
+        };
+        if !igual || da_sessao.is_none() || !pasta.join(ULTIMA).exists() {
+            let _ = gravar_json(&pasta.join(ULTIMA), &dados);
+        }
+        if let Some(arq) = &da_sessao {
+            let _ = gravar_json(arq, &dados);
+        }
+        let _ = std::fs::remove_file(estado.join(ANTIGO));
     }
     nova.atual = true;
     nova
@@ -224,6 +252,51 @@ mod testes {
         assert_eq!(m["a"], "um - item da descrição fim");
         assert_eq!(m["p:b"], "dois: três");
         assert_eq!(m["c"], "");
+    }
+
+    /// Duas sessões alternadas: cada uma continua de onde parou, sem reler o começo.
+    #[test]
+    fn sessoes_alternadas_nao_releem_a_transcricao() {
+        let p = pasta("alternadas");
+        let abrir = |nome: &str| {
+            let t = p.join(format!("{nome}.jsonl"));
+            let lista = anexo(json!({"type": "skill_listing", "isInitial": true,
+                "names": [nome], "content": format!("- {nome}: x")}));
+            std::fs::write(&t, &lista).unwrap();
+            let e = json!({"session_id": nome, "transcript_path": t.to_string_lossy()});
+            (t, e, lista.len())
+        };
+        let (a, b) = (abrir("a"), abrir("b"));
+        for (_, e, _) in [&a, &b] {
+            assert!(lista(&p, Some(e)).atual);
+        }
+        // Com o começo trocado por espaços, uma releitura não acharia mais a lista.
+        for (t, _, n) in [&a, &b] {
+            std::fs::write(t, format!("{}\n{{}}\n", " ".repeat(n - 1))).unwrap();
+        }
+        for _ in 0..2 {
+            for (nome, (_, e, _)) in [("a", &a), ("b", &b)] {
+                let l = lista(&p, Some(e));
+                assert!(l.atual && l.skills.unwrap().contains_key(nome));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn cache_antigo_e_migrado() {
+        let p = pasta("migrar");
+        let t = p.join("t.jsonl");
+        std::fs::write(&t, "{}\n{}\n").unwrap();
+        let t = t.to_string_lossy().to_string();
+        let antigo = json!({"transcricao": t, "posicao": 3, "skills": {"a": "A"},
+                            "agentes": null, "embutidos": []});
+        std::fs::write(p.join(ANTIGO), antigo.to_string()).unwrap();
+        let l = lista(&p, Some(&json!({"session_id": "s", "transcript_path": t})));
+        assert!(l.atual && l.skills.unwrap().contains_key("a"));
+        assert!(!p.join(ANTIGO).exists());
+        assert!(p.join(PASTA).join("s.json").is_file() && p.join(PASTA).join(ULTIMA).is_file());
+        let _ = std::fs::remove_dir_all(&p);
     }
 
     #[test]

@@ -50,7 +50,7 @@
     ],
     "Notification": [
       {
-        "matcher": "quota_auto_resume_fired",
+        "matcher": "quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled",
         "hooks": [
           {
             "type": "command",
@@ -74,7 +74,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Agent|Task",
+        "matcher": "Agent|Task|SubagentHandback",
         "hooks": [
           {
             "type": "command",

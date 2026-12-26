@@ -7,7 +7,7 @@ para ser desenvolvido sem misturar com ele.
 ## O que é
 
 Um plugin do Claude Code cujo motor é um único binário em Rust (`rust/`). A cada
-mensagem, uma chamada ao classificador (TypeSafe/Jev) decide nível, modelo,
+mensagem, até duas chamadas ao classificador (TypeSafe/Jev) decidem nível, modelo,
 especialista, skill e a tarefa (`T-AAAAMMDD-NNNN`); depois de um limite de uso, a
 continuidade retoma a sessão no ponto certo.
 
@@ -17,12 +17,12 @@ continuidade retoma a sessão no ponto certo.
 | `hooks/` | `hooks.json` registra os eventos; todos passam por `roteador.sh`, que confere se o binário roda e lhe entrega o evento. `compactar.mjs` é a única peça fora do Rust: a ponte, sem lógica, que o Claude Code exige para trocar as mensagens na compactação |
 | `bin/roteador` (`.exe` no Windows) | Binário do motor, copiado de `rust/target/release/` após o build. Não é versionado (`.gitignore`) |
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
-| `rust/cli/` | Binário `roteador`: `hook`, `compactar`, `politica`, `tarefa`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `versao` |
+| `rust/cli/` | Binário `roteador`: `hook`, `compactar`, `politica`, `tarefa`, `relatorio`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `versao` |
 | `rust/ferramentas/` | Binário `roteador-ferramentas` (só desenvolvimento): `corpus conferir|gravar`, `medir`, `troca --status|--reverter` |
-| `commands/`, `skills/roteador-uso/` | `/roteador`, `/tarefas` e a skill de uso do coordenador |
+| `commands/`, `skills/roteador-uso/` | `/roteador`, `/tarefas`, `/relatorios` e a skill de uso do coordenador |
 | `modelos/` | `config.json` (esquema v2), `regras.md` (vazio) e `env.exemplo`, copiados pelo `instalar` |
 | `config/roteador.config.json` | Configuração do projeto de origem, lida pelas ferramentas de corpus e medição |
-| `corpus/casos.json` | 100 casos sintéticos de contrato (política e ganchos), com a saída esperada |
+| `corpus/casos.json` | 109 casos sintéticos de contrato (política e ganchos), com a saída esperada |
 | `corpus/catalogo/` | Biblioteca sintética de skills e agentes para os testes |
 | `corpus/avaliar_casos.json` | Casos da calibração do classificador (`roteador avaliar`) |
 | `docs/` | Plano 49, checklist, decisões, migração do VPS e registros históricos |
@@ -83,6 +83,14 @@ bin/roteador catalogo --json
   usuário: `ROTEADOR_FORA_DO_CLASSIFICADOR=context7-mcp`. `roteador avaliar` mostra o efeito.
 - **Prazo:** as duas consultas param aos 6 s do gancho, que tem 12 s; o resto fica para as gravações. Sem tempo para a
   releitura, vale a primeira resposta.
+- **Limite:** uma consulta aceita 100 agentes e cerca de 2 mil skills. O que passa disso aparece em
+  `roteador catalogo` como cortado e fica em `decisoes.jsonl` (`agentes_cortados`, `skills_cortadas`).
+- **Classificador fora do ar:** valem o nível pedido (`#profundo`) e a decisão que a tarefa já tinha;
+  sem nenhum dos dois, `nivel_em_falha`. Após 3 falhas seguidas de rede, prazo, 429 ou 5xx, os ganchos
+  não o chamam por 5 minutos (falha `pausado`).
+- **Nível mais certeiro no seu projeto:** `classificador.exemplos` soma até 8 exemplos por nível aos
+  neutros da pergunta, como `{"dificil": ["change to the billing contract"]}`. Meça com
+  `roteador avaliar` antes e depois.
 - **Primeira mensagem:** a lista da sessão só aparece na transcrição depois dela; vale então a última
   vista no projeto, somada à descoberta em disco.
 - **Privacidade:** nomes, descrições e até 700 caracteres do `SKILL.md` das finalistas vão para a
@@ -108,6 +116,51 @@ continua manual: apagar a conversa sem pedido perderia contexto.
 Cada compactação fica em `.claude/roteador/compactacoes.jsonl` (tamanhos, tempo e, se houve resumo, o
 motivo). Desative o plugin `fast-jev-compaction`, se o tiver: os dois tratariam o mesmo evento.
 
+## Relatórios de tarefa
+
+Quem executa uma mudança ou pesquisa grava um relatório curto, sempre com os mesmos tópicos:
+
+```bash
+roteador relatorio salvar --tarefa T-20261226-0005 --tipo correcao --situacao concluida <<'FIM'
+## Objetivo
+Impedir que senhas em formatos comuns saiam para o classificador.
+
+## O que foi feito
+- **Cabeçalho `Basic`:** agora é mascarado (`rust/nucleo/src/mascarar.rs`).
+
+## Resultado
+Os formatos testados não vazam mais. Testes: passaram.
+
+## Pendências
+Nenhuma.
+FIM
+```
+
+- O comando confere os tópicos, mascara segredos, preenche datas, branch e commits e grava em
+  `.claude/roteador/relatorios/AAAA/MM/`, com permissão `600` e um `INDICE.md`. `concluida` fecha a
+  tarefa; `parcial` e `bloqueada` a mantêm aberta. Salvar de novo atualiza o mesmo arquivo.
+- Tipos: `correcao`, `funcionalidade`, `pesquisa` (o segundo tópico vira `## O que foi descoberto`)
+  e `operacao`.
+- Consulta: `/relatorios listar [--dias 30] [--tipo correcao]`, `/relatorios buscar '<palavras>'` (as
+  aspas protegem apóstrofo e parênteses) e `/relatorios mostrar T-…`, ou os mesmos comandos em `roteador relatorio`.
+- Se a tarefa mudou o repositório e a sessão vai parar sem relatório, ele é pedido uma única vez.
+  A comparação é com a pasta do projeto: mudança feita só em outro worktree não aciona o lembrete.
+  `"lembrete": false` desliga.
+- O texto integral de cada subagente fica em `relatorios/brutos/`, mascarado, por 30 dias.
+  Sem o roteador no projeto, ou com o modo `off`, nada é gravado.
+
+| Chave | Padrão | Para quê |
+|---|---|---|
+| `relatorios.pasta` | `null` | Outra pasta, relativa ao projeto (ex.: `docs/relatorios`, para versionar) |
+| `relatorios.lembrete` | `true` | Pedido de relatório ao parar |
+| `retencao.tarefa_parada_dias` | 14 | Tarefa aberta sem atividade vira `abandonada`; uma mensagem com `@T-…` a retoma |
+| `retencao.tarefa_final_dias` | 90 | Tarefa concluída ou abandonada é apagada |
+| `retencao.sessao_dias` | 30 | Estado e cache de sessão |
+| `retencao.brutos_dias` | 30 | Textos integrais dos subagentes |
+
+A limpeza roda no início de uma sessão, no máximo uma vez por dia; `0` desliga cada prazo. Relatórios,
+tarefas à espera do dono ou de um limite e tarefas com execução pendente nunca são tocados.
+
 ## Instalação
 
 ```bash
@@ -122,7 +175,7 @@ Sem um `bin/roteador` que rode na máquina, os ganchos saem sem erro e o início
 mostra um aviso com o comando para gerá-lo.
 
 Sem compilar: cada tag `vX.Y.Z` publica pacotes prontos do plugin, com `bin/` preenchido, para
-Linux (musl) e Windows. Baixe com `gh release download`, confira com `SHA256SUMS`, extraia e use a
+Linux (musl) e Windows. Se o motor e o plugin ficarem em versões diferentes, o início da sessão avisa. Baixe com `gh release download`, confira com `SHA256SUMS`, extraia e use a
 pasta extraída no `claude plugin marketplace add`.
 
 As regras injetadas nas sessões são as de `.claude/roteador/regras.md`, que nasce vazio: escreva-o
@@ -187,7 +240,7 @@ Versão 0.7.0. Para clonar e continuar em outra máquina:
 |---|---|
 | Guardrails de produção | Regras de produção do Smart Core (tag `vX.Y.Z`, `deploy-prod`, prod do compose). Não roteiam nada; são do monorepo |
 | Vigia | Serviço da máquina (VPS), não do roteador |
-| `.claude/roteador/decisoes.jsonl`, `status.txt`, `modo`, `catalogo_sessao.json`, `execucao/` | Dados de execução e cache da máquina (ignorados pelo git) |
+| `.claude/roteador/decisoes.jsonl`, `status.txt`, `modo`, `catalogo_sessao/`, `classificador.json`, `retencao.json`, `relatorios/`, `execucao/` | Dados de execução e cache da máquina (ignorados pelo git) |
 | `~/.claude/roteador-continuidade/` | Estado da máquina |
 | Stubs gerados das skills (`.claude/commands/*.md`) | Saída do gerador (`roteador stubs`), específica do catálogo do monorepo |
 

@@ -53,8 +53,8 @@ subagente. Vale só para esta mensagem. Se ela exigir mudar arquivos ou uma inve
 delegue a um subagente.";
 
 const AO_FINAL: &str =
-    "Ao final: se o entregável for texto, entregue ao usuário o texto completo do subagente; se \
-for código, responda com um resumo do que mudou, arquivos e pendências. Se um subagente opus \
+    "Se o entregável for texto, ele vem inteiro, à parte do relatório, e você o entrega completo \
+ao usuário; se for código, responda com um resumo do que mudou, arquivos e pendências. Se um subagente opus \
 não entregar após 2 cobranças, redespache no sonnet e avise. Se ele parar por limite de \
 sessão da API, avise e retome com SendMessage depois.";
 
@@ -183,6 +183,46 @@ fn comando_execucao(config: &Value) -> &str {
         .unwrap_or("roteador execucao")
 }
 
+/// Os quatro tópicos e quem grava: quem executou a tarefa.
+fn como_relatar(config: &Value) -> String {
+    let comando = campo(config, "comando_relatorio")
+        .as_str()
+        .unwrap_or("roteador relatorio");
+    format!(
+        "`## Objetivo`, `## O que foi feito` (em pesquisa, `## O que foi descoberto`), \
+`## Resultado` e `## Pendências`, em até 1.500 caracteres, sem narrativa. Se houve mudança ou \
+pesquisa, quem executou grava esse texto (no stdin) com `{comando} salvar --tarefa T-… --tipo \
+correcao|funcionalidade|pesquisa|operacao --situacao concluida|parcial|bloqueada`"
+    )
+}
+
+fn ao_final(config: &Value) -> String {
+    format!(
+        "Ao final: peça ao subagente um relatório só com {}; detalhe longo vai para um arquivo e \
+ele devolve o caminho. {AO_FINAL}",
+        como_relatar(config)
+    )
+}
+
+/// Modo `skills`: quem executa é a própria sessão.
+fn regra_relatorio(config: &Value) -> String {
+    format!(
+        "[relatório] Ao terminar uma tarefa com mudança ou pesquisa, resuma-a em {}. Pergunta \
+simples não gera relatório.",
+        como_relatar(config)
+    )
+}
+
+/// Pedido do gancho `Stop` quando a tarefa mudou o repositório e ficou sem relatório.
+pub fn pedido_de_relatorio(config: &Value, tarefa: &str) -> String {
+    format!(
+        "[relatório] A tarefa {tarefa} mudou o repositório e ainda não tem relatório. Resuma-a em \
+{}. Vale fazer isso nesta sessão. Se a mudança não for desta tarefa, encerre sem relatório: este \
+lembrete não se repete.",
+        como_relatar(config).replace("T-…", tarefa)
+    )
+}
+
 /// Regras do projeto (`regras.md`) já carregadas na configuração.
 fn texto_das_regras(config: &Value) -> String {
     campo(campo(config, "regras"), "texto")
@@ -196,7 +236,8 @@ pub fn regra_delegacao(config: &Value) -> String {
         "[delegação] Ao delegar: p{DELEGUE_LONGO} e a linha `tarefa: T-…` da decisão, que o subagente \
 usa em `{exec} iniciar --tarefa T-…`. Skills citadas por uma skill ficam em {pasta}. \
 Continuação: se já houver subagente da tarefa, continue com SendMessage em vez de abrir outro. \
-{AO_FINAL}",
+{fim}",
+        fim = ao_final(config),
         exec = comando_execucao(config),
         pasta = onde_ficam_as_skills(config),
     )
@@ -322,6 +363,7 @@ pub fn carregar_config(c: &Caminhos) -> Result<Value, Interno> {
         objeto_mut(interna, "regras").insert("texto".into(), json!(texto));
         interna.insert("locais_skills".into(), Value::Array(locais));
         interna.insert("comando_execucao".into(), json!(c.comando_execucao()));
+        interna.insert("comando_relatorio".into(), json!(c.comando("relatorio")));
         let arquivos = crate::segredos::arquivos(c);
         // Skills do usuário que valem sempre (ex.: já acionadas por uma regra global): ficam fora
         // do classificador em todos os projetos, sem mexer na configuração versionada de nenhum.
@@ -417,6 +459,8 @@ pub fn regras_de_inicio(config: &Value, modo: &str) -> String {
     }
     if modo == "on" {
         partes.push(regra_delegacao(config));
+    } else {
+        partes.push(regra_relatorio(config));
     }
     partes.push(regra_entrega_inicio(config));
     partes.join("\n")
@@ -445,7 +489,7 @@ pub fn regras_para_sessao(c: &Caminhos, sid: &str, source: &Value) -> String {
 }
 
 // ------------------------------------------------------- estado por sessão
-fn sid_valido(sid: &str) -> bool {
+pub fn sid_valido(sid: &str) -> bool {
     let mut chars = sid.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
         && sid.len() <= 128
@@ -600,8 +644,22 @@ pub fn ler_ultima_decisao(c: &Caminhos, sid: Option<&str>, so_roteadas: bool) ->
     None
 }
 
+/// O contexto da sessão foi descartado (compactação ou `/clear`): a instrução completa de cada
+/// skill volta a ser enviada na próxima indicação.
+pub fn esquecer_skills(c: &Caminhos, sid: &str) {
+    if !c.estado.is_dir() {
+        return;
+    }
+    atualizar_sessao(c, Some(sid), |s| {
+        s.insert("skills_indicadas".into(), json!([]));
+    });
+}
+
 fn skill_ja_indicada(c: &Caminhos, sid: &str, skill: &str) -> bool {
-    if let Some(s) = ler_sessao(c, Some(sid)).filter(|s| s.get("ultima").is_some()) {
+    // A lista gravada, mesmo vazia, prevalece sobre o log.
+    if let Some(s) = ler_sessao(c, Some(sid))
+        .filter(|s| s.get("ultima").is_some() || s.get("skills_indicadas").is_some())
+    {
         return campo(&s, "skills_indicadas")
             .as_array()
             .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(skill)));
@@ -795,8 +853,29 @@ fn criterios_choice(itens: &Map<String, Value>, limite: usize) -> Value {
     Value::Object(m)
 }
 
+/// Exemplos da pergunta de nível: os neutros e os de `classificador.exemplos` (por nível, até 8
+/// textos curtos), para o projeto dizer o que é difícil nele.
+fn exemplos(config: &Value, nivel: &str, neutros: &[&str]) -> Value {
+    let do_projeto = campo(campo(campo(config, "classificador"), "exemplos"), nivel);
+    let do_projeto = do_projeto
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(strip)
+        .filter(|t| !t.is_empty())
+        .take(8)
+        .map(|t| fatiar(t, 120));
+    json!(neutros
+        .iter()
+        .copied()
+        .chain(do_projeto)
+        .collect::<Vec<_>>())
+}
+
 pub fn montar_perguntas(
     c: &Caminhos,
+    config: &Value,
     cat: &Value,
     elegiveis: &Map<String, Value>,
     anterior: Option<&Value>,
@@ -808,13 +887,13 @@ pub fn montar_perguntas(
         "instructions": "How demanding is the software engineering request in `mensagem` for the project described in `projeto`? Judge the work needed, not the tone.",
         "criteria": {
             "simples": {"what": "Small, localized change or quick factual question",
-                        "examples": ["change a text, label or color", "rename something", "tweak one file", "where is X defined?"]},
+                        "examples": exemplos(config, "simples", &["change a text, label or color", "rename something", "tweak one file", "where is X defined?"])},
             "rotina": {"what": "Common feature or task following existing patterns, in one layer",
-                       "examples": ["new Flutter screen", "new handler or test following the existing pattern", "write docs"]},
+                       "examples": exemplos(config, "rotina", &["new screen or page", "new handler or test following the existing pattern", "write docs"])},
             "dificil": {"what": "Hard, risky or cross-cutting work",
-                        "examples": ["bug with unknown cause", "change spanning Rust, Python and Flutter", ".proto contract change",
+                        "examples": exemplos(config, "dificil", &["bug with unknown cause", "change spanning several languages or services", "API or data contract change",
                                      "database migration, RLS or multi-tenant isolation", "concurrency, idempotency, debounce",
-                                     "security", "deploy or VPS infrastructure", "AI engine behavior", "planning or architecture"]},
+                                     "security", "deploy or VPS infrastructure", "AI engine behavior", "planning or architecture"])},
         },
     }));
     p.insert(
@@ -1035,7 +1114,7 @@ fn contexto_para_claude(
                 .into(),
         );
     }
-    linhas.push(AO_FINAL.into());
+    linhas.push(ao_final(config));
     let r = regra(config);
     if !r.is_empty() {
         linhas.push(r);
@@ -1439,12 +1518,79 @@ fn escolher_tarefa(
     }
 }
 
+/// `relatorios.lembrete` (padrão: ligado).
+pub fn lembrete_ligado(config: &Value) -> bool {
+    campo(campo(config, "relatorios"), "lembrete").as_bool() != Some(false)
+}
+
+/// `HEAD` e um resumo do `git status` do projeto, para saber depois se a tarefa o mudou. De cada
+/// arquivo pendente entram também o tamanho e a data: um arquivo já sujo pode mudar de novo. O
+/// estado do roteador fica de fora. Prazo curto (roda dentro do gancho); `None` fora de um
+/// repositório.
+pub fn foto_do_repositorio(c: &Caminhos) -> Option<Value> {
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=all",
+        "-z",
+    ];
+    let saida = crate::execucao::git(&c.projeto, &args, 1)?;
+    // Os caminhos são relativos à raiz do repositório, que pode estar acima do projeto.
+    let raiz = c
+        .projeto
+        .ancestors()
+        .find(|p| p.join(".git").exists())
+        .unwrap_or(&c.projeto);
+    let mut head = "";
+    // FNV-1a: estável entre versões do motor, ao contrário do `DefaultHasher`.
+    let mut resumo: u64 = 0xcbf2_9ce4_8422_2325;
+    for linha in saida.split('\0') {
+        if let Some(h) = linha.strip_prefix("# branch.oid ") {
+            head = h;
+        }
+        if linha.starts_with("# ") {
+            continue;
+        }
+        // Campos antes do caminho, pelo tipo da entrada.
+        let campos = match linha.as_bytes().first() {
+            Some(b'?') => 1,
+            Some(b'1') => 8,
+            Some(b'2') => 9,
+            Some(b'u') => 10,
+            _ => 0,
+        };
+        let arq = raiz.join(linha.splitn(campos + 1, ' ').last().unwrap_or(""));
+        if arq.starts_with(&c.estado) {
+            continue;
+        }
+        let marca = std::fs::symlink_metadata(&arq)
+            .ok()
+            .filter(|m| !m.is_dir())
+            .map(|m| {
+                let quando = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                format!("{} {}", m.len(), quando.map_or(0, |d| d.as_nanos()))
+            })
+            .unwrap_or_default();
+        for b in linha.bytes().chain(*b"\n").chain(marca.bytes()) {
+            resumo = (resumo ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    Some(json!({"head": head, "status": format!("{resumo:016x}")}))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn aplicar_tarefa(
     c: &Caminhos,
+    config: &Value,
     escolha: &Escolha,
     texto: &str,
     sid: &str,
     d: &Map<String, Value>,
+    nivel_forcado: bool,
 ) -> Vec<(&'static str, Value)> {
     let mut campos = vec![
         ("tarefa_motivo", escolha.motivo.clone()),
@@ -1455,7 +1601,19 @@ fn aplicar_tarefa(
     let resultado = match &escolha.tarefa {
         Some(t) => {
             let id = texto_simples(campo(t, "id"));
-            tarefas::tocar(&c.tarefas, &id, sessao, Some(&decisao), "mensagem")
+            // Sem resposta do classificador a decisão da tarefa fica como estava; só muda o nível
+            // que o usuário pediu.
+            let decisao = if !verdadeiro(v(d, "falha")) {
+                Some(decisao)
+            } else if nivel_forcado && !v(d, "nivel_final").is_null() {
+                let mut atual = objeto(campo(t, "decisao"));
+                atual.insert("nivel".into(), v(d, "nivel_final").clone());
+                atual.insert("modelo".into(), v(d, "modelo").clone());
+                Some(Value::Object(atual))
+            } else {
+                None
+            };
+            tarefas::tocar(&c.tarefas, &id, sessao, decisao.as_ref(), "mensagem")
                 .map(|_| vec![("tarefa_id", json!(id))])
         }
         None => tarefas::criar(
@@ -1463,7 +1621,12 @@ fn aplicar_tarefa(
             texto,
             sessao,
             &decisao,
-            tarefas::OpcoesCriar::default(),
+            tarefas::OpcoesCriar {
+                repositorio: lembrete_ligado(config)
+                    .then(|| foto_do_repositorio(c))
+                    .flatten(),
+                ..Default::default()
+            },
         )
         .map(|nova| {
             vec![
@@ -1788,7 +1951,7 @@ pub fn processar(
             .collect();
         state.insert("tarefas_abertas".into(), Value::Array(lista));
     }
-    let mut perguntas = montar_perguntas(c, &cat, &elegiveis, anterior.as_ref(), &abertas);
+    let mut perguntas = montar_perguntas(c, config, &cat, &elegiveis, anterior.as_ref(), &abertas);
     if modo == "skills" {
         perguntas.retain(|k, _| {
             matches!(k.as_str(), "continuacao" | "tarefa") || selecao::pergunta_de_skill(k)
@@ -1797,10 +1960,12 @@ pub fn processar(
 
     let (mut respostas, jev_ms, falha) = if perguntas.is_empty() {
         (Map::new(), Value::Null, None)
+    } else if crate::pausa::pausado(c) {
+        (Map::new(), Value::Null, Some(crate::pausa::PAUSADO.into()))
     } else {
         let motor = classificador::escolher(config);
         let estado = Value::Object(state);
-        match selecao::perguntar(
+        let resultado = selecao::perguntar(
             motor.as_ref(),
             config,
             &cat,
@@ -1808,7 +1973,13 @@ pub fn processar(
             &estado,
             &perguntas,
             selecao::prazo(inicio),
-        ) {
+        );
+        match &resultado {
+            Ok(_) => crate::pausa::anotar(c, None),
+            Err(ErroCls::Falha(motivo)) => crate::pausa::anotar(c, Some(motivo)),
+            Err(ErroCls::Interno(_)) => {}
+        }
+        match resultado {
             Ok((r, ms)) => (r, ms, None),
             Err(ErroCls::Falha(motivo)) => (Map::new(), Value::Null, Some(motivo)),
             Err(ErroCls::Interno(nome)) => return Err(Interno(nome)),
@@ -1828,7 +1999,11 @@ pub fn processar(
         },
     );
     let mut escolha = escolha_inicial;
-    if let Some(t) = escolha.tarefa.as_ref().filter(|_| por_escolha) {
+    if let Some(t) = escolha
+        .tarefa
+        .as_ref()
+        .filter(|_| por_escolha || falha.is_some())
+    {
         anterior = Some(Value::Object(anterior_da_tarefa(t)));
         if let Some(conf) = numero(&escolha.confianca) {
             respostas.insert("continuacao".into(), json!({"noul": conf}));
@@ -1837,16 +2012,16 @@ pub fn processar(
 
     let skill_f = skill_forcada.as_deref();
     let fase_s = fase_skill.as_deref();
+    let entrada_pol = politica::Entrada {
+        texto: &texto,
+        anterior: anterior.as_ref(),
+        nivel_forcado: nivel_forcado.as_deref(),
+        skill_forcada: skill_f,
+        fase_skill: fase_s,
+    };
     let mut d = match &falha {
-        Some(motivo) => politica::decisao_de_falha(config, &json!(motivo), skill_f, fase_s),
+        Some(motivo) => politica::decisao_de_falha(config, &json!(motivo), &entrada_pol),
         None => {
-            let entrada_pol = politica::Entrada {
-                texto: &texto,
-                anterior: anterior.as_ref(),
-                nivel_forcado: nivel_forcado.as_deref(),
-                skill_forcada: skill_f,
-                fase_skill: fase_s,
-            };
             let mut d = politica::decidir(config, &Value::Object(respostas.clone()), &entrada_pol);
             let bruto = respostas
                 .get("entregavel_texto")
@@ -1887,7 +2062,15 @@ pub fn processar(
     }
     let direta =
         modo == "on" && economia::vale_direto(c, config, entrada, &d, escolha.tarefa.as_ref());
-    for (k, val) in aplicar_tarefa(c, &escolha, &texto, &sid, &d) {
+    for (k, val) in aplicar_tarefa(
+        c,
+        config,
+        &escolha,
+        &texto,
+        &sid,
+        &d,
+        nivel_forcado.is_some(),
+    ) {
         d.insert(k.into(), val);
     }
     let fase_v = json!(fase);
@@ -1919,6 +2102,19 @@ pub fn processar(
         injetado = format!("delegacao+{injetado}");
     }
     registro.insert("injetado".into(), json!(injetado));
+    if !perguntas.is_empty() {
+        let agentes = if perguntas.contains_key("especialista") {
+            selecao::agentes_cortados(&objeto(campo(&cat, "especialistas"))).len()
+        } else {
+            0
+        };
+        let skills = selecao::skills_cortadas(&elegiveis).len();
+        for (chave, n) in [("skills_cortadas", skills), ("agentes_cortados", agentes)] {
+            if n > 0 {
+                registro.insert(chave.into(), json!(n));
+            }
+        }
+    }
     let contexto = anexar_entrega_continua(c, contexto, &d, &mut registro, config);
     let contexto = com_regras_se_faltam(c, config, &modo, &sid, &mut registro, contexto);
     Ok((registro, contexto))

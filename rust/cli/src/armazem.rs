@@ -106,10 +106,14 @@ fn temporario_de(caminho: &Path) -> PathBuf {
 
 /// Gravação atômica, modo 600, recuo `n` e `\n` no fim (o `armazem.gravar_json`).
 pub fn gravar_json_recuo(caminho: &Path, dado: &Value, recuo: usize) -> io::Result<()> {
-    let pasta = caminho.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(pasta)?;
     let mut texto = texto_json(dado, recuo);
     texto.push('\n');
+    gravar_texto(caminho, &texto)
+}
+
+/// Texto com gravação atômica e modo 600; cria a pasta se faltar.
+pub fn gravar_texto(caminho: &Path, texto: &str) -> io::Result<()> {
+    fs::create_dir_all(caminho.parent().unwrap_or(Path::new(".")))?;
     gravar_atomico(caminho, &temporario_de(caminho), texto.as_bytes())
 }
 

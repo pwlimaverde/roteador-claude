@@ -2,7 +2,7 @@
   "name": "roteador",
   "displayName": "Roteador de modelo, tarefas e continuidade",
   "version": "0.7.0",
-  "description": "Escolhe modelo, especialista e skill de cada mensagem (uma chamada ao classificador), dá identidade às tarefas e retoma sessões paradas por limite de uso.",
+  "description": "Escolhe modelo, especialista e skill de cada mensagem (até duas chamadas ao classificador), dá identidade às tarefas e retoma sessões paradas por limite de uso.",
   "author": {
     "name": "Mantenedores do roteador-claude"
   },

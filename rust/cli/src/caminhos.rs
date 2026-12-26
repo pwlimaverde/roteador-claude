@@ -115,8 +115,13 @@ impl Caminhos {
     /// Claude Code não recebe `CLAUDE_PROJECT_DIR`: sem isso, um `cd` ou um worktree leria e
     /// gravaria o estado em outra pasta.
     pub fn comando_execucao(&self) -> String {
+        self.comando("execucao")
+    }
+
+    /// `<binário> <nome> --projeto <projeto>`.
+    pub fn comando(&self, nome: &str) -> String {
         format!(
-            "{} execucao --projeto {}",
+            "{} {nome} --projeto {}",
             crate::instalar::aspas_shell(&executavel()),
             crate::instalar::aspas_shell(&exibir(&self.projeto))
         )

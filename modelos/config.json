@@ -55,6 +55,16 @@
     "compactador": "jev",
     "direto_ate_tokens": 100000
   },
+  "relatorios": {
+    "pasta": null,
+    "lembrete": true
+  },
+  "retencao": {
+    "tarefa_parada_dias": 14,
+    "tarefa_final_dias": 90,
+    "sessao_dias": 30,
+    "brutos_dias": 30
+  },
   "catalogo": {
     "descoberta": true,
     "pastas": [],

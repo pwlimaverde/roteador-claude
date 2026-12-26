@@ -6,6 +6,7 @@
 mod armazem;
 mod avaliar;
 mod biblioteca;
+mod brutos;
 mod caminhos;
 mod catalogo;
 mod classificador;
@@ -15,7 +16,10 @@ mod descoberta;
 mod economia;
 mod execucao;
 mod instalar;
+mod pausa;
+mod relatorio;
 mod relogio;
+mod retencao;
 mod roteador;
 mod segredos;
 mod selecao;
@@ -54,6 +58,14 @@ enum Comando {
     Tarefa {
         #[command(subcommand)]
         acao: Option<AcaoTarefa>,
+    },
+    /// Relatórios de tarefa: salvar | listar | buscar <palavras> | mostrar <id>.
+    Relatorio {
+        /// Projeto dono do estado (padrão: `CLAUDE_PROJECT_DIR`, senão a pasta atual).
+        #[arg(long, global = true)]
+        projeto: Option<PathBuf>,
+        #[command(subcommand)]
+        acao: Option<AcaoRelatorio>,
     },
     /// Modo do roteador (on | skills | off), o estado atual ou os controles de economia:
     /// `compactar <tokens|auto>`, `compactador <jev|claude>` e `direto <tokens|on|off>`.
@@ -128,6 +140,36 @@ enum Comando {
 }
 
 #[derive(Subcommand)]
+enum AcaoRelatorio {
+    /// Grava o relatório da tarefa, com os quatro tópicos em markdown no stdin.
+    Salvar {
+        #[arg(long)]
+        tarefa: String,
+        #[arg(long, value_parser = roteador_nucleo::relatorio::TIPOS)]
+        tipo: String,
+        /// `concluida` fecha a tarefa; as outras a mantêm aberta.
+        #[arg(long, value_parser = roteador_nucleo::relatorio::SITUACOES)]
+        situacao: String,
+        /// Padrão: a linha `# …` do texto ou o título da tarefa.
+        #[arg(long)]
+        titulo: Option<String>,
+    },
+    Listar {
+        #[arg(long)]
+        dias: Option<u32>,
+        #[arg(long, value_parser = roteador_nucleo::relatorio::TIPOS)]
+        tipo: Option<String>,
+    },
+    Buscar {
+        #[arg(required = true)]
+        palavras: Vec<String>,
+    },
+    Mostrar {
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum AcaoTarefa {
     Listar {
         #[arg(long)]
@@ -170,26 +212,24 @@ fn comando_politica() -> i32 {
             return 1;
         }
     };
-    let skill_forcada = dados.get("skill_forcada").and_then(texto);
-    let fase_skill = dados.get("fase_skill").and_then(texto);
+    let entrada = politica::Entrada {
+        texto: dados.get("texto").and_then(Value::as_str).unwrap_or(""),
+        anterior: dados.get("anterior").filter(|a| a.is_object()),
+        nivel_forcado: dados.get("nivel_forcado").and_then(texto),
+        skill_forcada: dados.get("skill_forcada").and_then(texto),
+        fase_skill: dados.get("fase_skill").and_then(texto),
+    };
     let decisao = match dados
         .get("falha")
         .filter(|f| roteador_nucleo::json::verdadeiro(f))
     {
-        Some(falha) => politica::decisao_de_falha(&cfg, falha, skill_forcada, fase_skill),
+        Some(falha) => politica::decisao_de_falha(&cfg, falha, &entrada),
         None => {
             let respostas = dados
                 .get("respostas")
                 .filter(|r| r.is_object())
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let entrada = politica::Entrada {
-                texto: dados.get("texto").and_then(Value::as_str).unwrap_or(""),
-                anterior: dados.get("anterior").filter(|a| a.is_object()),
-                nivel_forcado: dados.get("nivel_forcado").and_then(texto),
-                skill_forcada,
-                fase_skill,
-            };
             politica::decidir(&cfg, &respostas, &entrada)
         }
     };
@@ -364,9 +404,20 @@ fn instalar_guarda_de_panico(evento: &str) {
     }));
 }
 
-/// Sem a chave do classificador o roteador só aplica atalhos e padrões: o usuário é avisado no
-/// início da sessão (não na compactação, que repetiria o aviso no meio do trabalho).
-fn com_aviso_de_chave(
+/// Motor (`bin/roteador`, fora do git) e plugin (atualizado pelo marketplace) em versões
+/// diferentes: os ganchos chamam um motor que pode não conhecer o que o plugin espera.
+fn falta_atualizar_motor() -> Option<String> {
+    let plugin = roteador::versao_plugin().filter(|v| v != VERSAO_MOTOR)?;
+    Some(format!(
+        "o motor é {VERSAO_MOTOR} e o plugin é {plugin}. Baixe o pacote da versão {plugin} nas \
+         releases do GitHub e troque o arquivo em `bin/` da pasta do plugin (ou atualize o \
+         plugin, se ele for o mais antigo); confira com `roteador versao`"
+    ))
+}
+
+/// Avisos ao usuário no início da sessão: sem a chave do classificador (o roteador só aplica
+/// atalhos e padrões) e motor de outra versão. Na compactação, não: repetiriam no meio do trabalho.
+fn com_avisos_de_inicio(
     c: &caminhos::Caminhos,
     entrada: &Value,
     saida: Option<Value>,
@@ -374,17 +425,24 @@ fn com_aviso_de_chave(
     if entrada.get("source").and_then(Value::as_str) == Some("compact") {
         return saida;
     }
-    let aviso = roteador::carregar_config(c)
+    let Some(cfg) = roteador::carregar_config(c)
         .ok()
         .filter(|cfg| roteador::ler_modo(c, cfg) != "off")
-        .and_then(|cfg| segredos::falta(c, &cfg));
-    let Some(aviso) = aviso else {
+    else {
         return saida;
     };
+    let avisos: Vec<String> = [segredos::falta(c, &cfg), falta_atualizar_motor()]
+        .into_iter()
+        .flatten()
+        .map(|a| format!("roteador: {a}"))
+        .collect();
+    if avisos.is_empty() {
+        return saida;
+    }
     let mut com = saida
         .and_then(|s| s.as_object().cloned())
         .unwrap_or_default();
-    com.insert("systemMessage".into(), json!(format!("roteador: {aviso}")));
+    com.insert("systemMessage".into(), json!(avisos.join("\n")));
     Some(Value::Object(com))
 }
 
@@ -426,7 +484,7 @@ fn comando_hook() -> i32 {
         continuidade::Continuidade::nova(&c).gancho(&entrada)
     };
     let saida = if evento == "SessionStart" {
-        com_aviso_de_chave(&c, &entrada, saida)
+        com_avisos_de_inicio(&c, &entrada, saida)
     } else {
         saida
     };
@@ -439,6 +497,13 @@ fn comando_hook() -> i32 {
         let mut out = std::io::stdout();
         let _ = out.write_all(roteador_nucleo::formato::compacto(&s).as_bytes());
         let _ = out.flush();
+    }
+    if evento == "SessionStart" {
+        if let Ok(cfg) = roteador::carregar_config(&c) {
+            if roteador::ler_modo(&c, &cfg) != "off" {
+                retencao::limpar(&c, &cfg);
+            }
+        }
     }
     codigo_do_gancho(evento, codigo)
 }
@@ -488,6 +553,40 @@ fn codigo_do_gancho(evento: &str, codigo: i32) -> i32 {
     }
 }
 
+fn comando_relatorio(projeto: Option<PathBuf>, acao: Option<AcaoRelatorio>) -> i32 {
+    if let Some(p) = projeto.as_ref().filter(|p| !p.is_dir()) {
+        eprintln!("erro: projeto não encontrado: {}", p.display());
+        return 1;
+    }
+    let c = caminhos::resolver_em(projeto);
+    let cfg = match roteador::carregar_config(&c) {
+        Ok(cfg) => cfg,
+        Err(erro) => return configuracao_invalida(erro),
+    };
+    match acao.unwrap_or(AcaoRelatorio::Listar {
+        dias: None,
+        tipo: None,
+    }) {
+        AcaoRelatorio::Salvar {
+            tarefa,
+            tipo,
+            situacao,
+            titulo,
+        } => {
+            let pedido = relatorio::Salvar {
+                tarefa: &tarefa,
+                tipo: &tipo,
+                situacao: &situacao,
+                titulo: titulo.as_deref(),
+            };
+            relatorio::salvar(&c, &cfg, &pedido, &ler_stdin())
+        }
+        AcaoRelatorio::Listar { dias, tipo } => relatorio::listar(&c, &cfg, dias, tipo.as_deref()),
+        AcaoRelatorio::Buscar { palavras } => relatorio::buscar(&c, &cfg, &palavras),
+        AcaoRelatorio::Mostrar { id } => relatorio::mostrar(&c, &cfg, &id),
+    }
+}
+
 fn executar(cli: Cli) -> i32 {
     match cli.comando {
         Comando::Politica => comando_politica(),
@@ -499,6 +598,7 @@ fn executar(cli: Cli) -> i32 {
                 AcaoTarefa::Fechar { id, abandonar } => tarefa::fechar(&c, &id, abandonar),
             }
         }
+        Comando::Relatorio { projeto, acao } => comando_relatorio(projeto, acao),
         Comando::Modo { acao, valor } => {
             let c = caminhos::resolver();
             let cfg = carregar_config(&c);
@@ -538,18 +638,7 @@ fn executar(cli: Cli) -> i32 {
         }
         Comando::Versao => {
             // Como `preparar_ambiente`: sem a variável, lê o manifesto do plugin.
-            let plugin = std::env::var("ROTEADOR_VERSAO_PLUGIN")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .or_else(|| {
-                    let m = caminhos::raiz_plugin()?
-                        .join(".claude-plugin")
-                        .join("plugin.json");
-                    armazem::ler_json(&m)?
-                        .get("version")?
-                        .as_str()
-                        .map(str::to_string)
-                });
+            let plugin = roteador::versao_plugin();
             println!(
                 "motor {VERSAO_MOTOR} (rust) · plugin {}",
                 plugin.as_deref().unwrap_or("?")
