@@ -305,9 +305,10 @@ const CAMPOS_SESSAO: [&str; 17] = [
 ];
 
 /// Chaves que só existem quando o nível foi perguntado (modo `on`).
-const CAMPOS_SO_DO_MODO_ON: [&str; 10] = [
+const CAMPOS_SO_DO_MODO_ON: [&str; 11] = [
     "nivel_final",
     "modelo",
+    "modelo_motivo",
     "escalada",
     "nivel_jev",
     "nivel_confianca",
@@ -1215,6 +1216,7 @@ fn decisao_de_continuidade_base(
             campo(a, "entregavel_texto").clone(),
         );
         d.insert("herdou_de".into(), campo(a, "horario").clone());
+        politica::aplicar_modelo_minimo(config, &mut d);
         return Ok(d);
     }
     d.insert("nivel_final".into(), json!(nivel_em_falha));
@@ -2214,5 +2216,19 @@ mod testes {
         );
         let (t, n, s) = ler_atalhos("$outra coisa", &config, &skills, &Map::new());
         assert_eq!((t.as_str(), n, s), ("$outra coisa", None, None));
+    }
+
+    #[test]
+    fn continuidade_respeita_o_modelo_minimo() {
+        let config = json!({"niveis": {"simples": {"modelo": "a"}, "dificil": {"modelo": "c"}},
+                            "modelo_minimo": {"revisor": "c"}});
+        let modelo = |esp: &str| {
+            let ant = json!({"nivel_final": "simples", "especialista": esp});
+            decisao_de_continuidade(&config, Some(ant), None, None)
+                .ok()
+                .and_then(|d| d.get("modelo").cloned())
+        };
+        assert_eq!(modelo("revisor"), Some(json!("c")));
+        assert_eq!(modelo("outro"), Some(json!("a")));
     }
 }

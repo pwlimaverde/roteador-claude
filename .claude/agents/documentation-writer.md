@@ -2,6 +2,8 @@
 type: agent
 name: Documentation Writer
 description: Create clear, comprehensive documentation
+model: sonnet
+tools: Read, Edit, Write, Bash
 agentType: documentation-writer
 phases: [P, C]
 generated: 2026-05-29
