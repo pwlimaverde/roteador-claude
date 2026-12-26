@@ -207,6 +207,9 @@ seguem na versão em que nasceram. Tudo fica em `~/.claude/roteador-plugin/`, o 
 - Antes do `--adotar`, e quando o plugin vem de outra pasta (o repositório de desenvolvimento), o
   roteador só avisa que há versão nova. Nunca mexe nessa pasta.
 - `ROTEADOR_ATUALIZACAO=automatica|avisar|desligada`, no `~/.claude/roteador/.env`. Padrão: `automatica`.
+- A atualização executa o `claude` do PATH ou de `~/.local/bin`. Se ele estiver em outro lugar (o
+  timer tem um PATH curto), ponha `ROTEADOR_CONTINUIDADE_CLAUDE=/caminho/claude` no mesmo arquivo. O
+  `claude_bin` do projeto vale só para a retomada.
 - O repositório é privado: ponha em `ROTEADOR_GITHUB_TOKEN`, no mesmo arquivo, um token com leitura só
   dele. Sem a variável, vale o `gh auth token`.
 - A chave que assina fica só no segredo `CHAVE_DE_ASSINATURA` do GitHub Actions; a pública vai no

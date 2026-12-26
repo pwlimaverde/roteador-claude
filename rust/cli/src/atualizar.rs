@@ -8,7 +8,7 @@
 
 use crate::armazem::{gravar_json_recuo, ler_json, travar};
 use crate::caminhos::{exibir, raiz_plugin, real, Caminhos};
-use crate::verificador::{localizar_claude, Executor, ExecutorReal};
+use crate::verificador::{localizar_claude, Executor, ExecutorReal, FalhaExecucao};
 use crate::{classificador, instalar, roteador, segredos, VERSAO_MOTOR};
 use roteador_nucleo::json::campo;
 use serde_json::{json, Map, Value};
@@ -26,12 +26,14 @@ const CHAVES: [&[u8]; 1] = [include_bytes!("chave-publica.bin")];
 const VAR_MODO: &str = "ROTEADOR_ATUALIZACAO";
 const VAR_TOKEN: &str = "ROTEADOR_GITHUB_TOKEN";
 const VAR_CANAL: &str = "ROTEADOR_CANAL";
+const VAR_CLAUDE: &str = "ROTEADOR_CONTINUIDADE_CLAUDE";
 
 const MAX_PACOTE: u64 = 40 << 20;
 const MAX_EXTRAIDO: u64 = 200 << 20;
 const PRAZO_REDE: Duration = Duration::from_secs(120);
 const TENTATIVAS_POR_DIA: i64 = 3;
 const ENTRE_TENTATIVAS_S: i64 = 3600;
+const PRAZO_TESTE: Duration = Duration::from_secs(30);
 /// Versão desativada fica este tempo: uma sessão aberta ainda pode estar nela.
 const GUARDAR_S: i64 = 14 * 86_400;
 
@@ -81,6 +83,8 @@ enum Falha {
     Assinatura(String),
     /// O pacote não passou no teste: a versão fica bloqueada.
     Pacote(String),
+    /// O teste estourou o prazo: pode ser a carga da máquina, então não bloqueia.
+    Demora(String),
     /// A máquina não atende a versão (Claude Code antigo, disco): não bloqueia.
     Maquina(String),
 }
@@ -95,6 +99,7 @@ impl Falha {
             ),
             Falha::Assinatura(m) => format!("pacote descartado: {m}"),
             Falha::Pacote(m) => format!("o pacote não passou no teste: {m}"),
+            Falha::Demora(m) => format!("o teste estourou o prazo, tento de novo depois: {m}"),
             Falha::Maquina(m) => m.clone(),
         }
     }
@@ -193,20 +198,56 @@ impl Canal {
         raiz_plugin().is_some_and(|r| real(&r).starts_with(real(&self.versoes())))
     }
 
+    fn arquivo_de_estado(&self) -> PathBuf {
+        self.pasta.join("estado.json")
+    }
+
+    /// Arquivo ausente vale vazio; ilegível, não: ver `recuperado`.
     fn ler(&self) -> Value {
-        ler_json(&self.pasta.join("estado.json"))
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}))
+        let arquivo = self.arquivo_de_estado();
+        match ler_json(&arquivo) {
+            Some(v) => v,
+            None if arquivo.exists() => self.recuperado(),
+            None => json!({}),
+        }
+    }
+
+    /// O que dá para saber com `estado.json` ilegível. Um `--voltar` deixa em `versoes/` a
+    /// versão que saiu, maior que a ativa: a maior delas segue bloqueada.
+    fn recuperado(&self) -> Value {
+        let ativa = self.ativa();
+        let fora = fs::read_dir(self.versoes())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|i| i.file_name().into_string().ok())
+            .filter(|n| versao(n).is_some() && ativa.as_deref().is_none_or(|a| maior(n, a)))
+            .max_by_key(|n| versao(n));
+        match fora {
+            Some(v) => json!({ "bloqueada": v }),
+            None => json!({}),
+        }
     }
 
     /// Lê, altera e grava `estado.json` sob a trava curta (a de `atualizar.lock` dura o download).
     fn mudar<T>(&self, f: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, Falha> {
         let _trava =
             travar(&self.pasta.join("estado.lock"), Duration::from_secs(5)).map_err(maquina)?;
+        let arquivo = self.arquivo_de_estado();
+        let ilegivel = arquivo.exists() && ler_json(&arquivo).is_none();
         let mut estado = self.ler().as_object().cloned().unwrap_or_default();
+        if ilegivel {
+            // Cópia antes de regravar; sem ela, nada é gravado.
+            let nome = format!("estado.ilegivel-{}.json", crate::relogio::agora());
+            fs::copy(&arquivo, self.pasta.join(&nome)).map_err(maquina)?;
+            let bloqueada = estado.get("bloqueada").and_then(Value::as_str);
+            let segue = bloqueada.map_or_else(String::new, |v| format!("; a {v} segue bloqueada"));
+            let aviso =
+                format!("`estado.json` do canal estava ilegível (cópia em `{nome}`){segue}");
+            estado.insert("avisos".into(), json!([aviso]));
+        }
         let r = f(&mut estado);
-        gravar_json_recuo(&self.pasta.join("estado.json"), &Value::Object(estado), 2)
-            .map_err(maquina)?;
+        gravar_json_recuo(&arquivo, &Value::Object(estado), 2).map_err(maquina)?;
         Ok(r)
     }
 
@@ -381,7 +422,13 @@ fn versao_no_texto(texto: &str) -> Option<[u64; 3]> {
 }
 
 /// Testa o pacote extraído em `pasta`, sem tocar no estado da máquina.
-fn testar(pasta: &Path, v: &str, claude: Option<&str>, rascunho: &Path) -> Result<(), Falha> {
+fn testar(
+    pasta: &Path,
+    v: &str,
+    claude: Option<&str>,
+    rascunho: &Path,
+    prazo: Duration,
+) -> Result<(), Falha> {
     let manifesto = ler_json(&manifesto_de(pasta))
         .ok_or_else(|| Falha::Pacote("plugin.json ausente ou inválido".into()))?;
     if campo(&manifesto, "version").as_str() != Some(v) {
@@ -392,8 +439,9 @@ fn testar(pasta: &Path, v: &str, claude: Option<&str>, rascunho: &Path) -> Resul
         let tem = claude
             .and_then(|c| {
                 let comando = [c.to_string(), "--version".into()];
+                // Na pasta do pacote: nada do projeto entra na consulta.
                 ExecutorReal
-                    .executar(&comando, None, &[], Duration::from_secs(30))
+                    .executar(&comando, Some(pasta), &[], prazo)
                     .ok()
             })
             .and_then(|s| versao_no_texto(&String::from_utf8_lossy(&s.stdout)))
@@ -414,20 +462,28 @@ fn testar(pasta: &Path, v: &str, claude: Option<&str>, rascunho: &Path) -> Resul
             &[exibir(&binario), "versao".into()],
             None,
             std::slice::from_ref(&raiz),
-            Duration::from_secs(30),
+            prazo,
         )
-        .map_err(|_| Falha::Pacote("o binário não roda nesta máquina".into()))?;
+        .map_err(|e| match e {
+            FalhaExecucao::Prazo => Falha::Demora(format!("`roteador versao` da {v}")),
+            FalhaExecucao::Inicio(_) => Falha::Pacote("o binário não roda nesta máquina".into()),
+        })?;
     let texto = String::from_utf8_lossy(&saida.stdout).into_owned();
     if !texto.contains(&format!("motor {v} ")) || !texto.contains(&format!("plugin {v}")) {
         return Err(Falha::Pacote(format!(
             "`roteador versao` não mostra {v} no motor e no plugin"
         )));
     }
-    simular_inicio(&binario, raiz, rascunho)
+    simular_inicio(&binario, raiz, rascunho, prazo)
 }
 
 /// `SessionStart` com projeto, usuário e estado temporários.
-fn simular_inicio(binario: &Path, raiz: (String, String), rascunho: &Path) -> Result<(), Falha> {
+fn simular_inicio(
+    binario: &Path,
+    raiz: (String, String),
+    rascunho: &Path,
+    prazo: Duration,
+) -> Result<(), Falha> {
     let (projeto, usuario) = (rascunho.join("projeto"), rascunho.join("usuario"));
     fs::create_dir_all(&projeto).map_err(maquina)?;
     fs::create_dir_all(&usuario).map_err(maquina)?;
@@ -455,7 +511,7 @@ fn simular_inicio(binario: &Path, raiz: (String, String), rascunho: &Path) -> Re
     let mut filho = cmd
         .spawn()
         .map_err(|_| Falha::Pacote("o binário não roda nesta máquina".into()))?;
-    let limite = Instant::now() + Duration::from_secs(30);
+    let limite = Instant::now() + prazo;
     loop {
         match filho.try_wait().map_err(maquina)? {
             Some(s) if s.success() => return Ok(()),
@@ -465,7 +521,7 @@ fn simular_inicio(binario: &Path, raiz: (String, String), rascunho: &Path) -> Re
             None if Instant::now() > limite => {
                 let _ = filho.kill();
                 let _ = filho.wait();
-                return Err(Falha::Pacote("o início de sessão simulado travou".into()));
+                return Err(Falha::Demora("o início de sessão simulado".into()));
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -660,7 +716,8 @@ fn checar(
     let r = procurar(p, agora, testar);
     let _ = p.canal.mudar(|e| {
         // Só o que passa sozinho merece outra tentativa no mesmo dia.
-        e.insert("feita".into(), json!(!matches!(r, Err(Falha::Rede(_)))));
+        let passageira = matches!(r, Err(Falha::Rede(_) | Falha::Demora(_)));
+        e.insert("feita".into(), json!(!passageira));
         let erro = r.as_ref().err().map(Falha::texto);
         e.insert("ultimo_erro".into(), json!(erro));
         if r.is_ok() {
@@ -676,7 +733,9 @@ fn checar(
         ),
         Ok(Feito::So(v)) => p.canal.avisar(&format!("nova:{v}"), &aviso_de_nova(p, v)),
         Err(f @ Falha::Token) => p.canal.avisar("token", &nao_atualizou(f)),
-        Err(f @ (Falha::Assinatura(_) | Falha::Pacote(_) | Falha::Maquina(_))) => {
+        Err(
+            f @ (Falha::Assinatura(_) | Falha::Pacote(_) | Falha::Demora(_) | Falha::Maquina(_)),
+        ) => {
             let texto = nao_atualizou(f);
             p.canal.avisar(&texto, &texto);
         }
@@ -766,16 +825,15 @@ fn rodar(c: &Caminhos, agendado: bool, adotar: bool) -> Option<Result<Feito, Fal
     };
     let claude = claude_da_maquina(c);
     checar(&p, agendado, |pasta, v, rascunho| {
-        testar(pasta, v, claude.as_deref(), rascunho)
+        testar(pasta, v, claude.as_deref(), rascunho, PRAZO_TESTE)
     })
 }
 
+/// Claude Code que a atualização executa: o do `.env` do usuário, senão o do PATH ou de
+/// `~/.local/bin`. A configuração do projeto e o ambiente ficam de fora: um repositório clonado
+/// não escolhe o binário.
 fn claude_da_maquina(c: &Caminhos) -> Option<String> {
-    let cfg = roteador::carregar_config(c).ok();
-    let cont = cfg
-        .as_ref()
-        .and_then(|v| campo(v, "continuidade").as_object());
-    localizar_claude(cont.unwrap_or(&Map::new()))
+    segredos::do_arquivo(VAR_CLAUDE, &env_do_usuario(c)).or_else(|| localizar_claude(&Map::new()))
 }
 
 // ---------------------------------------------------------------- comando
@@ -1346,7 +1404,80 @@ mod tests {
     }
 
     #[test]
-    fn estado_corrompido_vale_como_vazio() {
+    fn estado_ilegivel_nao_reativa_a_bloqueada() {
+        for lixo in ["{quebrado", "", "[1]"] {
+            let b = bancada();
+            b.publicar("1.0.0");
+            b.checar("0.9.0", true).unwrap();
+            b.publicar("1.1.0");
+            b.checar("1.0.0", true).unwrap();
+            voltar(&b.canal, 0).unwrap();
+            fs::write(b.canal.pasta.join("estado.json"), lixo).unwrap();
+            assert_eq!(
+                b.checar("1.0.0", true),
+                Ok(Feito::Bloqueada("1.1.0".into())),
+                "{lixo}"
+            );
+            assert_eq!(b.canal.ativa().as_deref(), Some("1.0.0"));
+            assert_eq!(campo(&b.canal.ler(), "bloqueada"), &json!("1.1.0"));
+            let avisos = b.avisos();
+            assert!(
+                avisos[0].as_str().unwrap().contains("ilegível"),
+                "{avisos:?}"
+            );
+            let copia = fs::read_dir(&b.canal.pasta)
+                .unwrap()
+                .flatten()
+                .find(|i| {
+                    i.file_name()
+                        .to_string_lossy()
+                        .starts_with("estado.ilegivel-")
+                })
+                .expect("cópia do arquivo ilegível");
+            assert_eq!(fs::read_to_string(copia.path()).unwrap(), lixo);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn demora_no_teste_nao_bloqueia_a_versao() {
+        use std::os::unix::fs::PermissionsExt;
+        // Demora no `versao` e, em seguida, no início de sessão.
+        for script in [
+            "exec sleep 20",
+            "case $1 in versao) echo 'motor 1.0.0 (x), plugin 1.0.0';; *) exec sleep 20;; esac",
+        ] {
+            let b = bancada();
+            b.publicar("1.0.0");
+            let origem = b.origem();
+            let p = Pedido {
+                canal: &b.canal,
+                origem: &origem,
+                atual: "0.9.0",
+                ativar: true,
+                adotar: false,
+                alvo: Some(ALVO),
+            };
+            let r = checar(&p, false, |pasta, v, rascunho| {
+                let binario = pasta.join("bin").join(nome_do_binario());
+                let texto = format!("#!/bin/sh\n[ \"$1\" = sonda ] && exit 0\n{script}\n");
+                fs::write(&binario, texto).unwrap();
+                fs::set_permissions(&binario, fs::Permissions::from_mode(0o755)).unwrap();
+                // Outro teste pode ter herdado o descritor da escrita (ETXTBSY).
+                while Command::new(&binario).arg("sonda").status().is_err() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                testar(pasta, v, None, rascunho, Duration::from_secs(2))
+            });
+            assert!(matches!(r, Some(Err(Falha::Demora(_)))), "{script}: {r:?}");
+            assert!(campo(&b.canal.ler(), "bloqueada").is_null());
+            assert_eq!(campo(&b.canal.ler(), "feita"), &json!(false));
+            assert!(matches!(b.checar("0.9.0", true), Ok(Feito::Ativada(..))));
+        }
+    }
+
+    #[test]
+    fn estado_corrompido_sem_versao_fora_vale_como_vazio() {
         let b = bancada();
         fs::write(b.canal.pasta.join("estado.json"), "{quebrado").unwrap();
         b.publicar("1.0.0");

@@ -327,7 +327,9 @@ fn executavel(p: &Path) -> bool {
 /// `shutil.which(nome)`.
 fn which(nome: &str) -> Option<PathBuf> {
     let caminho = std::env::var_os("PATH")?;
+    // Entrada relativa do PATH valeria dentro do projeto.
     std::env::split_paths(&caminho)
+        .filter(|d| d.is_absolute())
         .map(|d| d.join(nome))
         .find(|p| executavel(p))
 }

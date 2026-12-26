@@ -1,13 +1,13 @@
 //! Regras de segredo, aplicadas em ordem.
 
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::OnceLock;
 
 /// Nome de campo que guarda segredo, com sufixo opcional (`SECRET_ACCESS_KEY`, `password_2`).
 macro_rules! nome_secreto {
     () => {
-        r"[\w-]*(?i-u:api[_-]?key|private[_-]?key|token|secret|segredo|senha|password|passwd|passphrase|[_-]pass)(?:[_-]?(?:access|key|base|value|hash|old|new|prod|dev|test|id|\d+))*"
+        r"[\w-]*(?i-u:api[_-]?key|private[_-]?key|token|secret|segredo|senha|password|passwd|passphrase|[_-]pass|[_-]pwd)(?:[_-]?(?:access|key|base|value|hash|old|new|prod|dev|test|id|\d+))*"
     };
 }
 
@@ -26,6 +26,13 @@ macro_rules! credencial {
     };
 }
 
+/// Cliente MySQL ou MariaDB até o argumento da senha.
+macro_rules! cliente_mysql {
+    () => {
+        r"(?i-u:\b(?:mysql|mariadb)[\w-]*)(?:[^\n]|\\\r?\n)*?\s"
+    };
+}
+
 /// Padrão, texto de troca e condição necessária (barata) para o padrão casar.
 ///
 /// Compilar os regexes, com `\w`, `\b` e `\d` Unicode, custa alguns milissegundos por processo,
@@ -33,7 +40,7 @@ macro_rules! credencial {
 /// consequência direta do padrão, então o resultado não muda.
 type Regra = (&'static str, &'static str, fn(&str) -> bool);
 
-const REGRAS: [Regra; 19] = [
+const REGRAS: [Regra; 20] = [
     (
         r"-----BEGIN[\s\S]*?-----END[^-]*-----",
         "<chave-pem>",
@@ -99,12 +106,22 @@ const REGRAS: [Regra; 19] = [
     ),
     // `mysql -pX`, sem espaço (com espaço, o cliente pergunta a senha).
     (
-        concat!(
-            r"((?i-u:\b(?:mysql|mariadb)[\w-]*)(?:[^\n]|\\\r?\n)*?\s-p)(?:",
-            entre_aspas!(),
-            r"|\S+)"
-        ),
+        concat!("(", cliente_mysql!(), r"-p)(?:", entre_aspas!(), r"|\S+)"),
         "${1}<segredo>",
+        |t| contem(t, &["mysql", "mariadb"]),
+    ),
+    // O mesmo com o argumento inteiro entre aspas (`"-pX"`), também escapadas dentro de um JSON.
+    (
+        concat!(
+            "(?:(",
+            cliente_mysql!(),
+            r#"\\"-p)(?:[^"\\\n]|\\[^"\n])+|("#,
+            cliente_mysql!(),
+            r#""-p)(?:[^"\\\n]|\\.)+|("#,
+            cliente_mysql!(),
+            r"'-p)[^'\n]+)"
+        ),
+        "${1}${2}${3}<segredo>",
         |t| contem(t, &["mysql", "mariadb"]),
     ),
     // Cabeçalho com esquema: cobre a credencial seja qual for o formato.
@@ -139,7 +156,7 @@ const REGRAS: [Regra; 19] = [
         concat!(
             r"(?i)\b((?i-u:senha|password|passwd|passphrase|token|secret|segredo)\s+(?i-u:d[eao]s?|n[ao]s?|em|para|of|for|on|from|to)(?:\s+[\w.@/-]+){1,4}[ \t]*[:=][ \t]*)(?:",
             entre_aspas!(),
-            r#"|[^\s"'/]\S*|/[^\s/]\S*)"#
+            r#"|(?P<valor>[^\s"'/]\S*)|/[^\s/]\S*)"#
         ),
         "${1}<segredo>",
         |t| t.contains([':', '=']) && tem_nome_secreto(t),
@@ -184,12 +201,46 @@ const REGRAS: [Regra; 19] = [
     }),
 ];
 
+/// Palavra de prosa depois de "senha do login:" não é senha ("o botão não funciona").
+const PROSA: [&str; 23] = [
+    "o", "a", "os", "as", "um", "uma", "e", "é", "eu", "ele", "ela", "isso", "não", "nao", "no",
+    "na", "ao", "de", "se", "que", "está", "the", "not",
+];
+
+/// Aplica uma regra. A do `curl` acha só o primeiro par de cada comando, então repete até não
+/// sobrar: cada troca tira um `:` do texto, logo termina.
+fn aplicar(re: &Regex, mut texto: String, troca: &str) -> String {
+    loop {
+        let nova = re.replace_all(&texto, |c: &Captures| {
+            let prosa = c.name("valor").is_some_and(|v| {
+                let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
+                PROSA.contains(&palavra.to_lowercase().as_str())
+            });
+            let mut saida = String::new();
+            if prosa {
+                saida.push_str(&c[0]);
+            } else {
+                c.expand(troca, &mut saida);
+            }
+            saida
+        });
+        if nova == texto {
+            return texto;
+        }
+        let repete = re.as_str().starts_with(r"(\b[Cc]url");
+        texto = nova.into_owned();
+        if !repete {
+            return texto;
+        }
+    }
+}
+
 /// O texto tem algum nome de campo secreto? Os nomes são comparados sem caixa e só em ASCII.
 fn tem_nome_secreto(texto: &str) -> bool {
     contem(
         texto,
         &[
-            "api", "private", "token", "secret", "segredo", "senha", "pass",
+            "api", "private", "token", "secret", "segredo", "senha", "pass", "pwd",
         ],
     )
 }
@@ -226,7 +277,7 @@ fn padrao(i: usize) -> Option<&'static Regex> {
 /// Chave de JSON cujo valor é segredo, seja qual for o formato dele. Os mesmos nomes do padrão
 /// `chave=valor`, com os mesmos sufixos.
 fn chave_secreta(chave: &str) -> bool {
-    const NOMES: [&str; 13] = [
+    const NOMES: [&str; 14] = [
         "api_key",
         "apikey",
         "private_key",
@@ -239,6 +290,7 @@ fn chave_secreta(chave: &str) -> bool {
         "passwd",
         "passphrase",
         "_pass",
+        "_pwd",
         "authorization",
     ];
     const SUFIXOS: [&str; 11] = [
@@ -290,7 +342,7 @@ pub fn mascarar(texto: &str) -> String {
             continue;
         }
         if let Some(re) = padrao(i) {
-            saida = re.replace_all(&saida, *troca).into_owned();
+            saida = aplicar(re, saida, troca);
         }
     }
     saida
@@ -312,7 +364,7 @@ mod testes {
             let mut saida = texto.to_string();
             for (i, (_, troca, _)) in REGRAS.iter().enumerate() {
                 if let Some(re) = padrao(i) {
-                    saida = re.replace_all(&saida, *troca).into_owned();
+                    saida = aplicar(re, saida, troca);
                 }
             }
             saida
@@ -338,7 +390,7 @@ mod testes {
     }
 
     /// (texto, segredo fictício que não pode sobrar).
-    const FORMATOS: [(&str, &str); 52] = [
+    const FORMATOS: [(&str, &str); 63] = [
         ("Authorization: Basic dXNlcjpwYXNz", "dXNl"),
         (r#"{"Authorization": "Basic YTpi"}"#, "YTpi"),
         ("curl -H 'authorization: Bearer abc123' x", "abc123"),
@@ -391,9 +443,20 @@ mod testes {
         ("usa eyJhbGciOi.eyJzdWIiOi.c2VuaGE no header", "c2Vu"),
         ("senha=\\hunter", "hunter"),
         ("senha=<hunter", "hunter"),
+        ("MYSQL_PWD=hunter mysql loja", "hunter"),
+        ("export DB_PWD='duas palavras'", "palavras"),
+        ("mysql -u root \"-phunter\" loja", "hunter"),
+        ("mysql \"-pduas palavras\" loja", "palavras"),
+        ("mariadb '-pduas palavras' loja", "palavras"),
+        (r#"{"cmd": "mysql \"-phunter\" loja"}"#, "hunter"),
+        ("curl -u ana:abc -u eva:hunter x", "hunter"),
+        ("curl -u a:b -u c:d --user eva:hunter x", "hunter"),
+        ("curl -U a:b -U eva:hunter x", "hunter"),
+        ("senha do admin: hunter funciona", "hunter"),
+        ("senha do admin: ossos", "ossos"),
     ];
 
-    const INTACTOS: [&str; 23] = [
+    const INTACTOS: [&str; 28] = [
         "trocar a senha do usuário",
         "a senha é obrigatória",
         "a senha é obrigatória, e o token é opcional.",
@@ -417,6 +480,11 @@ mod testes {
         "npm_config_registry",
         "user_id: 7",
         "o mysql parou",
+        "trocar a senha do login: o botão não funciona",
+        "o token da API: não está no cabeçalho",
+        "a senha do usuário no login: a tela trava",
+        "OLDPWD=/tmp e PWD=/root",
+        "mysql loja -e \"select 1\" \"-p\"",
     ];
 
     #[test]
@@ -440,6 +508,14 @@ mod testes {
             "curl -s -u <segredo> https://x.y"
         );
         assert_eq!(mascarar("mysql -phunter loja"), "mysql -p<segredo> loja");
+        assert_eq!(
+            mascarar("mysql \"-phunter\" loja"),
+            "mysql \"-p<segredo>\" loja"
+        );
+        assert_eq!(
+            mascarar("curl -u ana:hunter -u eva:hunter2 x"),
+            "curl -u <segredo> -u <segredo> x"
+        );
     }
 
     /// Um JSON com segredos em texto continua sendo JSON, também dentro de outro JSON.
@@ -462,6 +538,7 @@ mod testes {
             "secretAccessKey",
             "client-secret-2",
             "db_pass",
+            "MYSQL_PWD",
             "api_secret_id",
             "Authorization",
         ] {
