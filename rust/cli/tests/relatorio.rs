@@ -39,7 +39,9 @@ fn arquivos(p: &Projeto) -> Vec<PathBuf> {
     let mut pilha = vec![p.estado().join("relatorios")];
     while let Some(d) = pilha.pop() {
         for e in fs::read_dir(d).into_iter().flatten().flatten() {
-            if e.path().is_dir() {
+            if e.file_name() == "brutos" {
+                continue;
+            } else if e.path().is_dir() {
                 pilha.push(e.path());
             } else if e.file_name().to_str().unwrap().starts_with("T-") {
                 saida.push(e.path());

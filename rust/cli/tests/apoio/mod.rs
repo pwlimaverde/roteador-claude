@@ -73,6 +73,8 @@ impl Projeto {
             .args(args)
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
+            // Sem ela, o Windows não abre conexões.
+            .envs(std::env::var("SYSTEMROOT").map(|v| ("SYSTEMROOT", v)))
             .env("HOME", self.temp.0.join("home"))
             .env("CLAUDE_CONFIG_DIR", self.temp.0.join("usuario"))
             .env("CLAUDE_PROJECT_DIR", self.raiz())
