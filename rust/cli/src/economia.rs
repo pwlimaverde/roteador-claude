@@ -145,7 +145,7 @@ pub fn ao_ligar(c: &Caminhos, config: &Value) {
     }
     match gravar_janela(c, modelo, json!(alvo)) {
         Ok(()) => println!(
-            "Compactação automática de {modelo}: limite de {alvo} tokens (mude com `/roteador compactar <tokens|auto>`)."
+            "Compactação automática de {modelo}: limite de {alvo} tokens (mude com `/roteador:roteador compactar <tokens|auto>`)."
         ),
         Err(e) => eprintln!("compactação automática não configurada: {e}"),
     }
@@ -426,7 +426,7 @@ pub fn instrucoes_do_resumo(c: &Caminhos, config: &Value, entrada: &Value) -> St
     }
     if total > TAREFAS_NO_RESUMO {
         linhas.push(format!(
-            "- e mais {} (as mais antigas); a lista completa sai em `/tarefas`.",
+            "- e mais {} (as mais antigas); a lista completa sai em `/roteador:tarefas`.",
             total - TAREFAS_NO_RESUMO
         ));
     }
