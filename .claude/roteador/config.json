@@ -49,6 +49,7 @@
   "log_max_bytes": 5242880,
   "catalogo": {
     "fontes": [
+      "dotcontext",
       "claude"
     ],
     "fora_do_classificador": [],
