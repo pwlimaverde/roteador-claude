@@ -20,13 +20,13 @@ revalida e então **arquiva e commita** — fechando o ciclo. O gate **não bloq
 o procedimento é conferir → ajustar/corrigir o que precisar → arquivar → commitar,
 sempre deixando no relatório um **resumo do que precisou ser corrigido**.
 
-> **Idioma:** comunicação e relatório em Português; código e identificadores em Inglês.
+> **Idioma:** comunicação e relatório em Português; identificadores seguem o código vizinho.
 
 ## Quando Ativar
 
 - Logo no início da fase **C (Confirmation)**, **antes** da etapa de arquivamento
   do plano descrita em [prevc-confirmation](../prevc-confirmation/SKILL.md).
-- Sob demanda, via comando `/final-review`.
+- Sob demanda, por pedido explícito (`$prevc-final-review`).
 
 ## Política de Execução (decidida pelo dono do projeto)
 
@@ -35,7 +35,7 @@ sempre deixando no relatório um **resumo do que precisou ser corrigido**.
 | Correção | **Corrigir automaticamente** todos os desvios/erros encontrados — **nunca bloquear** o ciclo por desvio corrigível. |
 | Conclusão | Após corrigir e revalidar, **arquivar o plano E commitar** as mudanças. O gate sempre fecha o ciclo. |
 | Relatório | Mostrar um **resumo do que precisou ser corrigido** (não trava nada; é registro). |
-| Disparo | Gate automático na fase C **e** comando manual `/final-review`. |
+| Disparo | Gate automático na fase C **e** pedido explícito. |
 
 ## Etapa 0 — Reunir Contexto (agente principal)
 
@@ -64,15 +64,15 @@ Antes de lançar o subagente, o agente principal coleta os insumos:
    ```bash
    git status --short            # mudanças não commitadas (working tree)
    git diff                      # diff working tree (unstaged)
-   git diff --stat master...HEAD # commits do ciclo vs main branch (master)
+   git diff --stat <base>...HEAD # commits do ciclo; <base> = commit de onde a branch saiu da dev
    ```
    **Escopo:** se a branch acumula trabalho heterogêneo (assuntos fora do plano),
    **não auditar o diff inteiro** — restringir aos caminhos que o plano declara
-   tocar (ex.: os apps/módulos citados no plano). Passar ao subagente apenas o
+   tocar (ex.: os crates e módulos citados no plano). Passar ao subagente apenas o
    diff desses caminhos:
    ```bash
    git diff -- <path1> <path2> ...
-   git diff master...HEAD -- <path1> <path2> ...
+   git diff <base>...HEAD -- <path1> <path2> ...
    ```
    Itens fora do escopo do plano vão para a seção "Pendências" do relatório, não
    são corrigidos.
@@ -89,59 +89,52 @@ O agente principal lança **um subagente** com a ferramenta `Agent`:
 
 ```
 Você é um revisor sênior. Audite a implementação do ciclo PREVC contra o plano
-aprovado e CORRIJA os desvios encontrados. Idioma: Português; código em Inglês.
+aprovado e CORRIJA os desvios encontrados. Idioma: Português; identificadores
+seguem o código vizinho.
 
 CONTEXTO (já anexado abaixo / leia os arquivos indicados):
 - Plano aprovado: .context/plans/<slug>.md  (+ pasta .context/plans/<slug>/)
 - PRD e spec: .context/workflow/docs/prd.md, .context/workflow/docs/technical-spec.md
-- Diff do ciclo: git diff master...HEAD
-- Padrões do projeto: AGENTS.md, .context/docs/architecture.md
+- Diff do ciclo: git diff <base>...HEAD
+- Padrões do projeto: README.md, docs/decisoes.md, docs/gitflow.md
 - Checklist de qualidade: .context/skills/code-review/SKILL.md
 - Segurança: .context/skills/security-audit/SKILL.md
-- Observabilidade: doc_dev/planejamento/05-observabilidade.md
-- Auditoria/sanitização: doc_dev/modelagem_dados/08_diretrizes_seguranca.md (§4 e §4.2)
-- Documentação de libs: doc_dev/libs/
+- Contrato: corpus/casos.json
+- Documentação de libs: docs/libs/
 
 TAREFA:
 1. Para CADA item/objetivo do plano, verifique se foi implementado de fato no
    diff. Marque: ✅ feito conforme | ⚠️ feito com desvio | ❌ não feito | ➕ feito
    além do plano (escopo extra não planejado).
-2. Audite o código alterado contra os padrões: Result Pattern, type hints
-   (pyright strict para Python, tipos explícitos para Rust), docstrings Google,
-   sem secrets hardcoded, sem N+1, sem código morto/TODO esquecido.
-2b. OBSERVABILIDADE E AUDITORIA (requisito inviolável — ver
-   doc_dev/planejamento/05-observabilidade.md e
-   doc_dev/modelagem_dados/08_diretrizes_seguranca.md §4 e §4.2). Para cada
-   comportamento novo/alterado no diff, verifique de fato no código:
-     a) Logs/traces estruturados: emite spans/eventos via tracing (não println!),
-        com correlação (tenant_id, trace_id) e error_code nos erros; política de
-        instrumentação da infra respeitada (#[tracing::instrument(err)] só em
-        falha real de infra; repositórios de tenant via run_in_tenant_transaction
-        + #[instrument(skip_all)]).
-     b) Auditoria no banco: toda mutação de estado sensível/crítico (Tenant/
-        owner_id, TenantInvite, TenantUser/permissões, Subscription/PaymentRecord,
-        chaves de API do TenantConfig, acesso a dados protegidos) gera registro
-        de audit_log com metadados mínimos (timestamp UTC, user_id, ip_address,
-        user_agent, event_type, descrição SEM o segredo), publicado pelo
-        transport::bus. Falta de auditoria onde o plano/diretriz exige é DESVIO.
-     c) Sanitização/não-vazamento: nenhum log expõe segredos, PII bruta (telefone
-        completo, payloads do WhatsApp) ou tokens; structs com credenciais usam
-        secrecy::SecretString/SecretVec. Logar segredo/PII é DESVIO crítico.
-   Confronte com o que o plano declarou (seção "Observabilidade & Auditoria" das
-   fases). Marque cada eixo: ✅ conforme | ⚠️ parcial | ❌ ausente.
+2. Audite o código alterado contra os padrões: rust/nucleo sem
+   I/O, erros com `Result` e `?`, sem unwrap/expect/panic em produção, comentários
+   em pt-br, sem secrets hardcoded, sem código morto/TODO esquecido.
+2b. REGISTRO E SIGILO. Para cada comportamento novo/alterado no diff, verifique de
+   fato no código:
+     a) Registro: a decisão ou falha aparece no log certo (decisoes.jsonl,
+        compactacoes.jsonl ou log.jsonl), com código curto de erro.
+     b) Estado gravado: escrita atômica; leitura seguida de escrita sob trava;
+        JSON ilegível não apaga dados em silêncio.
+     c) Sanitização: texto do usuário passa por `mascarar`; a chave do
+        classificador não aparece em saída, log nem estado. Vazar segredo é
+        DESVIO crítico.
+   Confronte com o que o plano declarou (seção "Registro & Sigilo" das fases).
+   Marque cada eixo: ✅ conforme | ⚠️ parcial | ❌ ausente.
 3. CORRIJA automaticamente todos os desvios e erros encontrados (edite os arquivos).
    Para cada correção, registre arquivo:linha e o motivo.
 4. Revalide após corrigir:
-     uv run task lint
-     uv run task type-check
-     cargo clippy -- -D warnings  (se houver código Rust)
-   Repita correção+revalidação até lint e type-check passarem limpos.
+     cargo fmt --all --check
+     cargo clippy --workspace --all-targets -- -D warnings
+     cargo test --workspace
+   (em rust/) Repita correção+revalidação até tudo passar limpo. No VPS não
+   compile: marque a revalidação como "pendente do CI" e devolva; o agente
+   principal faz o commit, espera o CI e trata as falhas.
 5. Produza um relatório em Markdown (estrutura na seção "Relatório" abaixo).
 
 REGRAS:
-- NÃO crie testes automatizados (diretriz do projeto).
+- Regra nova ou bug corrigido sem teste é desvio: escreva o teste (skill test-rust).
 - NÃO faça commit nem arquive o plano — o commit e o arquivamento são do agente
-  principal (Etapa 3). Seu papel é deixar o código corrigido e revalidado.
+  principal (Etapa 3). Seu papel é deixar o código corrigido e, fora do VPS, revalidado.
 - Política é AUTO-CORREÇÃO: corrija TUDO que encontrar, inclusive desvios grandes
   ou arriscados — nunca devolva um desvio sem corrigir. Se um desvio for grande/
   arriscado, corrija mesmo assim e destaque-o como ⚠️ "decisão tomada
@@ -167,7 +160,7 @@ Salvar o relatório retornado pelo subagente em:
 
 ```markdown
 # Final Review — <slug>
-Data: <YYYY-MM-DD> · Modelo: Opus · Diff: master...HEAD
+Data: <YYYY-MM-DD> · Modelo: Opus · Diff: <base>...HEAD
 
 ## Rótulo: CONFORME | CORRIGIDO  (informativo — não bloqueia o ciclo)
 
@@ -184,8 +177,8 @@ Data: <YYYY-MM-DD> · Modelo: Opus · Diff: master...HEAD
 |---------------|----------|----------|
 | ... | ... | ... |
 
-## 2b. Observabilidade & Auditoria
-| Comportamento | Logs/Trace | Audit log | Sanitização | Observação |
+## 2b. Registro & Sigilo
+| Comportamento | Registro | Estado gravado | Sanitização | Observação |
 |---------------|-----------|-----------|-------------|------------|
 | ... | ✅/⚠️/❌ | ✅/⚠️/❌/N/A | ✅/⚠️/❌ | ... |
 
@@ -193,10 +186,9 @@ Data: <YYYY-MM-DD> · Modelo: Opus · Diff: master...HEAD
 - ...
 
 ## 4. Revalidação
-- lint: ✅/❌
-- type-check: ✅/❌
-- clippy (Rust): ✅/❌/N/A
-- testes: ✅/❌/N/A
+- fmt: ✅/❌
+- clippy: ✅/❌
+- testes e corpus: ✅/❌
 
 ## 5. Pendências (escopo extra ou fora do plano)
 - ...
@@ -207,8 +199,8 @@ Data: <YYYY-MM-DD> · Modelo: Opus · Diff: master...HEAD
 O gate **sempre fecha o ciclo** — não há veredito que bloqueie. Com o relatório do
 subagente em mãos, o agente principal executa, em ordem:
 
-1. **Garantir que as correções foram aplicadas e revalidadas** (lint + type-check
-   limpos; clippy se houver Rust). Se algo ainda não estiver verde, **corrija
+1. **Garantir que as correções foram aplicadas e revalidadas** (fmt e
+   clippy limpos, testes verdes; no VPS, commit e push numa `feature/*` e CI verde antes de arquivar). Se algo ainda não estiver verde, **corrija
    aqui** — só não se commita código que não compila/builda (essa é a única
    exceção, e é rara: trate como bug a resolver, não como motivo para abandonar o
    ciclo). Pendências genuinamente fora do escopo do plano vão para a seção

@@ -28,7 +28,7 @@ Verificar que a implementação funciona e atende aos critérios de aceite.
 ## Skills Associados
 
 - [test-generation](../test-generation/SKILL.md) - Geração de testes
-- [pr-review](../pr-review/SKILL.md) - Revisão de PRs
+- [pr-review](../pr-review/SKILL.md) - Revisão da branch ou do PR
 - [code-review](../code-review/SKILL.md) - Revisão de código
 
 ## Etapas
@@ -36,28 +36,18 @@ Verificar que a implementação funciona e atende aos critérios de aceite.
 ### 1. Executar Testes
 
 ```bash
-# Python - Rodar testes
-uv run task test
-
-# Rust - Rodar testes
-cargo test
-
-# Ou rodar teste específico
-uv run task test -- -k "nome_do_teste"
-cargo test nome_do_teste
+cd rust
+cargo test --workspace
+cargo test -p roteador --test execucao   # um arquivo de integração
 ```
+
+No VPS não rode a suíte: o resultado vale pelo CI (`gh run list --branch <branch>`).
 
 ### 2. Verificar Qualidade
 
 ```bash
-# Python
-uv run task lint
-uv run task type-check
-uv run task format
-
-# Rust
-cargo clippy -- -D warnings
-cargo fmt --check
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ### 3. Verificar Critérios de Aceite
@@ -81,21 +71,22 @@ Use o skill `code-review`:
 - Verificar performance
 - Verificar manutenibilidade
 
-### 5. Criar Pull Request
+### 5. Publicar a branch e mesclar
 
 ```bash
-# Push da branch
 git push -u origin feature/[nome]
-
-# Criar PR via GitHub CLI
-gh pr create --title "feat: descrição" --body "..."
+# CI verde e revisão feita:
+git switch dev && git pull --ff-only
+git merge --no-ff feature/[nome]
+git push origin dev
 ```
 
-### 6. Aguardar Aprovação
+O projeto não usa PR para `feature/*` (`docs/gitflow.md`). Se houver um, siga `pr-review`.
 
-- Responder feedback do review
-- Fazer ajustes necessários
-- Obter aprovação
+### 6. Conferir a `dev`
+
+- Esperar o CI da `dev` ficar verde
+- Corrigir na branch e repetir, se falhar
 
 ## Checklist de Validação
 
@@ -110,21 +101,20 @@ gh pr create --title "feat: descrição" --body "..."
 - [ ] Documentação adequada
 
 ### Segurança
-- [ ] Sem vulnerabilidades OWASP
-- [ ] Dados sensíveis protegidos
+- [ ] Chave e segredos fora de saída, log e estado
+- [ ] Configuração do repositório tratada como não confiável
 - [ ] Input validado
 
 ### Performance
-- [ ] Queries otimizadas
-- [ ] Sem memory leaks
-- [ ] Tempo de resposta aceitável
+- [ ] Gancho dentro do prazo
+- [ ] Binário abaixo de 6 MB (job `binarios`)
 
 ## Outputs
 
 | Arquivo | Descrição |
 |---------|-----------|
 | `test-report.md` | Relatório de testes |
-| PR aprovado | Pull Request revisado |
+| Merge na `dev` | Branch revisada e mesclada com `--no-ff` |
 
 ## Gate para Próxima Fase
 
@@ -133,7 +123,7 @@ Antes de ir para Confirmation (C):
 - [ ] Testes passando
 - [ ] Code review aprovado
 - [ ] Critérios de aceite verificados
-- [ ] PR mergeado
+- [ ] Branch mesclada na `dev` com CI verde
 
 ## Atualizar Status
 

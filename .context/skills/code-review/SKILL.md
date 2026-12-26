@@ -20,14 +20,15 @@ scaffoldVersion: "2.0.0"
 
 ## Project-Specific Checks
 
-- Apps de negócio sem import de `infrastructure_*` (dados só via RPC aos `data_*`); `domain_*`/`application` sem dependência de infra
-- Toda query PostgreSQL com `tenant_id` explícito (além do RLS)
+- `rust/nucleo` sem arquivo, rede, relógio nem ambiente; I/O só em `rust/cli`
+- Contrato de `corpus/casos.json` mantido; caso regravado tem motivo claro no diff
+- Estado gravado de forma atômica e, quando há leitura seguida de escrita, sob trava (`rust/cli/src/armazem.rs`)
+- Gancho dentro do prazo e sem derrubar a sessão: toda falha tem saída segura
 - Comentários no código em **português pt-br** com acentuação correta
-- Erros via `error_core::AppError`/`ErrorEnvelope`; sem `unwrap()` / `expect()` em produção Rust
-- Sem segredos hardcoded; variáveis de ambiente via `.env`
-- Rust: `cargo clippy --all-targets -- -D warnings` e `cargo fmt --check` passando
-- Python (`ia_engine`): `ruff` e `pyright` (strict) limpos; tipagem explícita
-- Flutter: `flutter analyze` limpo; UI fala só com a interface `DataSource`
+- Sem `unwrap()`, `expect()` ou `panic!` em produção e sem `unsafe` (negados pelos lints do workspace)
+- Chave do classificador e segredos fora de saída, log, estado e arquivo versionado; texto do usuário passa por `mascarar`
+- Funciona em Linux e Windows (caminhos, renomear arquivo aberto, processos)
+- Em `rust/`: `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` passando (conferidos no CI)
 
 ## Quality Bar
 

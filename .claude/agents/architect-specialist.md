@@ -1,7 +1,7 @@
 ---
 type: agent
 name: Architect Specialist
-description: Design overall system architecture and patterns
+description: Design the architecture, crate boundaries and contracts of the roteador
 agentType: architect-specialist
 phases: [P, R]
 generated: 2026-05-29

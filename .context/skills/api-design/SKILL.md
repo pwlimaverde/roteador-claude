@@ -1,7 +1,7 @@
 ---
 type: skill
 name: Api Design
-description: Design contract-first APIs (.proto canônico → FlatBuffers/gRPC) for services and the Flutter client. Use when Designing new RPC methods or services, Defining events for the bus, or Planning contract versioning strategy
+description: Design the contracts of the roteador, i.e. CLI commands, hook JSON, config.json and state files. Use when Adding or changing a command, hook event, config key or state format, or Planning contract versioning
 skillSlug: api-design
 phases: [P, R]
 generated: 2026-05-29
@@ -10,49 +10,46 @@ scaffoldVersion: "2.0.0"
 ---
 ## Workflow
 
-1. Defina o contrato no schema `.proto` canônico em `crates/contracts` (fonte única; `.fbs` é transpilado no build)
-2. Modele requisição/resposta como mensagens explícitas (`XxxRequest` / `XxxResponse`) — nunca tipos soltos
-3. Todo método que toca dados de tenant viaja em `Envelope` (RPC) ou `TenantEnvelope<T>` (evento do bus) com `tenant_id`
-4. Erros sempre via `ErrorEnvelope` (`error_core::AppError` no Rust) — nunca strings ad-hoc
-5. Para acesso a dados, crie o handler no serviço `data_*` dono do recurso (rota por `method` no `transport::Server`); apps de negócio só consomem via cliente RPC
-6. Para o Flutter, exponha pelo `runtime_api` seguindo o contrato unificado D7 (req/reply + Server Streaming p/ realtime)
-7. Planeje evolução compatível: campos novos opcionais, nunca reusar número de campo, `reserved` para removidos
+O roteador não expõe serviço de rede. Os contratos dele são a linha de comando, o JSON dos
+ganchos, a configuração e os arquivos de estado.
+
+1. Identifique qual contrato muda:
+   - **Comando** do binário `roteador` (clap, em `rust/cli/src/main.rs`)
+   - **Gancho**: JSON do evento na entrada e `hookSpecificOutput` na saída (`hooks/hooks.json` registra os eventos)
+   - **Configuração** v2: `.claude/roteador/config.json`, lida em `rust/cli/src/roteador.rs` e normalizada por `rust/nucleo/src/config.rs`; o modelo é `modelos/config.json`
+   - **Estado**: `decisoes.jsonl`, `sessoes/`, `tarefas/` e `execucao/` em `.claude/roteador/`
+   - **Classificador**: perguntas e respostas da porta `Classificador` (`rust/cli/src/classificador.rs`)
+2. Escreva o caso no corpus (`corpus/casos.json`) antes do código: entrada, respostas gravadas e saída esperada
+3. Ponha a regra em `rust/nucleo` (função pura) e o I/O em `rust/cli`
+4. Defina o que acontece com entrada inválida e com o classificador fora do ar
+5. Planeje a compatibilidade: chave nova é opcional e tem padrão; formato novo de configuração passa por `roteador config migrar`
+6. Registre a decisão em `docs/decisoes.md` e a mudança no `README.md` e no `CHANGELOG.md`
 
 ## Examples
 
-**Novo método de dados (contrato + handler):**
-```proto
-// crates/contracts/proto/ticket.proto — comentários em pt-br
-message GetTicketRequest {
-  string tenant_id = 1;
-  string ticket_id = 2;
-}
-message GetTicketResponse {
-  Ticket ticket = 1;
-}
+**Política em JSON (o contrato que o corpus confere):**
+```bash
+jq -n --slurpfile c modelos/config.json '{config: $c[0], texto: "corrige o teste", falha: "timeout"}' \
+  | bin/roteador politica
 ```
 
+**Subcomando novo:**
 ```rust
-// apps/data_postgres/src/main.rs — rota registrada no Server::from_env
-// handler recebe Envelope, usa repositórios de infrastructure_postgres
-// e publica auditoria via transport::bus quando a operação é sensível
-servidor.rota("ticket.get", handler_get_ticket);
-```
-
-**Evento do bus:**
-```rust
-// TenantEnvelope<MessageReceived> publicado pelo gateway no Redis Streams
-publicar_evento(&bus, "message.received", TenantEnvelope::new(tenant_id, evento)).await?;
+/// Mostra as skills e os agentes achados, de onde vieram e o que ficou de fora.
+Catalogo {
+    #[arg(long)]
+    json: bool,
+},
 ```
 
 ## Quality Bar
 
-- Schema `.proto` é a fonte única; nada de structs paralelas divergindo do contrato
-- `tenant_id` obrigatório em qualquer mensagem que toque dados de domínio
-- Nomes de métodos no padrão `recurso.acao` (ex.: `ticket.get`, `auth.verify_credentials`)
-- Mudanças de contrato são compatíveis para frente (campos opcionais, números nunca reaproveitados)
-- Webhook HTTP (Evolution Go → `messaging_gateway`) é a única superfície REST; valida assinatura e nunca executa regra pesada
-- Idempotência explícita onde há retry (ex.: `wa_message_id`)
+- `corpus/casos.json` é o contrato: saída alterada sem querer é regressão
+- `corpus gravar` regrava o esperado; só use com o diff revisado caso a caso
+- O gancho nunca derruba a sessão: entrada ruim ou erro interno sai com código 0
+- Erro externo vira código curto (`timeout`, `http_<status>`, `chave_ausente`), nunca o corpo da resposta
+- Repetir o mesmo evento não duplica tarefa nem execução
+- Arquivo gravado por uma versão anterior continua legível
 
 ## Resource Strategy
 

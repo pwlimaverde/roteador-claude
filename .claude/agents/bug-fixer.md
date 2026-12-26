@@ -29,4 +29,4 @@ scaffoldVersion: "2.0.0"
 
 | Skill | Description |
 |-------|-------------|
-| [bug-investigation](./../skills/bug-investigation/SKILL.md) | Investigar bugs sistematicamente e análise de causa raiz |
+| [bug-investigation](../../.context/skills/bug-investigation/SKILL.md) | Investigar bugs sistematicamente e análise de causa raiz |

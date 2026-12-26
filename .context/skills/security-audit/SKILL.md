@@ -1,7 +1,7 @@
 ---
 type: skill
 name: Security Audit
-description: Review code and infrastructure for security weaknesses. Use when Reviewing code for security vulnerabilities, Assessing authentication/authorization, or Checking for OWASP top 10 issues
+description: Review code for security weaknesses. Use when Reviewing how the classifier key and other secrets are handled, Checking untrusted hook input or repository config, or Auditing external process calls
 skillSlug: security-audit
 phases: [R, V]
 generated: 2026-05-29
@@ -10,9 +10,9 @@ scaffoldVersion: "2.0.0"
 ---
 ## Workflow
 
-1. Review authentication implementation
-2. Check authorization on all endpoints
-3. Look for injection vulnerabilities
+1. Map untrusted inputs: hook events, repository config, skill and agent files, classifier responses
+2. Follow the classifier key from where it is read to where it is sent
+3. Look for injection (command arguments, shell, file paths)
 4. Verify input validation and sanitization
 5. Check for sensitive data exposure
 6. Review dependency security
@@ -20,16 +20,18 @@ scaffoldVersion: "2.0.0"
 
 ## Project-Specific Checks
 
-- Policies RLS em todas as tabelas de domínio (verificar `CREATE POLICY`)
-- `tenant_id` obrigatório em todas as queries (filtro duplo: app + RLS)
-- `SET app.current_tenant = ''` sem UUID válido deve rejeitar operações
-- `messaging_gateway`: validação de assinatura do Evolution Go
-- `local_engine` (FFI) não pode expor dados de outros tenants
-- Logs sem PII ou conteúdo de mensagens de clientes
+- Chave do classificador só vai para `https://api.typesafe.ai`; outro endereço exige `ROTEADOR_JEV_URL` no ambiente ou no `.env` do usuário, nunca a configuração do repositório (`rust/cli/src/segredos.rs`)
+- `.env` fora do git e sem leitura para outros usuários (o `roteador validar` reprova os dois casos)
+- Texto do usuário passa por `mascarar` (`rust/nucleo/src/mascarar.rs`) antes de ir para log, estado ou rede
+- Erro de rede vira código curto, sem o corpo da resposta
+- Estado e log privados: arquivos com modo 600 no Unix
+- Slug e id de tarefa validados antes de virar nome de arquivo (`slug_valido`, `tarefas::valido`)
+- Processos externos (`git`, `gh`, `claude`) recebem argumentos separados, sem montar linha de shell; a exceção é o agendador (`rust/cli/src/instalar.rs`), que monta texto e precisa de `aspas_shell` em todo valor
+- `unsafe` proibido no workspace
 
 ## Quality Bar
 
-- Check OWASP top 10 vulnerabilities
-- Never trust user input
-- Verify authorization on all routes
+- Never trust user input nor a cloned repository
+- Prove the finding with a test or a concrete input
+- Never print a real key or token while reproducing
 - Document findings with clear severity levels

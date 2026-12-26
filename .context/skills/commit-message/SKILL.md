@@ -11,38 +11,36 @@ scaffoldVersion: "2.0.0"
 ## Workflow
 
 1. Review the staged changes using `git diff --staged`
-2. Identify the type of change (feat, fix, docs, style, refactor, test, chore)
-3. Determine the scope (component, module, or area affected)
-4. Write a concise subject line (50 chars max, imperative mood)
-5. Add body if needed to explain "why" not "what"
-6. Reference issue numbers if applicable
+2. Identify the type of change (feat, fix, docs, refactor, test, chore)
+3. Write a concise subject line in pt-br
+4. Add body if needed to explain "why" not "what"
+5. Reference the decision (`D66`) or plan if applicable
 
 ## Examples
 
 **Feature commit:**
 ```
-feat(worker): add ticket policy for contact reuse
-
-Implement TicketPolicy use case that reuses active tickets
-(FILA/EM_ATENDIMENTO/PENDENCIA) instead of creating new ones.
+feat: economia automática da sessão coordenadora (compactação por tamanho, resumo com tarefas e resposta direta)
 ```
 
 **Bug fix commit:**
 ```
-fix(gateway): validate evolution webhook signature before processing
+fix: pasta temporária dos testes única mesmo com relógio grosso (Windows)
+```
 
-Previously accepted any webhook payload without signature check.
+**Merge na `dev`:**
+```
+merge: feature/economia-automatica -> dev (economia automática)
 ```
 
 ## Quality Bar
 
-- Use imperative mood: "add" not "added" or "adds"
-- Keep subject line under 50 characters
+- Assunto diz o que mudou, sem ponto final
 - Use body to explain why, not what
 - One logical change per commit
 
 ## Project-Specific Rules
 
-- Mensagem sempre em **inglês**
-- **Nunca** incluir `Co-Authored-By: Claude` nem `🤖 Generated with Claude Code`
-- Branch de origem segue gitflow: `feature/`, `bugfix/`, `hotfix/`, etc.
+- Mensagem sempre em **pt-br**, com acentuação correta (`docs/gitflow.md`)
+- **Nunca** citar ferramenta, modelo ou autoria automática (nem `Co-Authored-By`, nem rodapé gerado)
+- Branch de origem segue o gitflow: `feature/` sai da `dev`; `release/` e `hotfix/` voltam para `main` e `dev`

@@ -30,5 +30,5 @@ scaffoldVersion: "2.0.0"
 
 | Skill | Description |
 |-------|-------------|
-| [code-review](./../skills/code-review/SKILL.md) | Revisar qualidade, padrões e boas práticas |
-| [security-audit](./../skills/security-audit/SKILL.md) | Revisar vulnerabilidades |
+| [code-review](../../.context/skills/code-review/SKILL.md) | Revisar qualidade, padrões e boas práticas |
+| [security-audit](../../.context/skills/security-audit/SKILL.md) | Revisar vulnerabilidades |

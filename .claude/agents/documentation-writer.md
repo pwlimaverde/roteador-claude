@@ -19,11 +19,11 @@ scaffoldVersion: "2.0.0"
 ## Language Convention
 
 - Comentários no código (`///`, inline): **português pt-br** com acentuação correta.
-- Identificadores, nomes de arquivos: **inglês**.
+- Identificadores e nomes de arquivos: seguem o vizinho (o código usa nomes em pt-br).
 
 ## Available Skills
 
 | Skill | Description |
 |-------|-------------|
-| [commit-message](./../skills/commit-message/SKILL.md) | Mensagens de commit, sem auto-referências |
-| [documentation](./../skills/documentation/SKILL.md) | Gerar e atualizar documentação técnica |
+| [commit-message](../../.context/skills/commit-message/SKILL.md) | Mensagens de commit, sem auto-referências |
+| [documentation](../../.context/skills/documentation/SKILL.md) | Gerar e atualizar documentação técnica |

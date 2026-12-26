@@ -36,14 +36,8 @@ Implementar o código seguindo as especificações aprovadas.
 ### 1. Preparar Ambiente
 
 ```bash
-# Verificar branch
-git checkout -b feature/[nome-da-feature]
-
-# Atualizar dependências Python
-uv sync --dev
-
-# Atualizar dependências Rust (se aplicável)
-cargo build
+git switch dev && git pull --ff-only
+git switch -c feature/[nome-da-feature]
 ```
 
 ### 2. Implementar Tarefa
@@ -53,29 +47,22 @@ Para cada tarefa em `tasks.md`:
 ```
 1. Leia a spec da tarefa
 2. Implemente seguindo padrões:
-   - Rust: clippy, rustfmt, tipos explícitos
-   - Python: PEP8, type hints (pyright strict), docstrings Google style
-3. Mantenha código em Inglês
+   - clippy e rustfmt limpos, erros com `Result` e `?`
+   - regra pura em rust/nucleo, I/O em rust/cli
+3. Identificadores seguem o vizinho (o código usa nomes em pt-br)
 4. Comentários em Português
-5. Consulte doc_dev/ para padrões de libs específicas
+5. Consulte docs/libs/ para as bibliotecas usadas
 ```
 
 ### 3. Verificar Qualidade
 
 ```bash
-# Python - Formatar
-uv run task format
-
-# Python - Lint
-uv run task lint
-
-# Python - Type check
-uv run task type-check
-
-# Rust - Verificar
-cargo clippy -- -D warnings
-cargo fmt --check
+cd rust
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+No VPS não compile: faça push da branch e confira o CI.
 
 ### 4. Commit
 
@@ -83,11 +70,7 @@ Use o skill `commit-message`:
 
 ```bash
 git add [arquivos]
-git commit -m "feat(modulo): descrição
-
-Detalhes da implementação.
-
-Refs: #issue"
+git commit -m "feat: descrição em pt-br"
 ```
 
 ### 5. Atualizar Progresso
@@ -102,57 +85,19 @@ Marque tarefas concluídas em `tasks.md`:
 
 ## Padrões de Código
 
-### Python - Estrutura de Arquivos
-
-```python
-"""
-Docstring do módulo em Português.
-"""
-from typing import Any
-
-
-# Constantes
-MAX_LENGTH = 100
-
-
-# Classes e funções
-class MyClass:
-    """Docstring da classe."""
-
-    def my_method(self, param: str) -> None:
-        """Docstring do método."""
-        pass
-```
-
-### Rust - Estrutura de Arquivos
+### Estrutura de Arquivos
 
 ```rust
-//! Documentação do módulo em Português.
+//! O que o módulo faz e a invariante que ele mantém.
 
-use std::error::Error;
+use std::path::Path;
 
-/// Documentação da struct.
-pub struct MyStruct {
-    /// Campo documentado.
-    pub field: String,
-}
-
-impl MyStruct {
-    /// Documentação do método.
-    pub fn new(field: String) -> Self {
-        Self { field }
-    }
-}
+/// Gravação atômica, modo 600, recuo `n` e `\n` no fim.
+pub fn gravar_json_recuo(caminho: &Path, dado: &Value, recuo: usize) -> io::Result<()> { ... }
 ```
 
-### Imports em `__init__.py`
-
-```python
-"""Descrição do módulo."""
-from .feature import FeatureClass
-
-__all__ = ["FeatureClass"]
-```
+- Sem `unwrap()`, `expect()`, `panic!` nem `unsafe` em produção (lints do workspace)
+- Dependência nova entra em `[workspace.dependencies]` de `rust/Cargo.toml`, com o motivo
 
 ## Outputs
 
@@ -166,7 +111,7 @@ Antes de ir para Validation (V):
 
 - [ ] Todas as tarefas implementadas
 - [ ] Código formatado e linted
-- [ ] Type check passando (Python + Rust)
+- [ ] CI da branch verde
 - [ ] Commits organizados
 
 ## Atualizar Status

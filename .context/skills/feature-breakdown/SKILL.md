@@ -10,44 +10,39 @@ scaffoldVersion: "2.0.0"
 ---
 ## Workflow
 
-1. Entenda o requisito completo e confirme em qual fase do roadmap (`doc_dev/planejamento/02-fases-desenvolvimento.md`) a feature se encaixa
-2. Decomponha seguindo as camadas do projeto: contrato (`.proto` em `contracts`) → handler no `data_*` (se toca dados) → caso de uso em `application` → app de negócio → tela Flutter que valida (decisão D8)
+1. Entenda o requisito completo e veja o que já existe em `docs/planejamento/`, `docs/checklist.md` e `docs/decisoes.md`
+2. Decomponha seguindo as camadas do projeto: contrato (`corpus/casos.json`, configuração) → regra pura em `rust/nucleo` → I/O em `rust/cli` → superfície do plugin (`hooks/`, `commands/`, `skills/`) → documentação
 3. Cada tarefa deve ser independente e testável, com critério de aceite explícito
 4. Mapeie dependências entre tarefas e o que pode andar em paralelo
 5. Sinalize riscos e decisões em aberto cedo
-6. Para features não triviais, finalize com a skill `plan-restructuring` (plano canônico em `.context/plans/` + PREVC)
+6. Para features não triviais, finalize com a skill `plan-restructuring`
 
 ## Examples
 
 **Decomposição (padrão do projeto):**
 ```
-## Feature: autenticação de usuários
+## Feature: tirar uma skill do classificador em todos os projetos
 
-### Tarefa 1: contrato
-- auth.proto em crates/contracts (LoginRequest/Response, RefreshRequest/Response)
-- Aceite: stubs gerados no build; round-trip de codec testado
+### Tarefa 1: configuração
+- Variável ROTEADOR_FORA_DO_CLASSIFICADOR no `.env` do usuário
+- Aceite: soma com `catalogo.fora_do_classificador`, sem substituir
 
-### Tarefa 2: handlers de dados
-- handler_verify_credentials no data_postgres (Argon2 via infrastructure_postgres)
-- tokens de refresh no data_redis (rotação + blocklist)
-- Aceite: testes de integração com banco real passando
+### Tarefa 2: catálogo
+- Skill de fora não vai ao classificador, mas `$nome` ainda a chama
+- Aceite: teste em rust/cli/tests/catalogo.rs
 
-### Tarefa 3: caso de uso + API
-- AuthService em crates/application; endpoint no runtime_api com interceptor JWT
-- Aceite: login/refresh/logout ponta-a-ponta via RPC
+### Tarefa 3: diagnóstico e documentação
+- `roteador catalogo` mostra o motivo da omissão; README e CHANGELOG atualizados
+- Aceite: `roteador validar` aceita o nome curto
 
-### Tarefa 4: tela que valida (D8)
-- Telas de login/cadastro no flutter_windows (RemoteOnly, core_ui)
-- Aceite: fluxo completo manual + widget tests
-
-### Dependências: 2 e 3 dependem de 1; 4 depende de 3.
+### Dependências: 2 depende de 1; 3 depende de 2.
 ```
 
 ## Quality Bar
 
-- Tarefa cabível em um dia de trabalho; critério de aceite verificável (teste ou DoD)
-- Respeitar as fronteiras: app de negócio nunca importa `infrastructure_*`; banco só via handler no `data_postgres`
-- Toda feature de backend inclui a tela que a valida no mesmo ciclo (D8)
+- Tarefa pequena; critério de aceite verificável (teste ou caso do corpus)
+- Respeitar a fronteira: `rust/nucleo` sem I/O
+- Toda feature diz o que acontece em falha, em Linux e em Windows
 - Riscos e decisões em aberto documentados no plano, não descobertos na execução
 
 ## Resource Strategy

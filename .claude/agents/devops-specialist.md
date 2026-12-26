@@ -1,7 +1,7 @@
 ---
 type: agent
 name: Devops Specialist
-description: Design and maintain CI/CD pipelines
+description: Maintain CI, release packages and the plugin manifest
 agentType: devops-specialist
 phases: [E, C]
 generated: 2026-05-29
