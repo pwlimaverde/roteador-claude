@@ -232,8 +232,9 @@ pub fn esqueleto(codigo: &str, l: Linguagem) -> Vec<Item> {
     let limpo = limpar(codigo, l);
     let linhas: Vec<&str> = limpo.lines().collect();
     let originais: Vec<&str> = codigo.lines().collect();
-    let (Ok(declara), metodo) = (
+    let (Ok(declara), Ok(abre_tipo), metodo) = (
         Regex::new(l.declaracoes()),
+        Regex::new(r"\b(?:impl|trait|mod|class|mixin|extension|interface|namespace|enum)\b"),
         l.metodo().and_then(|m| Regex::new(m).ok()),
     ) else {
         return Vec::new();
@@ -274,9 +275,8 @@ pub fn esqueleto(codigo: &str, l: Linguagem) -> Vec<Item> {
             nivel: dentro.len(),
             texto: crate::texto::cortar(texto, 160),
         });
-        let recipiente = bloco
-            && Regex::new(r"\b(?:impl|trait|mod|class|mixin|extension|interface|namespace|enum)\b")
-                .is_ok_and(|r| por_nome && r.is_match(t.split(['(', '=']).next().unwrap_or("")));
+        let recipiente =
+            bloco && por_nome && abre_tipo.is_match(t.split(['(', '=']).next().unwrap_or(""));
         if recipiente {
             dentro.push(fim);
             n += 1;
