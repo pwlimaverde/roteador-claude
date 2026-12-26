@@ -1354,6 +1354,13 @@ impl<'a> Continuidade<'a> {
                     self.registrar_log("assumida", &[("sessao", curto(&json!(sid)))]);
                 }
                 let cwd = s.get("cwd").cloned().unwrap_or(Value::Null);
+                // Num subagente (`agent_id`), o contexto da sessão principal continua inteiro.
+                if matches!(campo(entrada, "source").as_str(), Some("compact" | "clear"))
+                    && !verdadeiro(campo(entrada, "agent_id"))
+                    && self.no_projeto(&cwd)
+                {
+                    roteador::esquecer_skills(self.c, sid);
+                }
                 let regras = self.regras_da_sessao(sid, &cwd, campo(entrada, "source"));
                 if origem.is_none() {
                     contexto = self.para_a_original(estado, cfg, sid, s, tamanho(&regras));

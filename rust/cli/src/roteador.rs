@@ -600,8 +600,22 @@ pub fn ler_ultima_decisao(c: &Caminhos, sid: Option<&str>, so_roteadas: bool) ->
     None
 }
 
+/// O contexto da sessão foi descartado (compactação ou `/clear`): a instrução completa de cada
+/// skill volta a ser enviada na próxima indicação.
+pub fn esquecer_skills(c: &Caminhos, sid: &str) {
+    if !c.estado.is_dir() {
+        return;
+    }
+    atualizar_sessao(c, Some(sid), |s| {
+        s.insert("skills_indicadas".into(), json!([]));
+    });
+}
+
 fn skill_ja_indicada(c: &Caminhos, sid: &str, skill: &str) -> bool {
-    if let Some(s) = ler_sessao(c, Some(sid)).filter(|s| s.get("ultima").is_some()) {
+    // A lista gravada, mesmo vazia, prevalece sobre o log.
+    if let Some(s) = ler_sessao(c, Some(sid))
+        .filter(|s| s.get("ultima").is_some() || s.get("skills_indicadas").is_some())
+    {
         return campo(&s, "skills_indicadas")
             .as_array()
             .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(skill)));

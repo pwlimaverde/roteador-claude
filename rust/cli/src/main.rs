@@ -362,9 +362,20 @@ fn instalar_guarda_de_panico(evento: &str) {
     }));
 }
 
-/// Sem a chave do classificador o roteador só aplica atalhos e padrões: o usuário é avisado no
-/// início da sessão (não na compactação, que repetiria o aviso no meio do trabalho).
-fn com_aviso_de_chave(
+/// Motor (`bin/roteador`, fora do git) e plugin (atualizado pelo marketplace) em versões
+/// diferentes: os ganchos chamam um motor que pode não conhecer o que o plugin espera.
+fn falta_atualizar_motor() -> Option<String> {
+    let plugin = roteador::versao_plugin().filter(|v| v != VERSAO_MOTOR)?;
+    Some(format!(
+        "o motor é {VERSAO_MOTOR} e o plugin é {plugin}. Baixe o pacote da versão {plugin} nas \
+         releases do GitHub e troque o arquivo em `bin/` da pasta do plugin (ou atualize o \
+         plugin, se ele for o mais antigo); confira com `roteador versao`"
+    ))
+}
+
+/// Avisos ao usuário no início da sessão: sem a chave do classificador (o roteador só aplica
+/// atalhos e padrões) e motor de outra versão. Na compactação, não: repetiriam no meio do trabalho.
+fn com_avisos_de_inicio(
     c: &caminhos::Caminhos,
     entrada: &Value,
     saida: Option<Value>,
@@ -372,17 +383,24 @@ fn com_aviso_de_chave(
     if entrada.get("source").and_then(Value::as_str) == Some("compact") {
         return saida;
     }
-    let aviso = roteador::carregar_config(c)
+    let Some(cfg) = roteador::carregar_config(c)
         .ok()
         .filter(|cfg| roteador::ler_modo(c, cfg) != "off")
-        .and_then(|cfg| segredos::falta(c, &cfg));
-    let Some(aviso) = aviso else {
+    else {
         return saida;
     };
+    let avisos: Vec<String> = [segredos::falta(c, &cfg), falta_atualizar_motor()]
+        .into_iter()
+        .flatten()
+        .map(|a| format!("roteador: {a}"))
+        .collect();
+    if avisos.is_empty() {
+        return saida;
+    }
     let mut com = saida
         .and_then(|s| s.as_object().cloned())
         .unwrap_or_default();
-    com.insert("systemMessage".into(), json!(format!("roteador: {aviso}")));
+    com.insert("systemMessage".into(), json!(avisos.join("\n")));
     Some(Value::Object(com))
 }
 
@@ -424,7 +442,7 @@ fn comando_hook() -> i32 {
         continuidade::Continuidade::nova(&c).gancho(&entrada)
     };
     let saida = if evento == "SessionStart" {
-        com_aviso_de_chave(&c, &entrada, saida)
+        com_avisos_de_inicio(&c, &entrada, saida)
     } else {
         saida
     };
@@ -536,18 +554,7 @@ fn executar(cli: Cli) -> i32 {
         }
         Comando::Versao => {
             // Como `preparar_ambiente`: sem a variável, lê o manifesto do plugin.
-            let plugin = std::env::var("ROTEADOR_VERSAO_PLUGIN")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .or_else(|| {
-                    let m = caminhos::raiz_plugin()?
-                        .join(".claude-plugin")
-                        .join("plugin.json");
-                    armazem::ler_json(&m)?
-                        .get("version")?
-                        .as_str()
-                        .map(str::to_string)
-                });
+            let plugin = roteador::versao_plugin();
             println!(
                 "motor {VERSAO_MOTOR} (rust) · plugin {}",
                 plugin.as_deref().unwrap_or("?")
