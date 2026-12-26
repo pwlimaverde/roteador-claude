@@ -41,11 +41,11 @@ Documentar a entrega, atualizar changelog e fazer handoff.
 1. Lançar subagente com **modelo Opus** que carrega o plano aprovado e audita o
    diff da implementação (`git diff <base>...<head>`) contra o planejado.
 2. O subagente **corrige automaticamente** todos os desvios/erros e revalida
-   (`cargo fmt`, `clippy` e testes, pelo CI).
+   (`cargo fmt`, `clippy` e testes); no VPS, o agente principal faz o commit e espera o CI.
 3. O relatório é salvo em `.context/workflow/docs/final-review.md`.
 
-> **Não prosseguir para o arquivamento (etapa 5) enquanto o veredito não for
-> CONFORME ou CORRIGIDO** e o CI não estiver verde. O gate corrige os desvios em vez de
+> **Só prosseguir para o arquivamento (etapa 5) com veredito CONFORME ou CORRIGIDO
+> e CI verde.** O gate corrige os desvios em vez de
 > parar. Se a branch já foi mesclada, as correções vão numa `feature/*` nova a partir da `dev`.
 
 ### 1. Atualizar Documentação
@@ -93,6 +93,7 @@ Se a feature adiciona comandos ou configurações novas, atualize o README relev
 Mova o plano para arquivo:
 
 ```bash
+mkdir -p .context/plans/archive
 git mv .context/plans/[slug].md .context/plans/[slug]/[slug].md
 git mv .context/plans/[slug] .context/plans/archive/[slug]
 ```

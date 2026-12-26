@@ -454,6 +454,7 @@ fechadas / workflow finalizado). O objetivo é manter tudo de um plano junto.
 3. **Mova a pasta inteira para `archive/`**:
 
    ```bash
+   mkdir -p .context/plans/archive
    git mv .context/plans/{feature} .context/plans/archive/{feature}
    ```
 
