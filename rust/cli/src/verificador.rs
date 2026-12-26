@@ -31,6 +31,9 @@ use std::process::{Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Prazo para a sessão original acordada começar a trabalhar, antes do fork.
+const ESPERA_DA_ORIGINAL_S: i64 = 10 * 60;
+
 /// Teto da espera do `claude -p` por tarefas em segundo plano (em ms).
 pub const ENV_ESPERA_SEGUNDO_PLANO: &str = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS";
 const MARGEM_ESPERA_MIN: f64 = 10.0;
@@ -558,7 +561,12 @@ impl<'a> Verificador<'a> {
             let sinais = if seco {
                 Vec::new()
             } else {
-                self.sessoes_a_sinalizar(cont, estado, cfg)
+                cont.acompanhar(estado, cfg);
+                let mut destinos = self.sessoes_a_sinalizar(cont, estado, cfg);
+                destinos.extend(cont.destinos_de_recados(estado));
+                destinos.sort();
+                destinos.dedup();
+                destinos
             };
             let rodando: Vec<String> = objeto_mut(estado, "sessoes")
                 .iter()
@@ -1334,6 +1342,60 @@ impl<'a> Verificador<'a> {
             return None;
         }
         let fork = viva.is_some();
+        // A sessão original viva é a única que alcança os próprios subagentes: primeiro ela é
+        // acordada para continuar; o fork fica para quando ela não responder.
+        if fork
+            && verdadeiro(cfg.get("acordar_sessao").unwrap_or(&Value::Null))
+            && campo(&limite, "chamada_em").is_null()
+        {
+            escrever(&format!(
+                "continuidade: {} -> acordar a sessão original",
+                curto_s(sid)
+            ));
+            if !seco {
+                if let Some(l) = s.get_mut("limite").and_then(Value::as_object_mut) {
+                    l.insert("chamada_em".into(), agora_iso());
+                }
+                let tentativas = mais_um(s.get("tentativas"));
+                s.insert("tentativas".into(), tentativas);
+                s.insert(
+                    "proxima_verificacao".into(),
+                    iso(Some(momento + ESPERA_DA_ORIGINAL_S)),
+                );
+                lista_mut(&mut s, "historico")
+                    .push(json!({"em": agora_iso(), "evento": "original_chamada"}));
+                gravar_s(estado, &s);
+                let execucoes = self.execucoes_para_retomar(cont, &s);
+                let bloco = if execucoes.is_empty() {
+                    String::new()
+                } else {
+                    self.bloco_execucoes(&execucoes)
+                };
+                cont.pedir_continuacao(estado, sid, &s, &bloco);
+                cont.registrar_log("original_chamada", &[("sessao", json!(curto_s(sid)))]);
+            }
+            return None;
+        }
+        // Nunca dois agentes no mesmo worktree: espera quem já está trabalhando.
+        if let Some(a) = cont.ocupante_da_retomada(estado, sid, &s) {
+            escrever(&format!(
+                "continuidade: {} -> espera ({} ativo no worktree)",
+                curto_s(sid),
+                a.id
+            ));
+            if !seco {
+                s.insert(
+                    "proxima_verificacao".into(),
+                    iso(Some(momento + minutos(cfg, "intervalo_min") as i64)),
+                );
+                gravar_s(estado, &s);
+                cont.registrar_log(
+                    "retomada_espera_worktree",
+                    &[("sessao", json!(curto_s(sid))), ("agente", json!(a.id))],
+                );
+            }
+            return None;
+        }
         escrever(&format!(
             "continuidade: {} -> retomar ({})",
             curto_s(sid),
@@ -1370,6 +1432,9 @@ impl<'a> Verificador<'a> {
         }
         gravar_s(estado, &s);
         let cwd = proj(&s).clone();
+        if fork {
+            cont.avisar_inicio(estado, sid, &cwd, &aviso);
+        }
         cont.avisar(estado, cfg, &cwd, aviso, true);
         let execucoes = self.execucoes_para_retomar(cont, &s);
         let enviar: Vec<String> = execucoes
@@ -1426,8 +1491,14 @@ impl<'a> Verificador<'a> {
     ) -> Result<(), Falha> {
         let mut cont = self.cont();
         let preparo = cont.com_estado(!seco, |cont, estado| {
-            Ok(self.preparar(cont, estado, sid, cfg, seco))
+            let preparo = self.preparar(cont, estado, sid, cfg, seco);
+            Ok((preparo, cont.destinos_de_recados(estado)))
         })?;
+        let (preparo, destinos) = preparo;
+        // Aviso de início ou pedido de continuação: a sessão original sabe na hora.
+        if !seco && destinos.iter().any(|d| d == sid) {
+            self.sinalizar(&cont, sid);
+        }
         let Some(p) = preparo else {
             return Ok(());
         };

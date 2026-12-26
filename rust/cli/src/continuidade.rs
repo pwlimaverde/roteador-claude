@@ -68,6 +68,7 @@ fn padrao() -> Map<String, Value> {
         "claude_bin": null,
         "notificar_cmd": null,
         "acordar_sessao": true,
+        "andamento_min": 30,
         "max_despertares_hora": 4,
         "max_despertares_relatorio": 3,
         "espera_despertar_min": 60,
@@ -761,9 +762,16 @@ impl<'a> Continuidade<'a> {
 
     /// Registro do processo que segura a sessão (`<claude>/sessions/<pid>.json`), se vivo.
     pub fn sessao_viva(&self, sid: &str) -> Option<Value> {
+        self.registros_vivos()
+            .into_iter()
+            .find(|d| campo(d, "sessionId").as_str() == Some(sid))
+    }
+
+    /// Registros de todas as sessões com processo vivo.
+    pub(crate) fn registros_vivos(&self) -> Vec<Value> {
         let pasta = self.c.claude_usuario.join("sessions");
-        let entradas = fs::read_dir(pasta).ok()?;
-        for entrada in entradas.flatten() {
+        let mut vivos = Vec::new();
+        for entrada in fs::read_dir(pasta).into_iter().flatten().flatten() {
             let caminho = entrada.path();
             if caminho.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
@@ -779,11 +787,11 @@ impl<'a> Continuidade<'a> {
                 Value::String(s) => s.trim().parse().unwrap_or(0),
                 _ => 0,
             };
-            if campo(&dado, "sessionId").as_str() == Some(sid) && processo_vivo(pid) {
-                return Some(dado);
+            if processo_vivo(pid) {
+                vivos.push(dado);
             }
         }
-        None
+        vivos
     }
 
     fn texto_despertar(
@@ -809,6 +817,7 @@ impl<'a> Continuidade<'a> {
         if self
             .sessao_viva(&sid)
             .is_some_and(|v| campo(&v, "status").as_str() == Some("busy"))
+            && !self.ocupada_so_com_subagentes(s, &sid)
         {
             self.registrar_log(
                 "despertar_adiado",
@@ -1440,7 +1449,10 @@ impl<'a> Continuidade<'a> {
                     }
                 }
                 if origem.is_none() {
-                    contexto = self.para_a_original(estado, cfg, sid, s, 0);
+                    contexto = juntar(&[
+                        &self.para_a_original(estado, cfg, sid, s, 0),
+                        &self.entregar_recados(estado, s, sid, false),
+                    ]);
                 }
             }
             "SessionStart" => {
@@ -1476,6 +1488,7 @@ impl<'a> Continuidade<'a> {
                     }
                 }
                 let confirmados = self.confirmar_relatorios(estado, sid);
+                self.confirmar_recados(estado, sid);
                 let acordada = s.get("situacao").and_then(Value::as_str) == Some("acordada");
                 if !confirmados.is_empty() {
                     self.registrar_log(
@@ -1505,6 +1518,7 @@ impl<'a> Continuidade<'a> {
                 }
             }
             "StopFailure" => {
+                self.devolver_recados(estado, sid);
                 let erro = ou(campo(entrada, "error"), &json!("unknown")).clone();
                 let texto = ["last_assistant_message", "error_details"]
                     .iter()
@@ -1557,12 +1571,33 @@ impl<'a> Continuidade<'a> {
                         let alterado = campo(entrada, "file_path").as_str().unwrap_or("");
                         let nome = Path::new(alterado).file_name();
                         if nome.is_some() && nome == arq.file_name() {
-                            contexto = self.texto_despertar(estado, cfg, s);
+                            contexto = self.entregar_recados(estado, s, sid, true);
+                            // O texto do relatório manda não executar nada: não vai junto.
+                            if contexto.is_empty() {
+                                contexto = self.texto_despertar(estado, cfg, s);
+                            }
                         }
                     }
                 }
             }
             "PreToolUse" | "PostToolUse" => match campo(entrada, "tool_name").as_str() {
+                Some("Agent" | "Task") if evento == "PreToolUse" => {
+                    match self.worktree_ocupado(estado, entrada, sid) {
+                        Some(recusa) => {
+                            self.registrar_log(
+                                "agente_recusado_worktree",
+                                &[("sessao", curto(&json!(sid)))],
+                            );
+                            contexto = recusa;
+                        }
+                        None => self.registrar_despacho(s, entrada),
+                    }
+                }
+                Some("SendMessage") if evento == "PreToolUse" => {
+                    contexto = self
+                        .mensagem_em_worktree_ocupado(estado, entrada, sid)
+                        .unwrap_or_default();
+                }
                 Some("Agent" | "Task") => self.registrar_despacho(s, entrada),
                 Some("SubagentHandback") if evento == "PostToolUse" => self.subagente_entregou(
                     s,
@@ -1620,6 +1655,14 @@ impl<'a> Continuidade<'a> {
                 }
                 if !contexto.is_empty() && evento.as_str() == Some("Stop") {
                     let saida = json!({"decision": "block", "reason": contexto});
+                    return (0, Some(saida), None);
+                }
+                if !contexto.is_empty() && evento.as_str() == Some("PreToolUse") {
+                    let saida = json!({"hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": contexto,
+                    }});
                     return (0, Some(saida), None);
                 }
                 let mut especifico = Map::new();
@@ -1736,6 +1779,10 @@ pub fn podar(estado: &mut Map<String, Value>) {
     let avisos = lista_mut(estado, "avisos");
     let excesso = avisos.len().saturating_sub(30);
     avisos.drain(..excesso);
+    if estado.contains_key("recados") {
+        lista_mut(estado, "recados")
+            .retain(|r| de_iso(campo(r, "em")).is_some_and(|t| momento - t < 86_400));
+    }
     let relatorios = lista_mut(estado, "relatorios");
     relatorios.retain(|r| {
         let entregue = verdadeiro(campo(r, "entregue_em"));

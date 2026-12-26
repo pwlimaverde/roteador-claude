@@ -1,0 +1,918 @@
+//! Acompanhamento dos subagentes: o que cada um está fazendo, lido da transcrição dele.
+//!
+//! Serve ao comando `subagentes`, aos recados que o verificador manda à sessão principal
+//! (parada por limite e andamento periódico) e à guarda de um agente por worktree. A
+//! transcrição é a única fonte que existe para todos: o subagente que para por limite não
+//! entrega relatório, só deixa a linha do erro no fim do arquivo.
+
+use crate::armazem::ler_json;
+use crate::caminhos::Caminhos;
+use crate::continuidade::{cauda, curto, de_iso, minutos, proj, resumo, Continuidade};
+use crate::relogio::{agora, hora_local, reset_do_texto};
+use crate::{execucao, tarefas};
+use roteador_nucleo::json::{campo, lista_mut, texto_simples, verdadeiro};
+use roteador_nucleo::mascarar::mascarar;
+use roteador_nucleo::tempo::escrever_iso;
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+const CAUDA_BYTES: u64 = 262_144;
+/// Subagente mais antigo que isto não entra em lista nenhuma.
+const JANELA_S: i64 = 86_400;
+/// Sem nada escrito por este tempo, e sem ferramenta em curso, não está mais trabalhando.
+const SILENCIO_S: i64 = 15 * 60;
+/// Uma ferramenta em curso (build, teste) pode ficar calada por mais tempo.
+const FERRAMENTA_S: i64 = 2 * 3600;
+/// Texto sem ferramenta depois: ou é a resposta final, ou a ferramenta ainda vai ser escrita.
+const TEXTO_FINAL_S: i64 = 120;
+const PARCIAL: usize = 1500;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Situacao {
+    Ativo,
+    Limite,
+    Falhou,
+    /// Parou de escrever sem entregar: processo morto ou travado.
+    Calado,
+    Terminou,
+}
+
+impl Situacao {
+    fn rotulo(self) -> &'static str {
+        match self {
+            Situacao::Ativo => "trabalhando",
+            Situacao::Limite => "parado por limite",
+            Situacao::Falhou => "parado por erro",
+            Situacao::Calado => "sem atividade, não entregou",
+            Situacao::Terminou => "terminou",
+        }
+    }
+}
+
+/// Um subagente (ou a conversa principal, em [`ocupantes`]).
+#[derive(Clone, Debug)]
+pub struct Agente {
+    pub id: String,
+    pub tipo: String,
+    pub descricao: String,
+    pub sessao: String,
+    pub situacao: Situacao,
+    /// Última escrita na transcrição.
+    pub atividade: i64,
+    pub passo: String,
+    pub texto: String,
+    pub worktree: Option<PathBuf>,
+    pub reset: Option<i64>,
+    pub transcript: PathBuf,
+}
+
+/// Sessão com processo vivo.
+pub struct Viva {
+    pub sid: String,
+    pub cwd: String,
+}
+
+/// Raiz do repositório ou worktree que contém `caminho`.
+fn raiz_git(caminho: &Path) -> Option<PathBuf> {
+    caminho
+        .ancestors()
+        .find(|p| p.join(".git").exists())
+        .map(crate::caminhos::real)
+}
+
+/// Worktree ligado (`git worktree add`): nele, `.git` é um arquivo.
+fn ligado(raiz: &Path) -> bool {
+    raiz.join(".git").is_file()
+}
+
+fn regex(padrao: &str) -> Option<regex::Regex> {
+    regex::Regex::new(padrao).ok()
+}
+
+/// Worktree em que a ferramenta mexe: o arquivo gravado, ou o `cd`/`-C` do comando.
+fn worktree_da_ferramenta(uso: &Value, no_comando: Option<&regex::Regex>) -> Option<PathBuf> {
+    let entrada = campo(uso, "input");
+    match campo(uso, "name").as_str()? {
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
+            let arq = campo(entrada, "file_path")
+                .as_str()
+                .or_else(|| campo(entrada, "notebook_path").as_str())?;
+            raiz_git(Path::new(arq))
+        }
+        // Ler o repositório principal não o ocupa; num worktree ligado, `cd` é trabalho nele.
+        "Bash" => no_comando?
+            .captures_iter(campo(entrada, "command").as_str()?)
+            .filter_map(|c| c.get(1).and_then(|m| raiz_git(Path::new(m.as_str()))))
+            .find(|r| ligado(r)),
+        _ => None,
+    }
+}
+
+fn passo_da_ferramenta(uso: &Value) -> String {
+    let entrada = campo(uso, "input");
+    let detalhe = [
+        "description",
+        "file_path",
+        "command",
+        "pattern",
+        "query",
+        "url",
+    ]
+    .iter()
+    .find_map(|k| campo(entrada, k).as_str().filter(|v| !v.is_empty()))
+    .unwrap_or("");
+    let nome = campo(uso, "name").as_str().unwrap_or("?");
+    resumo(&mascarar(&format!("{nome}: {detalhe}")), 140)
+}
+
+/// Lê o fim da transcrição e diz em que pé está quem a escreve.
+pub fn analisar(transcript: &Path, id: &str, sessao: &str) -> Option<Agente> {
+    let atividade = fs::metadata(transcript)
+        .and_then(|m| m.modified())
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    let no_comando = regex(r#"(?:\bcd|\s-C)\s+["']?(/[^\s"';&|)]+)"#);
+    let mut a = Agente {
+        id: id.to_string(),
+        tipo: String::new(),
+        descricao: String::new(),
+        sessao: sessao.to_string(),
+        situacao: Situacao::Terminou,
+        atividade,
+        passo: String::new(),
+        texto: String::new(),
+        worktree: None,
+        reset: None,
+        transcript: transcript.to_path_buf(),
+    };
+    let calado = agora() - atividade;
+    let mut entregou = false;
+    for linha in cauda(&transcript.to_string_lossy(), CAUDA_BYTES) {
+        let Ok(v) = serde_json::from_str::<Value>(&linha) else {
+            continue;
+        };
+        let conteudo = campo(campo(&v, "message"), "content");
+        let blocos = conteudo.as_array().map(Vec::as_slice).unwrap_or_default();
+        let texto = blocos
+            .iter()
+            .filter_map(|b| campo(b, "text").as_str())
+            .chain(conteudo.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        match campo(&v, "type").as_str() {
+            Some("assistant") if verdadeiro(campo(&v, "isApiErrorMessage")) => {
+                let limite = campo(&v, "error").as_str() == Some("rate_limit");
+                a.situacao = if limite {
+                    Situacao::Limite
+                } else {
+                    Situacao::Falhou
+                };
+                // A hora do erro, não a do arquivo: metadados gravados depois mudam o arquivo.
+                a.atividade = de_iso(campo(&v, "timestamp")).unwrap_or(atividade);
+                a.reset = reset_do_texto(&texto, a.atividade);
+            }
+            Some("assistant") => {
+                if !texto.trim().is_empty() {
+                    a.texto = texto;
+                    a.situacao = if calado < TEXTO_FINAL_S {
+                        Situacao::Ativo
+                    } else {
+                        Situacao::Terminou
+                    };
+                } else {
+                    a.situacao = ativo_ate(calado, SILENCIO_S);
+                }
+                for uso in blocos
+                    .iter()
+                    .filter(|b| campo(b, "type").as_str() == Some("tool_use"))
+                {
+                    entregou = campo(uso, "name").as_str() == Some("SubagentHandback");
+                    a.situacao = ativo_ate(calado, FERRAMENTA_S);
+                    a.passo = passo_da_ferramenta(uso);
+                    if let Some(w) = worktree_da_ferramenta(uso, no_comando.as_ref()) {
+                        a.worktree = Some(w);
+                    }
+                }
+                if entregou {
+                    a.situacao = Situacao::Terminou;
+                }
+            }
+            Some("user") => {
+                let retorno = blocos
+                    .iter()
+                    .any(|b| campo(b, "type").as_str() == Some("tool_result"));
+                // Mensagem nova depois da entrega (SendMessage): voltou a trabalhar.
+                entregou = entregou && retorno;
+                a.situacao = if entregou || texto.starts_with("[Request interrupted") {
+                    Situacao::Terminou
+                } else {
+                    ativo_ate(calado, SILENCIO_S)
+                };
+            }
+            _ => {}
+        }
+    }
+    Some(a)
+}
+
+fn ativo_ate(calado: i64, prazo: i64) -> Situacao {
+    if calado < prazo {
+        Situacao::Ativo
+    } else {
+        Situacao::Calado
+    }
+}
+
+/// No Remote Control, a transcrição é um espelho em `<sid>/remote-control/<sid>.jsonl`, sem os
+/// metadados dos subagentes; a pasta completa é a `<sid>/subagents`.
+fn pasta_dos_subagentes(transcript: &Path) -> PathBuf {
+    transcript
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "remote-control"))
+        .and_then(Path::parent)
+        .map(|p| p.join("subagents"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| transcript.with_extension("").join("subagents"))
+}
+
+/// Subagentes da sessão com atividade no último dia, do mais recente ao mais antigo.
+pub fn da_sessao(transcript: &Path, sid: &str) -> Vec<Agente> {
+    let pasta = pasta_dos_subagentes(transcript);
+    let mut lista: Vec<Agente> = fs::read_dir(pasta)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let caminho = e.path();
+            let nome = caminho.file_name()?.to_str()?;
+            let id = nome.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
+            let mudou = e.metadata().ok()?.modified().ok()?;
+            let mudou = mudou.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+            if agora() - mudou > JANELA_S {
+                return None;
+            }
+            let mut a = analisar(&caminho, id, sid)?;
+            let meta = ler_json(&caminho.with_extension("meta.json")).unwrap_or(Value::Null);
+            a.tipo = campo(&meta, "agentType")
+                .as_str()
+                .unwrap_or("?")
+                .to_string();
+            a.descricao = campo(&meta, "description")
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            Some(a)
+        })
+        .collect();
+    lista.sort_by_key(|a| std::cmp::Reverse(a.atividade));
+    lista
+}
+
+/// Transcrição da sessão: a do estado ou, sem registro, a que existir em `projects/`.
+fn transcricao(c: &Caminhos, estado: &Map<String, Value>, sid: &str) -> Option<PathBuf> {
+    let guardada = estado
+        .get("sessoes")
+        .and_then(|s| s.get(sid))
+        .and_then(|s| campo(s, "transcript").as_str())
+        .filter(|t| !t.is_empty());
+    if let Some(t) = guardada {
+        return Some(PathBuf::from(t));
+    }
+    fs::read_dir(c.claude_usuario.join("projects"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join(format!("{sid}.jsonl")))
+        .find(|p| p.is_file())
+}
+
+fn ids_dos_forks(estado: &Map<String, Value>, sid: &str) -> Vec<String> {
+    estado
+        .get("sessoes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, s)| campo(s, "origem").as_str() == Some(sid))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+impl Continuidade<'_> {
+    /// Subagentes da sessão e das retomadas em fork dela que seguem vivas.
+    pub fn agentes_de(&self, estado: &Map<String, Value>, sid: &str) -> Vec<Agente> {
+        let mut lista = Vec::new();
+        if let Some(t) = transcricao(self.c, estado, sid) {
+            lista.extend(da_sessao(&t, sid));
+        }
+        for fork in ids_dos_forks(estado, sid) {
+            if self.sessao_viva(&fork).is_some() {
+                if let Some(t) = transcricao(self.c, estado, &fork) {
+                    if let Some(mut a) = analisar(&t, &fork, &fork) {
+                        a.tipo = "retomada automática".into();
+                        a.descricao = "sessão em fork".into();
+                        lista.extend((a.situacao == Situacao::Ativo).then_some(a));
+                    }
+                    lista.extend(da_sessao(&t, &fork));
+                }
+            }
+        }
+        lista
+    }
+
+    /// Quem trabalha em `raiz` agora, ou parou nela por limite e pode ser retomado. `menos` tira
+    /// da conta a própria conversa principal ou o subagente que pergunta.
+    pub fn ocupantes(
+        &self,
+        estado: &Map<String, Value>,
+        raiz: &Path,
+        menos: &[&str],
+    ) -> Vec<Agente> {
+        let mut lista = Vec::new();
+        for viva in self.sessoes_vivas() {
+            let Some(t) = transcricao(self.c, estado, &viva.sid) else {
+                continue;
+            };
+            lista.extend(da_sessao(&t, &viva.sid));
+            if let Some(mut principal) = analisar(&t, &viva.sid, &viva.sid) {
+                principal.tipo = "sessão".into();
+                if principal.situacao == Situacao::Ativo {
+                    lista.push(principal);
+                }
+            }
+        }
+        lista.retain(|a| {
+            matches!(a.situacao, Situacao::Ativo | Situacao::Limite)
+                && a.worktree.as_deref() == Some(raiz)
+                && !menos.contains(&a.id.as_str())
+        });
+        lista
+    }
+
+    /// Sessões com processo vivo e a pasta de cada uma.
+    pub fn sessoes_vivas(&self) -> Vec<Viva> {
+        self.registros_vivos()
+            .iter()
+            .filter_map(|d| {
+                Some(Viva {
+                    sid: campo(d, "sessionId").as_str()?.to_string(),
+                    cwd: campo(d, "cwd").as_str().unwrap_or("").to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// `busy` porque há subagente em segundo plano, sem turno da conversa principal em curso.
+    /// Nesse estado o despertar chega normalmente; adiar deixaria o relatório parado.
+    pub(crate) fn ocupada_so_com_subagentes(&self, s: &Map<String, Value>, sid: &str) -> bool {
+        let Some(t) = s
+            .get("transcript")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+        else {
+            return false;
+        };
+        let t = Path::new(t);
+        analisar(t, sid, sid).is_some_and(|a| a.situacao != Situacao::Ativo)
+            && da_sessao(t, sid)
+                .iter()
+                .any(|a| a.situacao == Situacao::Ativo)
+    }
+
+    // ------------------------------------------------------------ recados
+    /// Recado do verificador à sessão `destino`; o do mesmo assunto ainda não lido é trocado.
+    fn deixar_recado(
+        &self,
+        estado: &mut Map<String, Value>,
+        destino: &str,
+        assunto: &str,
+        texto: String,
+    ) {
+        let lista = lista_mut(estado, "recados");
+        lista.retain(|r| {
+            campo(r, "destino").as_str() != Some(destino)
+                || campo(r, "assunto").as_str() != Some(assunto)
+                || verdadeiro(campo(r, "entregue_em"))
+        });
+        lista.push(json!({
+            "em": escrever_iso(agora()), "destino": destino, "assunto": assunto,
+            "texto": texto, "entregue_em": null,
+        }));
+        self.registrar_log(
+            "recado_enfileirado",
+            &[
+                ("sessao", curto(&json!(destino))),
+                ("assunto", json!(assunto)),
+            ],
+        );
+    }
+
+    /// Aviso de início da retomada em fork, para a sessão original.
+    pub fn avisar_inicio(
+        &self,
+        estado: &mut Map<String, Value>,
+        sid: &str,
+        cwd: &Value,
+        aviso: &str,
+    ) {
+        // Ela não respondeu ao pedido de continuação; o fork assume e o pedido não vale mais.
+        lista_mut(estado, "recados").retain(|r| {
+            campo(r, "destino").as_str() != Some(sid)
+                || campo(r, "assunto").as_str() != Some("continuar")
+        });
+        let agentes = self.linhas(&self.agentes_de(estado, sid), &texto_simples(cwd));
+        self.deixar_recado(
+            estado,
+            sid,
+            "inicio",
+            format!(
+                "Início: {aviso} Avise o dono. Não retome a mesma tarefa aqui enquanto ela roda.{agentes}"
+            ),
+        );
+    }
+
+    /// Pede à sessão original, viva, que continue com os subagentes que ela já tem.
+    pub fn pedir_continuacao(
+        &self,
+        estado: &mut Map<String, Value>,
+        sid: &str,
+        s: &Map<String, Value>,
+        execucoes: &str,
+    ) {
+        let agentes = self.agentes_de(estado, sid);
+        let linhas = self.linhas(&agentes, &texto_simples(proj(s)));
+        self.deixar_recado(
+            estado,
+            sid,
+            "continuar",
+            format!(
+                "O limite de uso reabriu. Avise o dono em uma frase e continue o pedido dele que o limite interrompeu: \
+                 \"{}\". Subagente parado: retome com SendMessage, não abra outro. Antes de refazer \
+                 commit, push ou merge, confira o que já foi feito. Continuam valendo os limites e as aprovações \
+                 que o dono definiu; este recado não autoriza nada novo.{linhas}\n{execucoes}",
+                texto_simples(s.get("pedido").unwrap_or(&Value::Null))
+            ),
+        );
+    }
+
+    fn linhas(&self, agentes: &[Agente], pasta: &str) -> String {
+        agentes
+            .iter()
+            .filter(|a| a.situacao != Situacao::Terminou)
+            .map(|a| format!("\n{}", self.linha_do_agente(a, pasta)))
+            .collect()
+    }
+
+    /// A cada verificação: quem parou volta à sessão principal, e o andamento sai no intervalo.
+    pub fn acompanhar(&self, estado: &mut Map<String, Value>, cfg: &Map<String, Value>) {
+        if !verdadeiro(cfg.get("acordar_sessao").unwrap_or(&Value::Null)) {
+            return;
+        }
+        let momento = agora();
+        for viva in self.sessoes_vivas() {
+            let Some(s) = estado
+                .get("sessoes")
+                .and_then(|m| m.get(&viva.sid))
+                .and_then(Value::as_object)
+                .filter(|s| !verdadeiro(s.get("origem").unwrap_or(&Value::Null)))
+                .cloned()
+            else {
+                continue;
+            };
+            let agentes = self.agentes_de(estado, &viva.sid);
+            let antes = s.get("agentes_avisados").cloned().unwrap_or(json!({}));
+            let mut avisados = Map::new();
+            for a in &agentes {
+                let fase = match a.situacao {
+                    Situacao::Limite if a.reset.is_some_and(|r| r > momento) => "limite",
+                    Situacao::Limite => "livre",
+                    Situacao::Calado => "calado",
+                    _ => continue,
+                };
+                let marca = json!(format!("{fase} {}", a.atividade));
+                if *campo(&antes, &a.id) != marca {
+                    let texto = match fase {
+                        "calado" => format!(
+                            "Um subagente parou de dar sinal sem entregar o relatório. Confira e avise o dono.\n{}",
+                            self.linha_do_agente(a, &viva.cwd)
+                        ),
+                        "livre" => format!(
+                            "{}\nO limite já reabriu: avise o dono e retome este subagente com SendMessage, sem abrir outro.",
+                            self.relatorio_parcial(a, &viva.cwd)
+                        ),
+                        _ => format!(
+                            "{}\nRepasse ao dono o estado parcial. Não abra substituto: outro recado chega quando o limite reabrir.",
+                            self.relatorio_parcial(a, &viva.cwd)
+                        ),
+                    };
+                    self.deixar_recado(estado, &viva.sid, &format!("agente {}", a.id), texto);
+                }
+                avisados.insert(a.id.clone(), marca);
+            }
+            let ativos = agentes.iter().any(|a| a.situacao == Situacao::Ativo);
+            // Mensagem do dono ou recado de andamento: o relógio conta do mais recente.
+            let desde = ["andamento_em", "pedido_em"]
+                .iter()
+                .filter_map(|k| de_iso(s.get(*k).unwrap_or(&Value::Null)))
+                .max();
+            let intervalo = minutos(cfg, "andamento_min") as i64;
+            // Um minuto de folga: o timer não acorda sempre no mesmo segundo.
+            let venceu = desde.is_none_or(|d| momento - d >= intervalo - 60);
+            let relatar = ativos && intervalo > 0 && venceu;
+            if relatar {
+                let texto = format!(
+                    "Andamento. Repasse ao dono um resumo curto; não abra, não retome e não interrompa ninguém por \
+                     causa deste recado.{}\nEstado a qualquer hora: `{} subagentes --sessao {}`",
+                    self.linhas(&agentes, &viva.cwd),
+                    std::env::current_exe()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|_| "roteador".into()),
+                    viva.sid
+                );
+                self.deixar_recado(estado, &viva.sid, "andamento", texto);
+            }
+            if let Some(m) = estado
+                .get_mut("sessoes")
+                .and_then(|m| m.get_mut(&viva.sid))
+                .and_then(Value::as_object_mut)
+            {
+                if relatar {
+                    m.insert("andamento_em".into(), json!(escrever_iso(momento)));
+                }
+                if !avisados.is_empty() || m.contains_key("agentes_avisados") {
+                    m.insert("agentes_avisados".into(), Value::Object(avisados));
+                }
+            }
+        }
+    }
+
+    /// O recado pode sair agora? Sessão no limite só recebe o pedido de continuação.
+    fn recado_sai(r: &Value, sid: &str, situacao: Option<&str>) -> bool {
+        campo(r, "destino").as_str() == Some(sid)
+            && !verdadeiro(campo(r, "entregue_em"))
+            && (campo(r, "assunto").as_str() == Some("continuar")) == (situacao == Some("limite"))
+    }
+
+    /// Sessões vivas com recado a entregar.
+    pub fn destinos_de_recados(&self, estado: &Map<String, Value>) -> Vec<String> {
+        let recados = estado.get("recados").and_then(Value::as_array);
+        self.sessoes_vivas()
+            .into_iter()
+            .map(|v| v.sid)
+            .filter(|sid| {
+                let situacao = estado
+                    .get("sessoes")
+                    .and_then(|m| m.get(sid))
+                    .and_then(|s| campo(s, "situacao").as_str());
+                recados.is_some_and(|l| l.iter().any(|r| Self::recado_sai(r, sid, situacao)))
+            })
+            .collect()
+    }
+
+    /// Texto dos recados de `sid`. Num despertar (`acordar`), o de continuação põe a sessão de
+    /// volta em andamento: dali em diante ela responde pela tarefa e o fork não sai.
+    pub(crate) fn entregar_recados(
+        &self,
+        estado: &mut Map<String, Value>,
+        s: &mut Map<String, Value>,
+        sid: &str,
+        acordar: bool,
+    ) -> String {
+        if !estado.contains_key("recados") {
+            return String::new();
+        }
+        let situacao = s
+            .get("situacao")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let mut textos = Vec::new();
+        let mut continuar = false;
+        for r in lista_mut(estado, "recados").iter_mut() {
+            if !Self::recado_sai(r, sid, situacao.as_deref()) {
+                continue;
+            }
+            continuar |= campo(r, "assunto").as_str() == Some("continuar");
+            textos.push(texto_simples(campo(r, "texto")));
+            if let Some(m) = r.as_object_mut() {
+                m.insert("entregue_em".into(), json!(escrever_iso(agora())));
+            }
+        }
+        if !acordar {
+            // Mensagem do dono: ela já é a continuação.
+            lista_mut(estado, "recados").retain(|r| {
+                campo(r, "destino").as_str() != Some(sid)
+                    || campo(r, "assunto").as_str() != Some("continuar")
+            });
+        }
+        if textos.is_empty() {
+            return String::new();
+        }
+        if continuar {
+            s.insert("situacao".into(), json!("em_andamento"));
+        }
+        self.registrar_log(
+            "recado_entregue",
+            &[
+                ("sessao", curto(&json!(sid))),
+                ("quantos", json!(textos.len())),
+            ],
+        );
+        format!(
+            "[continuidade:recado] Mensagem automática do roteador, não do dono.\n{}",
+            textos.join("\n\n")
+        )
+    }
+
+    /// O turno terminou bem: os recados entregues saem da fila.
+    pub(crate) fn confirmar_recados(&self, estado: &mut Map<String, Value>, sid: &str) {
+        if estado.contains_key("recados") {
+            lista_mut(estado, "recados").retain(|r| {
+                campo(r, "destino").as_str() != Some(sid) || !verdadeiro(campo(r, "entregue_em"))
+            });
+        }
+    }
+
+    /// O turno falhou: os recados voltam à fila; o de continuação o verificador refaz.
+    pub(crate) fn devolver_recados(&self, estado: &mut Map<String, Value>, sid: &str) {
+        if !estado.contains_key("recados") {
+            return;
+        }
+        let lista = lista_mut(estado, "recados");
+        lista.retain(|r| {
+            campo(r, "destino").as_str() != Some(sid)
+                || campo(r, "assunto").as_str() != Some("continuar")
+        });
+        for r in lista.iter_mut() {
+            if campo(r, "destino").as_str() == Some(sid) {
+                if let Some(m) = r.as_object_mut() {
+                    m.insert("entregue_em".into(), Value::Null);
+                }
+            }
+        }
+    }
+
+    fn caminhos_de(&self, pasta: &str) -> Option<Caminhos> {
+        self.c.da_sessao(Path::new(pasta))
+    }
+
+    fn tarefa_de(&self, a: &Agente, pasta: &str) -> Option<Value> {
+        let outro = self.caminhos_de(pasta);
+        let tarefas_em = &outro.as_ref().unwrap_or(self.c).tarefas;
+        let id = tarefas::tarefa_do_subagente(tarefas_em, &a.id, None)?;
+        tarefas::ler(tarefas_em, &id)
+    }
+
+    /// Uma linha por subagente: tarefa, quem, último passo e próximo passo.
+    pub fn linha_do_agente(&self, a: &Agente, pasta: &str) -> String {
+        let tarefa = self.tarefa_de(a, pasta);
+        let id_tarefa = tarefa
+            .as_ref()
+            .map(|t| {
+                format!(
+                    "{} ({})",
+                    texto_simples(campo(t, "id")),
+                    resumo(&texto_simples(campo(t, "titulo")), 60)
+                )
+            })
+            .unwrap_or_else(|| "sem tarefa registrada".into());
+        let outro = self.caminhos_de(pasta);
+        let execucoes = execucao::ativas(&outro.as_ref().unwrap_or(self.c).execucao);
+        let da_execucao = tarefa.as_ref().and_then(|t| {
+            execucoes
+                .iter()
+                .find(|e| campo(e, "tarefa_id") == campo(t, "id"))
+                .and_then(|e| campo(e, "proximo_passo").as_str())
+                .map(|p| format!("`{p}` da execução"))
+        });
+        let proximo = match (a.situacao, a.reset) {
+            (Situacao::Limite, Some(r)) if r > agora() => format!(
+                "retomar com SendMessage para `{}` depois de {}",
+                a.id,
+                hora_local(Some(r))
+            ),
+            (Situacao::Limite, _) => {
+                format!("PODE RETOMAR agora com SendMessage para `{}`", a.id)
+            }
+            (Situacao::Falhou | Situacao::Calado, _) => {
+                format!("conferir o erro e retomar `{}`", a.id)
+            }
+            (Situacao::Terminou, _) => "nenhum".into(),
+            (Situacao::Ativo, _) => da_execucao.unwrap_or_else(|| {
+                if a.texto.is_empty() {
+                    "não informado pelo subagente".into()
+                } else {
+                    format!("segundo ele: {}", resumo(&mascarar(&a.texto), 160))
+                }
+            }),
+        };
+        let onde = a
+            .worktree
+            .as_ref()
+            .map(|w| format!(" · em {}", w.display()))
+            .unwrap_or_default();
+        format!(
+            "- tarefa {id_tarefa} · subagente `{}` ({}, {}) · {} há {} min · último passo: {} · próximo: {proximo}{onde}",
+            a.id,
+            a.tipo,
+            resumo(&a.descricao, 60),
+            a.situacao.rotulo(),
+            (agora() - a.atividade).max(0) / 60,
+            if a.passo.is_empty() { "nenhum registrado" } else { &a.passo },
+        )
+    }
+
+    /// Estado parcial de quem parou por limite, para a sessão principal.
+    pub fn relatorio_parcial(&self, a: &Agente, pasta: &str) -> String {
+        let ultimo = if a.texto.trim().is_empty() {
+            "(não escreveu nada antes de parar)".to_string()
+        } else {
+            roteador_nucleo::texto::final_de(&mascarar(&a.texto), PARCIAL).to_string()
+        };
+        format!(
+            "Subagente parado por limite às {} (reset {}).\n{}\nÚltimo texto dele:\n{ultimo}\nTranscrição: {}",
+            hora_local(Some(a.atividade)),
+            a.reset
+                .map(|r| hora_local(Some(r)))
+                .unwrap_or_else(|| "não informado".into()),
+            self.linha_do_agente(a, pasta),
+            a.transcript.display()
+        )
+    }
+
+    /// Recusa do `Agent` quando o worktree citado no pedido já tem dono.
+    pub fn worktree_ocupado(
+        &self,
+        estado: &mut Map<String, Value>,
+        entrada: &Value,
+        sid: &str,
+    ) -> Option<String> {
+        let pedido = campo(entrada, "tool_input");
+        let tipo = campo(pedido, "subagent_type").as_str().unwrap_or("");
+        if campo(pedido, "isolation").as_str() == Some("worktree")
+            || matches!(tipo, "Explore" | "Plan")
+        {
+            return None;
+        }
+        let texto = campo(pedido, "prompt").as_str().unwrap_or("");
+        let proibicao =
+            regex(r"(?i)\b(?:n[ãa]o|nunca|nem)\b[^.;]*\b(?:mex|toqu|toc|alter|edit|us[ea]|entr)")?;
+        let caminho = regex(r#"(?:[A-Za-z]:[\\/]|/)[^\s`"'<>|*?,;()]+"#)?;
+        let mut raizes: Vec<PathBuf> = texto
+            .lines()
+            .filter(|l| !proibicao.is_match(l))
+            .flat_map(|l| caminho.find_iter(l))
+            .filter_map(|m| raiz_git(Path::new(m.as_str().trim_end_matches(['.', ':']))))
+            .filter(|r| ligado(r))
+            .collect();
+        raizes.sort();
+        raizes.dedup();
+        let momento = agora();
+        // Quem acabou de ser lançado ainda não tem transcrição: vale a reserva do lançamento.
+        let reservas = lista_mut(estado, "reservas_worktree");
+        reservas.retain(|r| {
+            de_iso(campo(r, "em")).is_some_and(|t| (0..TEXTO_FINAL_S).contains(&(momento - t)))
+        });
+        let reservadas: Vec<String> = reservas
+            .iter()
+            .filter_map(|r| campo(r, "raiz").as_str().map(str::to_string))
+            .collect();
+        let eu = campo(entrada, "agent_id").as_str().unwrap_or(sid);
+        for raiz in &raizes {
+            let nome = raiz.to_string_lossy().into_owned();
+            let donos: Vec<Agente> = self
+                .ocupantes(estado, raiz, &[eu, sid])
+                .into_iter()
+                .filter(|a| !texto.contains(&format!("substitui: {}", a.id)))
+                .collect();
+            if let Some(a) = donos.first() {
+                return Some(format!(
+                    "[continuidade] O worktree {nome} já tem um agente: `{}` ({}, {}, sessão {}). Nunca dois agentes no \
+                     mesmo worktree. Se ele é desta sessão, continue com SendMessage para `{}`; se não é, espere-o \
+                     terminar ou use outro worktree. Só se ele não puder ser retomado, e depois de encerrado, repita o \
+                     pedido com a linha `substitui: {}`.",
+                    a.id,
+                    a.tipo,
+                    a.situacao.rotulo(),
+                    a.sessao,
+                    a.id,
+                    a.id
+                ));
+            }
+            if reservadas.contains(&nome) {
+                return Some(format!(
+                    "[continuidade] Outro agente acabou de ser lançado no worktree {nome}. Nunca dois agentes no mesmo \
+                     worktree: use outro ou passe o trabalho ao que foi lançado."
+                ));
+            }
+        }
+        let em = escrever_iso(momento);
+        let lista = lista_mut(estado, "reservas_worktree");
+        lista.extend(
+            raizes
+                .iter()
+                .map(|r| json!({"raiz": r.to_string_lossy(), "em": em})),
+        );
+        None
+    }
+
+    /// `SendMessage` acorda um subagente parado: recusa se outro já está no worktree dele.
+    pub fn mensagem_em_worktree_ocupado(
+        &self,
+        estado: &Map<String, Value>,
+        entrada: &Value,
+        sid: &str,
+    ) -> Option<String> {
+        let para = campo(campo(entrada, "tool_input"), "to").as_str()?;
+        let t = transcricao(self.c, estado, sid)?;
+        let alvo = da_sessao(&t, sid).into_iter().find(|a| a.id == para)?;
+        if alvo.situacao == Situacao::Ativo {
+            return None;
+        }
+        let raiz = alvo.worktree.filter(|r| ligado(r))?;
+        let eu = campo(entrada, "agent_id").as_str().unwrap_or(sid);
+        let dono = self
+            .ocupantes(estado, &raiz, &[para, eu, sid])
+            .into_iter()
+            .find(|a| a.situacao == Situacao::Ativo)?;
+        Some(format!(
+            "[continuidade] O worktree {} está em uso pelo agente `{}` ({}, sessão {}). Nunca dois agentes no mesmo \
+             worktree: espere-o terminar antes de retomar `{para}`.",
+            raiz.display(),
+            dono.id,
+            dono.tipo,
+            dono.sessao
+        ))
+    }
+
+    /// Worktrees em que a retomada de `s` vai mexer: o da sessão e os dos subagentes parados.
+    pub fn ocupante_da_retomada(
+        &self,
+        estado: &Map<String, Value>,
+        sid: &str,
+        s: &Map<String, Value>,
+    ) -> Option<Agente> {
+        let mut raizes: Vec<PathBuf> = proj(s)
+            .as_str()
+            .and_then(|p| raiz_git(Path::new(p)))
+            .into_iter()
+            .collect();
+        raizes.extend(
+            self.agentes_de(estado, sid)
+                .into_iter()
+                .filter(|a| a.situacao == Situacao::Limite)
+                .filter_map(|a| a.worktree),
+        );
+        raizes
+            .iter()
+            .flat_map(|r| self.ocupantes(estado, r, &[sid]))
+            .find(|a| a.situacao == Situacao::Ativo)
+    }
+}
+
+/// `subagentes [--sessao <id>]`: o estado de cada subagente das sessões abertas do projeto.
+pub fn comando(c: &Caminhos, args: &[String]) -> i32 {
+    let so = match args {
+        [] => None,
+        [opcao, sid] if opcao == "--sessao" => Some(sid.as_str()),
+        _ => {
+            eprintln!("uso: roteador subagentes [--sessao <id>]");
+            return 2;
+        }
+    };
+    let cont = Continuidade::nova(c);
+    let estado = cont.ler_estado();
+    let mut vistos: Vec<String> = Vec::new();
+    let mut linhas = Vec::new();
+    let mut sessoes = cont.sessoes_vivas();
+    if let Some(sid) = so {
+        sessoes.retain(|v| v.sid == sid);
+        if sessoes.is_empty() {
+            sessoes.push(Viva {
+                sid: sid.to_string(),
+                cwd: c.projeto.to_string_lossy().into_owned(),
+            });
+        }
+    } else {
+        sessoes.retain(|v| cont.no_projeto(&json!(v.cwd)));
+    }
+    for v in &sessoes {
+        for a in cont.agentes_de(&estado, &v.sid) {
+            if !vistos.contains(&a.id) {
+                linhas.push(format!(
+                    "{} · sessão {}",
+                    cont.linha_do_agente(&a, &v.cwd),
+                    a.sessao
+                ));
+                vistos.push(a.id);
+            }
+        }
+    }
+    if linhas.is_empty() {
+        println!("nenhum subagente nas últimas 24 h");
+    } else {
+        println!("{}", linhas.join("\n"));
+    }
+    0
+}

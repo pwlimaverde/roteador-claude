@@ -3,6 +3,7 @@
 //! `hook` atende os ganchos do Claude Code; `verificar`, o agendador da continuidade; os
 //! demais comandos são de uso manual ou do agente (`roteador --help`).
 
+mod acompanhamento;
 mod armazem;
 mod avaliar;
 mod biblioteca;
@@ -103,6 +104,11 @@ enum Comando {
     },
     /// Verificador da continuidade: `verificar [--seco] [--sessao <sid>]`.
     Verificar {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Estado dos subagentes das sessões abertas: `subagentes [--sessao <id>]`.
+    Subagentes {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -657,6 +663,7 @@ fn executar(cli: Cli) -> i32 {
         Comando::Verificar { args } => {
             verificador::comando(&caminhos::resolver(), &args, desligado())
         }
+        Comando::Subagentes { args } => acompanhamento::comando(&caminhos::resolver(), &args),
         Comando::Instalar { args } => instalar::main(&args),
         Comando::Validar {
             teto_payload,

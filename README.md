@@ -226,6 +226,9 @@ Versão 0.8.1. Para clonar e continuar em outra máquina:
 
 - VPS: o plugin atende as sessões do monorepo desde 2026-12-24. O timer da continuidade usa
   `bin/roteador verificar` (`docs/migracao-vps.md`).
+- Subagentes: `bin/roteador subagentes [--sessao <id>]` mostra o que cada um está fazendo. A sessão
+  principal recebe o andamento a cada 30 min (`andamento_min` no `config.json` da continuidade) e é
+  avisada quando um deles para por limite.
 - Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).
 
 ## Fluxo de trabalho
