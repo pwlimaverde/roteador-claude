@@ -3,11 +3,16 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
-## [Não publicado]
+## [0.8.1] — 2026-12-26
 
 ### Acrescentado
 - `modelo_minimo`: piso de modelo por especialista. Uma revisão em tarefa de nível baixo não cai mais
-  em um modelo menor que o declarado para o revisor; `roteador validar` confere os nomes.
+  em um modelo menor que o declarado para o revisor. Vale também na retomada, sem mudar o nível da
+  tarefa, e a linha de status mostra o modelo usado. `roteador validar` confere os nomes.
+
+### Corrigido
+- README e skill `roteador-uso`: os comandos do plugin levam o prefixo dele (`/roteador:roteador`,
+  `/roteador:tarefas` e `/roteador:relatorios`). O nome curto chega ao modelo como texto comum.
 
 ### Alterado
 - Agentes deste projeto: quatro especialistas em Rust (planejador, implementador, revisor e
