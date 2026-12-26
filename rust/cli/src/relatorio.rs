@@ -92,10 +92,6 @@ fn da_tarefa(pasta: &Path, id: &str) -> Option<(PathBuf, Relatorio)> {
         })
 }
 
-pub fn existe(c: &Caminhos, config: &Value, id: &str) -> bool {
-    pasta(c, config).is_ok_and(|p| da_tarefa(&p, id).is_some())
-}
-
 /// Pasta em que ler o git: a atual, se for do mesmo repositório do projeto (um worktree, por
 /// exemplo), senão o projeto.
 fn pasta_do_git(c: &Caminhos) -> PathBuf {

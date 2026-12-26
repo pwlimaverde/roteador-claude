@@ -108,6 +108,8 @@ pub struct OpcoesCriar<'a> {
     pub tarefa_id: Option<&'a str>,
     pub estado: Option<&'a str>,
     pub execucao_slug: Option<&'a str>,
+    /// Foto do repositório ao nascer (`roteador::foto_do_repositorio`).
+    pub repositorio: Option<Value>,
 }
 
 /// Cria a tarefa com o próximo ID do dia (ou o ID dado, na migração).
@@ -166,6 +168,9 @@ pub fn criar(
     tarefa.insert("decisao".into(), decisao);
     tarefa.insert("subagentes".into(), json!([]));
     tarefa.insert("execucao_slug".into(), json!(opcoes.execucao_slug));
+    if let Some(r) = opcoes.repositorio {
+        tarefa.insert("repositorio".into(), r);
+    }
     tarefa.insert("historico".into(), json!([]));
     evento(&mut tarefa, "criada", &[]);
     let tarefa = Value::Object(tarefa);
@@ -418,6 +423,20 @@ pub fn tarefa_do_subagente(pasta: &Path, agent_id: &str, sessao: Option<&str>) -
             })
         })
         .map(str::to_string)
+}
+
+/// Marca que o relatório já foi pedido; `false` se já estava marcado ou se não deu para gravar.
+pub fn marcar_lembrete(pasta: &Path, id: &str) -> bool {
+    const CHAVE: &str = "relatorio_pedido_em";
+    let mut marcou = false;
+    let gravou = atualizar(pasta, id, |t| {
+        if t.get(CHAVE).is_none_or(Value::is_null) {
+            t.insert(CHAVE.into(), json!(escrever_iso(agora())));
+            marcou = true;
+        }
+        Ok(())
+    });
+    marcou && matches!(gravou, Ok(Some(_)))
 }
 
 /// A tarefa ganha `execucao_slug`.

@@ -56,7 +56,8 @@
     "direto_ate_tokens": 100000
   },
   "relatorios": {
-    "pasta": null
+    "pasta": null,
+    "lembrete": true
   },
   "catalogo": {
     "descoberta": true,

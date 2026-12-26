@@ -364,6 +364,7 @@ fn migrar_tarefas(c: &Caminhos) -> Result<Vec<(String, String)>, String> {
                 sessao.as_deref(),
                 &json!({"especialista": campo(&sub, "tipo"), "modelo": campo(&sub, "modelo")}),
                 tarefas::OpcoesCriar {
+                    repositorio: None,
                     tarefa_id: Some(&tid),
                     estado: Some(estado_migrado(
                         estado.get("situacao").unwrap_or(&Value::Null),

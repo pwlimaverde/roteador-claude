@@ -223,6 +223,7 @@ pub fn normalizar(config: &Value) -> Result<Value, ConfigInvalida> {
     interna.insert("regras".into(), Value::Object(regras));
     let mut relatorios = objeto_de(v2.get("relatorios"));
     relatorios.entry("pasta").or_insert(Value::Null);
+    relatorios.entry("lembrete").or_insert(json!(true));
     interna.insert("relatorios".into(), Value::Object(relatorios));
     interna.entry("modo_padrao").or_insert(json!("skills"));
     interna.entry("nivel_em_falha").or_insert(json!("rotina"));

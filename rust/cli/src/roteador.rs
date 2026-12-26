@@ -53,8 +53,8 @@ subagente. Vale só para esta mensagem. Se ela exigir mudar arquivos ou uma inve
 delegue a um subagente.";
 
 const AO_FINAL: &str =
-    "Ao final: se o entregável for texto, entregue ao usuário o texto completo do subagente; se \
-for código, responda com um resumo do que mudou, arquivos e pendências. Se um subagente opus \
+    "Se o entregável for texto, ele vem inteiro, à parte do relatório, e você o entrega completo \
+ao usuário; se for código, responda com um resumo do que mudou, arquivos e pendências. Se um subagente opus \
 não entregar após 2 cobranças, redespache no sonnet e avise. Se ele parar por limite de \
 sessão da API, avise e retome com SendMessage depois.";
 
@@ -183,6 +183,46 @@ fn comando_execucao(config: &Value) -> &str {
         .unwrap_or("roteador execucao")
 }
 
+/// Os quatro tópicos e quem grava: quem executou a tarefa.
+fn como_relatar(config: &Value) -> String {
+    let comando = campo(config, "comando_relatorio")
+        .as_str()
+        .unwrap_or("roteador relatorio");
+    format!(
+        "`## Objetivo`, `## O que foi feito` (em pesquisa, `## O que foi descoberto`), \
+`## Resultado` e `## Pendências`, em até 1.500 caracteres, sem narrativa. Se houve mudança ou \
+pesquisa, quem executou grava esse texto (no stdin) com `{comando} salvar --tarefa T-… --tipo \
+correcao|funcionalidade|pesquisa|operacao --situacao concluida|parcial|bloqueada`"
+    )
+}
+
+fn ao_final(config: &Value) -> String {
+    format!(
+        "Ao final: peça ao subagente um relatório só com {}; detalhe longo vai para um arquivo e \
+ele devolve o caminho. {AO_FINAL}",
+        como_relatar(config)
+    )
+}
+
+/// Modo `skills`: quem executa é a própria sessão.
+fn regra_relatorio(config: &Value) -> String {
+    format!(
+        "[relatório] Ao terminar uma tarefa com mudança ou pesquisa, resuma-a em {}. Pergunta \
+simples não gera relatório.",
+        como_relatar(config)
+    )
+}
+
+/// Pedido do gancho `Stop` quando a tarefa mudou o repositório e ficou sem relatório.
+pub fn pedido_de_relatorio(config: &Value, tarefa: &str) -> String {
+    format!(
+        "[relatório] A tarefa {tarefa} mudou o repositório e ainda não tem relatório. Resuma-a em \
+{}. Vale fazer isso nesta sessão. Se a mudança não for desta tarefa, encerre sem relatório: este \
+lembrete não se repete.",
+        como_relatar(config).replace("T-…", tarefa)
+    )
+}
+
 /// Regras do projeto (`regras.md`) já carregadas na configuração.
 fn texto_das_regras(config: &Value) -> String {
     campo(campo(config, "regras"), "texto")
@@ -196,7 +236,8 @@ pub fn regra_delegacao(config: &Value) -> String {
         "[delegação] Ao delegar: p{DELEGUE_LONGO} e a linha `tarefa: T-…` da decisão, que o subagente \
 usa em `{exec} iniciar --tarefa T-…`. Skills citadas por uma skill ficam em {pasta}. \
 Continuação: se já houver subagente da tarefa, continue com SendMessage em vez de abrir outro. \
-{AO_FINAL}",
+{fim}",
+        fim = ao_final(config),
         exec = comando_execucao(config),
         pasta = onde_ficam_as_skills(config),
     )
@@ -322,6 +363,7 @@ pub fn carregar_config(c: &Caminhos) -> Result<Value, Interno> {
         objeto_mut(interna, "regras").insert("texto".into(), json!(texto));
         interna.insert("locais_skills".into(), Value::Array(locais));
         interna.insert("comando_execucao".into(), json!(c.comando_execucao()));
+        interna.insert("comando_relatorio".into(), json!(c.comando("relatorio")));
         let arquivos = crate::segredos::arquivos(c);
         // Skills do usuário que valem sempre (ex.: já acionadas por uma regra global): ficam fora
         // do classificador em todos os projetos, sem mexer na configuração versionada de nenhum.
@@ -417,6 +459,8 @@ pub fn regras_de_inicio(config: &Value, modo: &str) -> String {
     }
     if modo == "on" {
         partes.push(regra_delegacao(config));
+    } else {
+        partes.push(regra_relatorio(config));
     }
     partes.push(regra_entrega_inicio(config));
     partes.join("\n")
@@ -1049,7 +1093,7 @@ fn contexto_para_claude(
                 .into(),
         );
     }
-    linhas.push(AO_FINAL.into());
+    linhas.push(ao_final(config));
     let r = regra(config);
     if !r.is_empty() {
         linhas.push(r);
@@ -1453,8 +1497,37 @@ fn escolher_tarefa(
     }
 }
 
+/// `relatorios.lembrete` (padrão: ligado).
+pub fn lembrete_ligado(config: &Value) -> bool {
+    campo(campo(config, "relatorios"), "lembrete").as_bool() != Some(false)
+}
+
+/// `HEAD` e um resumo do `git status` do projeto, para saber depois se a tarefa o mudou. Prazo
+/// curto (roda dentro do gancho); `None` fora de um repositório.
+pub fn foto_do_repositorio(c: &Caminhos) -> Option<Value> {
+    let args = ["status", "--porcelain=v2", "--branch"];
+    let saida = crate::execucao::git(&c.projeto, &args, 1)?;
+    let mut head = "";
+    // FNV-1a: estável entre versões do motor, ao contrário do `DefaultHasher`.
+    let mut resumo: u64 = 0xcbf2_9ce4_8422_2325;
+    for linha in saida.lines() {
+        if let Some(h) = linha.strip_prefix("# branch.oid ") {
+            head = h;
+        }
+        if linha.starts_with('#') {
+            continue;
+        }
+        for b in linha.bytes().chain([b'\n']) {
+            resumo = (resumo ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    Some(json!({"head": head, "status": format!("{resumo:016x}")}))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn aplicar_tarefa(
     c: &Caminhos,
+    config: &Value,
     escolha: &Escolha,
     texto: &str,
     sid: &str,
@@ -1490,7 +1563,12 @@ fn aplicar_tarefa(
             texto,
             sessao,
             &decisao,
-            tarefas::OpcoesCriar::default(),
+            tarefas::OpcoesCriar {
+                repositorio: lembrete_ligado(config)
+                    .then(|| foto_do_repositorio(c))
+                    .flatten(),
+                ..Default::default()
+            },
         )
         .map(|nova| {
             vec![
@@ -1918,7 +1996,15 @@ pub fn processar(
     }
     let direta =
         modo == "on" && economia::vale_direto(c, config, entrada, &d, escolha.tarefa.as_ref());
-    for (k, val) in aplicar_tarefa(c, &escolha, &texto, &sid, &d, nivel_forcado.is_some()) {
+    for (k, val) in aplicar_tarefa(
+        c,
+        config,
+        &escolha,
+        &texto,
+        &sid,
+        &d,
+        nivel_forcado.is_some(),
+    ) {
         d.insert(k.into(), val);
     }
     let fase_v = json!(fase);

@@ -1223,6 +1223,49 @@ impl<'a> Continuidade<'a> {
         }
     }
 
+    /// Texto que pede o relatório da tarefa corrente, uma única vez, se ela mudou o repositório.
+    fn relatorio_a_pedir(&self, s: &Map<String, Value>, entrada: &Value) -> Option<String> {
+        // Retomada ou despertar: o turno não é do usuário. `concluida` conta: a volta de um
+        // subagente em segundo plano abre outro turno sem mudar a situação.
+        let automatico = matches!(
+            s.get("situacao").and_then(Value::as_str),
+            Some("retomando" | "acordada")
+        );
+        let trabalhando = campo(entrada, "background_tasks")
+            .as_array()
+            .is_some_and(|l| {
+                l.iter().any(|t| {
+                    matches!(
+                        campo(t, "type").as_str(),
+                        Some("subagent" | "teammate" | "workflow")
+                    )
+                })
+            });
+        if automatico || trabalhando || verdadeiro(campo(entrada, "stop_hook_active")) {
+            return None;
+        }
+        let tid = self.tarefa_corrente_do_roteador(s)?;
+        let tarefa = tarefas::ler(&self.c.tarefas, &tid)?;
+        let antes = tarefa.get("repositorio")?;
+        if campo(&tarefa, "estado").as_str() != Some("em_andamento")
+            || verdadeiro(campo(&tarefa, "relatorio_pedido_em"))
+            || verdadeiro(campo(&tarefa, "relatorio"))
+        {
+            return None;
+        }
+        let config = roteador::carregar_config(self.c).ok()?;
+        if !roteador::lembrete_ligado(&config) || roteador::ler_modo(self.c, &config) == "off" {
+            return None;
+        }
+        if roteador::foto_do_repositorio(self.c)? == *antes
+            || !tarefas::marcar_lembrete(&self.c.tarefas, &tid)
+        {
+            return None;
+        }
+        self.registrar_log("relatorio_pedido", &[("tarefa_id", json!(tid))]);
+        Some(roteador::pedido_de_relatorio(&config, &tid))
+    }
+
     // ------------------------------------------------------------ evento
     /// Trata o evento sobre o estado da continuidade; devolve o contexto a injetar.
     pub fn ao_evento(&mut self, entrada: &Value) -> Result<String, Falha> {
@@ -1398,6 +1441,9 @@ impl<'a> Continuidade<'a> {
                 contexto = juntar(&[&regras, &contexto, &execucoes]);
             }
             "Stop" => {
+                if origem.is_none() {
+                    contexto = self.relatorio_a_pedir(s, entrada).unwrap_or_default();
+                }
                 let confirmados = self.confirmar_relatorios(estado, sid);
                 let acordada = s.get("situacao").and_then(Value::as_str) == Some("acordada");
                 if !confirmados.is_empty() {
@@ -1417,10 +1463,13 @@ impl<'a> Continuidade<'a> {
                     s.shift_remove("despertar_ids");
                     s.shift_remove("despertar_em");
                 }
-                if matches!(
-                    s.get("situacao").and_then(Value::as_str),
-                    Some("em_andamento" | "retomando" | "acordada")
-                ) {
+                // Com o pedido de relatório, a sessão segue trabalhando.
+                if contexto.is_empty()
+                    && matches!(
+                        s.get("situacao").and_then(Value::as_str),
+                        Some("em_andamento" | "retomando" | "acordada")
+                    )
+                {
                     s.insert("situacao".into(), json!("concluida"));
                 }
             }
@@ -1520,6 +1569,10 @@ impl<'a> Continuidade<'a> {
             Ok(contexto) => {
                 if !contexto.is_empty() && evento.as_str() == Some("FileChanged") {
                     return (2, None, Some(contexto));
+                }
+                if !contexto.is_empty() && evento.as_str() == Some("Stop") {
+                    let saida = json!({"decision": "block", "reason": contexto});
+                    return (0, Some(saida), None);
                 }
                 let mut especifico = Map::new();
                 if !contexto.is_empty()
