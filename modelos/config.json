@@ -49,6 +49,11 @@
   },
   "janela_tarefa_anterior_min": 120,
   "log_max_bytes": 5242880,
+  "economia": {
+    "modelo_coordenador": "claude-haiku-5-5",
+    "compactar_em": 130000,
+    "direto_ate_tokens": 100000
+  },
   "catalogo": {
     "descoberta": true,
     "pastas": [],

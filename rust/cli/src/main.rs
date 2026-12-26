@@ -11,6 +11,7 @@ mod catalogo;
 mod classificador;
 mod continuidade;
 mod descoberta;
+mod economia;
 mod execucao;
 mod instalar;
 mod relogio;
@@ -53,8 +54,12 @@ enum Comando {
         #[command(subcommand)]
         acao: Option<AcaoTarefa>,
     },
-    /// Modo do roteador (on | skills | off) ou o estado atual.
-    Modo { acao: Option<String> },
+    /// Modo do roteador (on | skills | off), o estado atual ou os controles de economia:
+    /// `compactar <tokens|auto>` e `direto <tokens|on|off>`.
+    Modo {
+        acao: Option<String>,
+        valor: Option<String>,
+    },
     /// Linha de status do Claude Code (JSON da sessão no stdin).
     StatusLinha,
     /// Mascara segredos do texto do stdin.
@@ -208,7 +213,8 @@ fn carregar_config(c: &caminhos::Caminhos) -> Value {
 }
 
 /// Eventos que o motor trata; qualquer outro é no-op.
-const EVENTOS: [&str; 10] = [
+const EVENTOS: [&str; 11] = [
+    "PreCompact",
     "UserPromptSubmit",
     "SessionStart",
     "Stop",
@@ -399,6 +405,15 @@ fn comando_hook() -> i32 {
     }
     instalar_guarda_de_panico(evento);
     let c = caminhos::resolver();
+    if evento == "PreCompact" {
+        // Texto puro: o Claude Code o usa como instrução do resumo.
+        if let Ok(cfg) = roteador::carregar_config(&c) {
+            let mut out = std::io::stdout();
+            let _ = out.write_all(economia::instrucoes_do_resumo(&c, &cfg, &entrada).as_bytes());
+            let _ = out.flush();
+        }
+        return 0;
+    }
     let (codigo, saida, aviso) = if evento == "UserPromptSubmit" {
         let saida_r = roteador::gancho(&c, &entrada, inicio());
         let (_, saida_c, _) = continuidade::Continuidade::nova(&c).gancho(&entrada);
@@ -480,7 +495,7 @@ fn executar(cli: Cli) -> i32 {
                 AcaoTarefa::Fechar { id, abandonar } => tarefa::fechar(&c, &id, abandonar),
             }
         }
-        Comando::Modo { acao } => {
+        Comando::Modo { acao, valor } => {
             let c = caminhos::resolver();
             let cfg = carregar_config(&c);
             let raiz = std::env::var("ROTEADOR_RAIZ")
@@ -490,7 +505,15 @@ fn executar(cli: Cli) -> i32 {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| c.projeto.clone());
             let acao = acao.unwrap_or_else(|| "status".into());
-            status::modo(&c, &cfg, &raiz, &acao)
+            match acao.as_str() {
+                "compactar" => economia::compactar(&c, &cfg, valor.as_deref()),
+                "direto" => economia::direto(&c, &cfg, valor.as_deref()),
+                _ if valor.is_some() => {
+                    eprintln!("erro: `{acao}` não aceita valor (use `compactar` ou `direto`)");
+                    2
+                }
+                _ => status::modo(&c, &cfg, &raiz, &acao),
+            }
         }
         Comando::StatusLinha => {
             let c = caminhos::resolver();
