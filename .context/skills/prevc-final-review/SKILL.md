@@ -41,8 +41,8 @@ sempre deixando no relatório um **resumo do que precisou ser corrigido**.
 
 Antes de lançar o subagente, o agente principal coleta os insumos:
 
-1. **Plano ativo:** ler `plans/plans.json` → campo `primary` (ou o `slug` em
-   `active[]`). Carregar:
+1. **Plano ativo:** ler `.context/runtime/workflows/plans.json` → campo
+   `primary` (ou o `slug` em `active[]`). Carregar:
    - `.context/plans/<slug>.md` (plano principal)
    - `.context/plans/<slug>/` (info auxiliar e plano completo, se existir)
 2. **Estado do workflow:** `.context/workflow/status.yaml` **e o status das fases
