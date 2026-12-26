@@ -95,6 +95,22 @@ fn sem_janela(comando: &mut Command) {
     let _ = comando;
 }
 
+/// Processo que sobrevive ao fim deste.
+pub fn destacar(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        // Grupo de processos próprio: um sinal ao grupo de quem lançou não o alcança.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
+    }
+}
+
 impl Executor for ExecutorReal {
     fn executar(
         &self,
@@ -461,18 +477,7 @@ impl<'a> Verificador<'a> {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            #[cfg(unix)]
-            {
-                // Grupo de processos próprio: um sinal ao grupo do verificador não o alcança.
-                use std::os::unix::process::CommandExt;
-                cmd.process_group(0);
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-                cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
-            }
+            destacar(&mut cmd);
             cmd.spawn()
         });
         match resultado {
@@ -1778,13 +1783,18 @@ pub fn comando(c: &Caminhos, args: &[String], desligado: bool) -> i32 {
         };
         return v.retomar(sid);
     }
-    match v.verificar(args.iter().any(|a| a == "--seco")) {
+    let seco = args.iter().any(|a| a == "--seco");
+    let codigo = match v.verificar(seco) {
         Ok(codigo) => codigo,
         Err(f) => {
             v.erro_verificador(&f);
             1
         }
+    };
+    if !seco {
+        crate::atualizar::agendada(c);
     }
+    codigo
 }
 
 #[cfg(test)]

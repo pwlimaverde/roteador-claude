@@ -65,6 +65,12 @@ jobs:
       - name: Nenhum .env versionado
         run: |
           if git ls-files | grep -E '(^|/)\.env($|\.)|\.env$'; then echo "arquivo .env no git"; exit 1; fi
+      # Sem isto, o erro só apareceria com a tag já criada.
+      - name: O segredo que assina a release é o par da chave embutida
+        if: github.event_name == 'push'
+        env:
+          CHAVE: ${{ secrets.CHAVE_DE_ASSINATURA }}
+        run: printf '%s\n' "$CHAVE" | openssl pkey -pubout -outform DER | tail -c 32 | cmp - rust/cli/src/chave-publica.bin
       - name: Validar plugin e marketplace (estrito)
         run: npx --yes @anthropic-ai/claude-code plugin validate --strict .
 

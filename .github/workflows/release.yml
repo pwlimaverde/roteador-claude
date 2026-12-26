@@ -63,14 +63,27 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - name: Release com sha256
+      # A assinatura é o que `roteador atualizar` confere antes de extrair o pacote.
+      - name: Soma e assinatura
+        env:
+          CHAVE: ${{ secrets.CHAVE_DE_ASSINATURA }}
+        run: |
+          sha256sum roteador-*.tar.gz > SHA256SUMS
+          umask 077
+          printf '%s\n' "$CHAVE" > "$RUNNER_TEMP/chave.pem"
+          openssl pkey -in "$RUNNER_TEMP/chave.pem" -pubout -outform DER | tail -c 32 |
+            cmp - rust/cli/src/chave-publica.bin
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/chave.pem" -in SHA256SUMS -out SHA256SUMS.sig
+          rm "$RUNNER_TEMP/chave.pem"
+          test "$(stat -c %s SHA256SUMS.sig)" = 64
+      - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum roteador-*.tar.gz > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$GITHUB_REF_NAME" --notes "Notas em CHANGELOG.md. Pacotes prontos do plugin, com o binário em bin/." \
-            roteador-*.tar.gz SHA256SUMS
+            roteador-*.tar.gz SHA256SUMS SHA256SUMS.sig

@@ -50,6 +50,9 @@ modelo e passe o contexto.
 - `/roteador:roteador compactar <tokens|auto>` muda o limite de compactação da sessão coordenadora;
   `/roteador:roteador direto <tokens|on|off>`, até que tamanho ela responde perguntas simples sozinha.
 
+`roteador atualizar --estado` mostra a versão ativa e a última checagem; `--voltar` desfaz a última
+atualização. Ambos valem para as próximas sessões.
+
 `roteador catalogo` mostra as skills e os agentes que o roteador achou e o que ficou de fora.
 
 As regras do projeto chegam no início da sessão; cada mensagem traz só um lembrete.

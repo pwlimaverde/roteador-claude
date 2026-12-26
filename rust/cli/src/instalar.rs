@@ -7,6 +7,7 @@
 //! Sem `--aplicar`, só grava os arquivos e mostra os comandos de ativação; com `--aplicar`,
 //! executa-os. Os testes nunca usam `--aplicar`.
 
+use crate::atualizar::Canal;
 use crate::caminhos;
 use roteador_nucleo::formato;
 use roteador_nucleo::json::objeto_mut;
@@ -539,7 +540,11 @@ fn instalar_agendador(
     let pasta = destino
         .map(Path::to_path_buf)
         .unwrap_or_else(|| ag.destino_padrao());
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // O lançador do canal tem caminho fixo; o binário de uma versão some depois dela.
+    let exe = match Canal::de(&caminhos::resolver()).lancador_pronto() {
+        Some(l) => l,
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
     let executavel = vec![exibir(&exe), "verificar".to_string()];
     let mut relatorio = Vec::new();
     for (arquivo, texto) in ag.arquivos(&executavel, &ambiente_do_agendador(projeto), intervalo_min)
@@ -570,6 +575,80 @@ fn remover_agendador(
         }
     }
     Ok((relatorio, codigo))
+}
+
+/// Aponta para `lancador` os agendadores que este instalador gerou; arquivo escrito à mão fica
+/// como está. Devolve o que fez, para o usuário.
+pub fn trocar_binario_do_agendador(lancador: &Path) -> Vec<String> {
+    let mut linhas = Vec::new();
+    for (ag, arquivo) in [
+        (Agendador::Systemd { usuario: false }, "service"),
+        (Agendador::Systemd { usuario: true }, "service"),
+        (Agendador::Cron, "cron"),
+        (Agendador::Schtasks, "xml"),
+    ] {
+        let pasta = ag.destino_padrao();
+        let caminho = pasta.join(format!("{NOME}.{arquivo}"));
+        let Ok(bytes) = std::fs::read(&caminho) else {
+            continue;
+        };
+        let utf16 = bytes.starts_with(&[0xFF, 0xFE]);
+        let texto = if utf16 {
+            let pares: Vec<u16> = bytes[2..]
+                .chunks_exact(2)
+                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .collect();
+            String::from_utf16_lossy(&pares)
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let Some(novo) = com_outro_binario(ag, &texto, lancador) else {
+            linhas.push(format!(
+                "{} não foi gerado pelo instalador: troque nele o executável por {}",
+                exibir(&caminho),
+                exibir(lancador)
+            ));
+            continue;
+        };
+        match gravar(&caminho, &novo, true, &mut linhas, utf16) {
+            Ok(_) => linhas.extend(comandos(&ag.comandos_ativar(&pasta), true).0),
+            Err(e) => linhas.push(e),
+        }
+    }
+    linhas
+}
+
+/// O texto do agendador com `lancador` no lugar do executável; `None` se não é do instalador.
+fn com_outro_binario(ag: Agendador, texto: &str, lancador: &Path) -> Option<String> {
+    let programa = exibir(lancador);
+    let (gerado, padrao, novo) = match ag {
+        Agendador::Systemd { .. } => (
+            texto.starts_with("# Gerado por `roteador instalar"),
+            r"(?m)^(ExecStart=).* verificar$",
+            aspas_shell(&programa),
+        ),
+        Agendador::Cron => (
+            texto.contains(MARCA_CRON),
+            r"( )(?:'[^']*'|[^\s']+) verificar\b",
+            aspas_shell(&programa),
+        ),
+        Agendador::Schtasks => (
+            true,
+            r#"( )(?:"[^"]*"|[^\s"]+) verificar\b"#,
+            if programa.contains(' ') {
+                format!("\"{}\"", escapar_xml(&programa))
+            } else {
+                escapar_xml(&programa)
+            },
+        ),
+    };
+    let re = regex::Regex::new(padrao).ok()?;
+    (gerado && re.is_match(texto)).then(|| {
+        re.replace(texto, |c: &regex::Captures<'_>| {
+            format!("{}{novo} verificar", &c[1])
+        })
+        .into_owned()
+    })
 }
 
 // ------------------------------------------------------------ argumentos
@@ -757,6 +836,37 @@ mod testes {
         assert!(r.unwrap_err().starts_with("falha ao gravar "));
         assert!(relatorio.is_empty());
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn agendador_gerado_passa_a_chamar_o_lancador() {
+        let (antigo, novo) = (
+            Path::new("/a b/v1/roteador"),
+            Path::new("/c d/bin/roteador"),
+        );
+        let gerar = |ag: Agendador, exe: &Path| {
+            let executavel = [exibir(exe), "verificar".to_string()];
+            let ambiente = [("PATH".to_string(), "/usr/bin".to_string())];
+            ag.arquivos(&executavel, &ambiente, 5)
+                .into_iter()
+                .find(|(nome, _)| !nome.ends_with(".timer"))
+                .unwrap()
+                .1
+        };
+        for ag in [
+            Agendador::Systemd { usuario: false },
+            Agendador::Cron,
+            Agendador::Schtasks,
+        ] {
+            // Trocar o binário dá o mesmo texto que instalar com o lançador.
+            assert_eq!(
+                com_outro_binario(ag, &gerar(ag, antigo), novo).unwrap(),
+                gerar(ag, novo)
+            );
+        }
+        let a_mao = "[Service]\nExecStart=/x/roteador verificar\n";
+        let ag = Agendador::Systemd { usuario: false };
+        assert_eq!(com_outro_binario(ag, a_mao, novo), None);
     }
 
     #[test]

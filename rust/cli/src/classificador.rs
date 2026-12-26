@@ -150,26 +150,31 @@ impl Jev {
     }
 
     fn agente(&self, limite: Duration) -> ureq::Agent {
-        use ureq::tls::{TlsConfig, TlsProvider};
-        // `ring` foi marcado como obsoleto no rustls 0.23.48 só por não ter troca de chaves
-        // pós-quântica; o `aws-lc-rs` pede compilação C pesada e pesa no musl (D51).
-        #[allow(deprecated)]
-        let provedor = Arc::new(rustls::crypto::ring::default_provider());
-        ureq::Agent::config_builder()
-            .timeout_global(Some(self.timeout.min(limite)))
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::Rustls)
-                    .unversioned_rustls_crypto_provider(provedor)
-                    .build(),
-            )
-            .build()
-            .new_agent()
+        agente_http(self.timeout.min(limite))
     }
 }
 
+/// Cliente HTTP com o provedor `ring` e prazo total.
+pub fn agente_http(prazo: Duration) -> ureq::Agent {
+    use ureq::tls::{TlsConfig, TlsProvider};
+    // `ring` foi marcado como obsoleto no rustls 0.23.48 só por não ter troca de chaves
+    // pós-quântica; o `aws-lc-rs` pede compilação C pesada e pesa no musl (D51).
+    #[allow(deprecated)]
+    let provedor = Arc::new(rustls::crypto::ring::default_provider());
+    ureq::Agent::config_builder()
+        .timeout_global(Some(prazo))
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(provedor)
+                .build(),
+        )
+        .build()
+        .new_agent()
+}
+
 /// Código curto da falha de rede (vai para o status e o log).
-fn codigo_do_erro(erro: &ureq::Error) -> String {
+pub fn codigo_do_erro(erro: &ureq::Error) -> String {
     match erro {
         ureq::Error::StatusCode(c) => format!("http_{c}"),
         ureq::Error::Timeout(_) => "timeout".into(),

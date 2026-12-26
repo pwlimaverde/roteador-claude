@@ -3,13 +3,25 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
-## [0.8.1] — 2026-12-26
+## [Não publicado]
+
+### Acrescentado
+- `roteador atualizar`: atualização automática, uma vez por dia. Procura a release nova, confere a
+  assinatura Ed25519 e o SHA-256, testa o pacote e o ativa para as próximas sessões. Traz `--voltar`,
+  `--estado`, `--adotar` e a variável `ROTEADOR_ATUALIZACAO` (`automatica`, `avisar`, `desligada`).
+- A release publica `SHA256SUMS.sig`.
+
+### Alterado
+- O aviso de versões diferentes diz se quem ficou para trás foi o motor ou o plugin, e como corrigir.
+- `instalar --agendador` grava o lançador de caminho fixo, quando o canal de atualização existe.
 
 ### Corrigido
 - A máscara de segredos cobre `senha do admin: X`, `curl -u usuario:X` (e o proxy), `mysql -pX`,
   chaves terminadas em `_id` (`api_secret_id`), tokens `npm_…` e JWT de partes curtas. Um JSON com
   segredos em texto continua válido depois de mascarado.
 - A retomada automática mantém o nível pedido na mensagem (`#rapido`) acima de `modelo_minimo`.
+
+## [0.8.1] — 2026-12-26
 
 ### Acrescentado
 - `modelo_minimo`: piso de modelo por especialista. Uma revisão em tarefa de nível baixo não cai mais
