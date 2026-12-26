@@ -166,10 +166,14 @@ pub fn validar(entrada: &str, tipo: &str) -> Result<(Option<String>, String), St
     let corpo = secoes
         .iter()
         .zip(esperados)
-        .map(|((_, texto), nome)| format!("## {nome}\n{}\n", texto.trim_matches('\n')))
+        // Mascarado por tópico: um padrão que atravessa linhas não alcança o título seguinte.
+        .map(|((_, texto), nome)| {
+            let texto = mascarar(texto.trim_matches('\n'));
+            format!("## {nome}\n{}\n", texto.trim_end())
+        })
         .collect::<Vec<_>>()
         .join("\n");
-    Ok((titulo, mascarar(&corpo)))
+    Ok((titulo, corpo))
 }
 
 /// Tamanho dos tópicos acima do alvo.
@@ -179,7 +183,9 @@ pub fn longo_demais(corpo: &str) -> bool {
 
 /// Valor de YAML: sem aspas só quando é claramente um texto simples.
 fn yaml(texto: &str) -> String {
+    const RESERVADAS: [&str; 9] = ["null", "true", "false", "yes", "no", "on", "off", "y", "n"];
     let simples = texto.starts_with(char::is_alphabetic)
+        && !RESERVADAS.iter().any(|r| texto.eq_ignore_ascii_case(r))
         && !texto.ends_with(' ')
         && texto
             .chars()
@@ -414,6 +420,18 @@ mod testes {
         assert!(validar(&segredo, "correcao").is_ok_and(|(_, c)| !c.contains("hunter2fake")));
     }
 
+    /// Um nome de segredo no fim de um tópico não leva junto o título do seguinte.
+    #[test]
+    fn mascara_nao_engole_topico() {
+        for fim in ["- opção --token", "- novo campo senha:", "- o token é"] {
+            let texto = CERTO.replace("Passou.", fim).replace("Motivo.", fim);
+            let corpo = validar(&texto, "correcao").unwrap_or_default().1;
+            for t in topicos("correcao") {
+                assert!(corpo.contains(&format!("## {t}\n")), "{fim}: {corpo}");
+            }
+        }
+    }
+
     #[test]
     fn erros_dizem_o_que_falta() {
         let erro = |t: &str| validar(t, "correcao").err().unwrap_or_default();
@@ -430,11 +448,19 @@ mod testes {
 
     #[test]
     fn escreve_e_le_de_volta() {
-        for titulo in ["Máscara incompleta", "a: \"b\" | [c] #d", "- x", "123"] {
+        for titulo in [
+            "Máscara incompleta",
+            "a: \"b\" | [c] #d",
+            "- x",
+            "123",
+            "null",
+            "On",
+        ] {
             let r = relatorio(titulo);
             assert_eq!(ler(&escrever(&r)), Some(r));
         }
         assert!(escrever(&relatorio("x")).contains("commits: [abc1234, \"1234567\"]"));
+        assert!(escrever(&relatorio("On")).contains("titulo: \"On\"\n"));
         assert_eq!(ler("# outro arquivo"), None);
     }
 
