@@ -26,7 +26,7 @@ sempre deixando no relatório um **resumo do que precisou ser corrigido**.
 
 - Logo no início da fase **C (Confirmation)**, **antes** da etapa de arquivamento
   do plano descrita em [prevc-confirmation](../prevc-confirmation/SKILL.md).
-- Sob demanda, via comando `/final-review`.
+- Sob demanda, por pedido explícito (`$prevc-final-review`).
 
 ## Política de Execução (decidida pelo dono do projeto)
 
@@ -35,7 +35,7 @@ sempre deixando no relatório um **resumo do que precisou ser corrigido**.
 | Correção | **Corrigir automaticamente** todos os desvios/erros encontrados — **nunca bloquear** o ciclo por desvio corrigível. |
 | Conclusão | Após corrigir e revalidar, **arquivar o plano E commitar** as mudanças. O gate sempre fecha o ciclo. |
 | Relatório | Mostrar um **resumo do que precisou ser corrigido** (não trava nada; é registro). |
-| Disparo | Gate automático na fase C **e** comando manual `/final-review`. |
+| Disparo | Gate automático na fase C **e** pedido explícito. |
 
 ## Etapa 0 — Reunir Contexto (agente principal)
 
@@ -126,14 +126,15 @@ TAREFA:
      cargo fmt --all --check
      cargo clippy --workspace --all-targets -- -D warnings
      cargo test --workspace
-   (em rust/; no VPS não compile: a revalidação é o CI da branch, depois do commit)
-   Repita correção+revalidação até tudo passar limpo.
+   (em rust/) Repita correção+revalidação até tudo passar limpo. No VPS não
+   compile: marque a revalidação como "pendente do CI" e devolva; o agente
+   principal faz o commit, espera o CI e trata as falhas.
 5. Produza um relatório em Markdown (estrutura na seção "Relatório" abaixo).
 
 REGRAS:
 - Regra nova ou bug corrigido sem teste é desvio: escreva o teste (skill test-rust).
 - NÃO faça commit nem arquive o plano — o commit e o arquivamento são do agente
-  principal (Etapa 3). Seu papel é deixar o código corrigido e revalidado.
+  principal (Etapa 3). Seu papel é deixar o código corrigido e, fora do VPS, revalidado.
 - Política é AUTO-CORREÇÃO: corrija TUDO que encontrar, inclusive desvios grandes
   ou arriscados — nunca devolva um desvio sem corrigir. Se um desvio for grande/
   arriscado, corrija mesmo assim e destaque-o como ⚠️ "decisão tomada
@@ -199,7 +200,7 @@ O gate **sempre fecha o ciclo** — não há veredito que bloqueie. Com o relat�
 subagente em mãos, o agente principal executa, em ordem:
 
 1. **Garantir que as correções foram aplicadas e revalidadas** (fmt e
-   clippy limpos, testes verdes; no VPS, pelo CI). Se algo ainda não estiver verde, **corrija
+   clippy limpos, testes verdes; no VPS, commit e push numa `feature/*` e CI verde antes de arquivar). Se algo ainda não estiver verde, **corrija
    aqui** — só não se commita código que não compila/builda (essa é a única
    exceção, e é rara: trate como bug a resolver, não como motivo para abandonar o
    ciclo). Pendências genuinamente fora do escopo do plano vão para a seção

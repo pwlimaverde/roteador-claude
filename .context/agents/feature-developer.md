@@ -29,5 +29,5 @@ scaffoldVersion: "2.0.0"
 
 | Skill | Description |
 |-------|-------------|
-| [commit-message](./../skills/commit-message/SKILL.md) | Mensagens de commit, sem auto-referências |
-| [feature-breakdown](./../skills/feature-breakdown/SKILL.md) | Decompor features em tarefas implementáveis |
+| [commit-message](../../.context/skills/commit-message/SKILL.md) | Mensagens de commit, sem auto-referências |
+| [feature-breakdown](../../.context/skills/feature-breakdown/SKILL.md) | Decompor features em tarefas implementáveis |

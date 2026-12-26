@@ -1,7 +1,7 @@
 ---
 type: skill
 name: Api Design
-description: Design the contracts of the roteador: CLI commands, hook JSON, config.json and state files. Use when Adding or changing a command, hook event, config key or state format, or Planning contract versioning
+description: Design the contracts of the roteador, i.e. CLI commands, hook JSON, config.json and state files. Use when Adding or changing a command, hook event, config key or state format, or Planning contract versioning
 skillSlug: api-design
 phases: [P, R]
 generated: 2026-05-29
@@ -16,7 +16,7 @@ ganchos, a configuração e os arquivos de estado.
 1. Identifique qual contrato muda:
    - **Comando** do binário `roteador` (clap, em `rust/cli/src/main.rs`)
    - **Gancho**: JSON do evento na entrada e `hookSpecificOutput` na saída (`hooks/hooks.json` registra os eventos)
-   - **Configuração** v2: `.claude/roteador/config.json`, lida por `rust/nucleo/src/config.rs`; o modelo é `modelos/config.json`
+   - **Configuração** v2: `.claude/roteador/config.json`, lida em `rust/cli/src/roteador.rs` e normalizada por `rust/nucleo/src/config.rs`; o modelo é `modelos/config.json`
    - **Estado**: `decisoes.jsonl`, `sessoes/`, `tarefas/` e `execucao/` em `.claude/roteador/`
    - **Classificador**: perguntas e respostas da porta `Classificador` (`rust/cli/src/classificador.rs`)
 2. Escreva o caso no corpus (`corpus/casos.json`) antes do código: entrada, respostas gravadas e saída esperada

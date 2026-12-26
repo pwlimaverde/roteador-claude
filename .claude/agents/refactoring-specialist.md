@@ -27,4 +27,4 @@ scaffoldVersion: "2.0.0"
 
 | Skill | Description |
 |-------|-------------|
-| [refactoring](./../skills/refactoring/SKILL.md) | Refatorar código com segurança sem mudar comportamento |
+| [refactoring](../../.context/skills/refactoring/SKILL.md) | Refatorar código com segurança sem mudar comportamento |

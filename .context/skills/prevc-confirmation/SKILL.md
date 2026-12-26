@@ -45,7 +45,8 @@ Documentar a entrega, atualizar changelog e fazer handoff.
 3. O relatório é salvo em `.context/workflow/docs/final-review.md`.
 
 > **Não prosseguir para o arquivamento (etapa 5) enquanto o veredito não for
-> CONFORME ou CORRIGIDO.** Se for FALHOU, parar e reportar ao dono do projeto.
+> CONFORME ou CORRIGIDO** e o CI não estiver verde. O gate corrige os desvios em vez de
+> parar. Se a branch já foi mesclada, as correções vão numa `feature/*` nova a partir da `dev`.
 
 ### 1. Atualizar Documentação
 
@@ -92,7 +93,8 @@ Se a feature adiciona comandos ou configurações novas, atualize o README relev
 Mova o plano para arquivo:
 
 ```bash
-git mv .context/plans/[nome]/ .context/plans/archive/[data]-[nome]/
+git mv .context/plans/[slug].md .context/plans/[slug]/[slug].md
+git mv .context/plans/[slug] .context/plans/archive/[slug]
 ```
 
 ### 6. Atualizar Status Final

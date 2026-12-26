@@ -26,7 +26,7 @@ scaffoldVersion: "2.0.0"
 - Erro de rede vira código curto, sem o corpo da resposta
 - Estado e log privados: arquivos com modo 600 no Unix
 - Slug e id de tarefa validados antes de virar nome de arquivo (`slug_valido`, `tarefas::valido`)
-- Processos externos (`git`, `gh`, `claude`) recebem argumentos separados, sem montar linha de shell
+- Processos externos (`git`, `gh`, `claude`) recebem argumentos separados, sem montar linha de shell; a exceção é o agendador (`rust/cli/src/instalar.rs`), que monta texto e precisa de `aspas_shell` em todo valor
 - `unsafe` proibido no workspace
 
 ## Quality Bar

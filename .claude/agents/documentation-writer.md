@@ -25,5 +25,5 @@ scaffoldVersion: "2.0.0"
 
 | Skill | Description |
 |-------|-------------|
-| [commit-message](./../skills/commit-message/SKILL.md) | Mensagens de commit, sem auto-referências |
-| [documentation](./../skills/documentation/SKILL.md) | Gerar e atualizar documentação técnica |
+| [commit-message](../../.context/skills/commit-message/SKILL.md) | Mensagens de commit, sem auto-referências |
+| [documentation](../../.context/skills/documentation/SKILL.md) | Gerar e atualizar documentação técnica |

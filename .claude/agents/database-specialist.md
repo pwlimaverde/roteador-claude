@@ -21,7 +21,7 @@ scaffoldVersion: "2.0.0"
 
 - `<projeto>/.claude/roteador/`: `decisoes.jsonl`, `compactacoes.jsonl`, `sessoes/`, `tarefas/`, `execucao/`
 - `~/.claude/roteador-continuidade/`: estado das sessões e `log.jsonl`
-- `rust/cli/src/tarefas.rs`, `execucao.rs` e `continuidade.rs`: quem lê e grava
+- `rust/cli/src/`: `tarefas.rs`, `execucao.rs`, `continuidade.rs`, `roteador.rs` (sessões e decisões) e `compactador.rs`
 - `rust/nucleo/src/formato.rs`: formato do JSON
 
 ## Quality Checks

@@ -36,12 +36,18 @@ fn risco_sobe_um_nivel() {
 fn passo_invalido_nao_grava() {
     let temp = Temporario::novo("roteador-exemplo-").unwrap();
     let saida = Command::new(env!("CARGO_BIN_EXE_roteador"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", temp.0.join("home"))
         .args(["execucao", "--projeto"])
         .arg(&temp.0)
         .args(["passo", "x", "inexistente"])
         .output()
         .unwrap();
     assert!(!saida.status.success());
+    let erro = String::from_utf8_lossy(&saida.stderr);
+    assert!(erro.contains("invalid choice"), "{erro}");
+    assert!(!temp.0.join(".claude/roteador/execucao/x.json").exists());
 }
 ```
 

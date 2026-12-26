@@ -11,7 +11,7 @@ scaffoldVersion: "2.0.0"
 
 ## Responsibilities
 
-- Seguir o padrão canônico da skill **test-rust**: unitários inline (`#[cfg(test)]`), integração com um arquivo por assunto em `tests/`, helpers na struct `Projeto` do próprio arquivo, AAA.
+- Seguir o padrão canônico da skill **test-rust**: unitários inline (`#[cfg(test)]`), integração com um arquivo por assunto em `tests/`, helpers numa struct do próprio arquivo, AAA.
 - Escrever testes unitários para regras puras (`rust/nucleo`) sem I/O e sem mocks.
 - Escrever testes de integração em `rust/cli/tests/` com o binário real, projeto temporário (`Temporario`) e ambiente limpo.
 - Cobrir os casos críticos: política de roteamento, tarefas, retomada, idempotência, mascaramento.
@@ -29,5 +29,5 @@ scaffoldVersion: "2.0.0"
 
 | Skill | Description |
 |-------|-------------|
-| [test-rust](./../skills/test-rust/SKILL.md) | Padrão canônico de testes (unitário, integração, corpus) |
-| [test-generation](./../skills/test-generation/SKILL.md) | Gerar casos de teste abrangentes |
+| [test-rust](../../.context/skills/test-rust/SKILL.md) | Padrão canônico de testes (unitário, integração, corpus) |
+| [test-generation](../../.context/skills/test-generation/SKILL.md) | Gerar casos de teste abrangentes |

@@ -24,7 +24,8 @@ scaffoldVersion: "2.0.0"
 if estado == "concluida" && novo == "aberta" { return 1; }
 
 // Depois: o comando orquestra; a regra é pura e testável em rust/nucleo
-if !roteador_nucleo::tarefas::pode_transicionar(Some(estado), novo) { return 1; }
+let Some(novo) = Estado::de_nome(novo) else { return 1 };
+if !pode_transicionar(Some(estado), novo) { return 1; }
 ```
 
 ## Quality Bar

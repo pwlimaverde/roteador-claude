@@ -29,4 +29,4 @@ scaffoldVersion: "2.0.0"
 
 | Skill | Description |
 |-------|-------------|
-| [security-audit](./../skills/security-audit/SKILL.md) | Revisar vulnerabilidades |
+| [security-audit](../../.context/skills/security-audit/SKILL.md) | Revisar vulnerabilidades |

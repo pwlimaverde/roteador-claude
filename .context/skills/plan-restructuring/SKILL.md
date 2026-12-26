@@ -128,10 +128,11 @@ subagente com modelo fixo, via ferramenta `Agent` (parâmetro `model`):
 
 #### Grupo A — Pacotes/Libs (gerenciados pelo projeto)
 
-Cruze com o manifesto do workspace para capturar versões fixadas:
+Cruze com os arquivos do workspace:
 
 ```bash
-cat rust/Cargo.toml   # [workspace.dependencies]
+cat rust/Cargo.toml                                  # [workspace.dependencies]: requisito e features
+grep -A1 '^name = "clap"' rust/Cargo.lock            # versão travada
 ```
 
 Formato:
@@ -186,8 +187,8 @@ travada` e `Fonte conferida`, com a data). Classifique a lib em um de três esta
 
 | Estado | Condição | Ação |
 |--------|----------|------|
-| **USAR LOCAL** | Doc existe, a versão bate com `rust/Cargo.toml`, a conferência é recente (≤ ~90 dias) e cobre os recursos/APIs que o plano usa | Reaproveita o conteúdo do doc local direto no `info_aux`. **Não** chama Context7. |
-| **ATUALIZAR** | Doc existe mas a versão diverge do manifesto, a conferência está vencida ou não cobre os recursos que o plano precisa | Chama Context7 (etapa 2b) só para essa lib e **atualiza o doc local**. |
+| **USAR LOCAL** | Doc existe, a versão bate com `rust/Cargo.lock`, a conferência é recente (≤ ~90 dias) e cobre os recursos/APIs que o plano usa | Reaproveita o conteúdo do doc local direto no `info_aux`. **Não** chama Context7. |
+| **ATUALIZAR** | Doc existe mas a versão diverge do `rust/Cargo.lock`, a conferência está vencida ou não cobre os recursos que o plano precisa | Chama Context7 (etapa 2b) só para essa lib e **atualiza o doc local**. |
 | **CRIAR** | Não existe `docs/libs/<lib>.md` | Chama Context7 (etapa 2b) e **cria** o doc local no formato dos existentes. |
 
 Monte a lista de libs que seguem para o Context7 = (ATUALIZAR ∪ CRIAR). As libs
@@ -477,7 +478,7 @@ fechadas / workflow finalizado). O objetivo é manter tudo de um plano junto.
 
 - [ ] Origem do plano identificada (conversa / docs/planejamento / .context) e conteúdo-base obtido.
 - [ ] Slug `{feature}` definido e diretório `.context/plans/{feature}/` criado.
-- [ ] Grupo A (bibliotecas) levantado com as versões de `rust/Cargo.toml`.
+- [ ] Grupo A (bibliotecas) levantado com as versões de `rust/Cargo.lock`.
 - [ ] Grupo B (serviços externos) levantado com endpoints e tipo de auth.
 - [ ] Grupo C (registro/sigilo) levantado: logs, arquivos de estado e riscos de vazamento por etapa.
 - [ ] Central local `docs/libs/` consultada; cada lib classificada em USAR LOCAL / ATUALIZAR / CRIAR (etapa 2a).

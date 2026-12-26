@@ -1,6 +1,6 @@
 ---
 name: test-rust
-description: Padrão de testes em Rust do roteador: unitários inline, integração em tests/ com o binário real, corpus de contrato, isolamento por pasta temporária, ambiente limpo, classificador gravado e diferenças entre Linux e Windows. Use ao escrever ou revisar testes de qualquer crate do workspace.
+description: Padrão de testes em Rust do roteador, com unitários inline, integração em tests/ com o binário real, corpus de contrato, isolamento por pasta temporária, ambiente limpo, classificador gravado e diferenças entre Linux e Windows. Use ao escrever ou revisar testes de qualquer crate do workspace.
 ---
 # Diretrizes de Testes em Rust
 
@@ -51,7 +51,7 @@ mod testes {
 - Um arquivo por assunto em `tests/` (`catalogo.rs`, `execucao.rs`, `segredos.rs`…). O Cargo
   compila cada um como um binário de teste separado.
 - O teste chama o binário real por `env!("CARGO_BIN_EXE_roteador")`.
-- Helpers ficam no próprio arquivo, numa struct `Projeto`. O que serve a vários arquivos fica em
+- Helpers ficam no próprio arquivo, numa struct que monta o projeto (`Projeto`, `Casa` ou `Ambiente`). O que serve a vários arquivos fica em
   `roteador-ferramentas` (`corpus::Temporario`), que é `dev-dependency` da `cli`.
 
 ### 2.3. Nomenclatura
@@ -121,7 +121,9 @@ fn passos_avancam() {
 
 ## 7. Corpus de contrato
 
-1. Escreva o caso em `corpus/casos.json`: `nome`, `tipo`, `texto` e `respostas`.
+1. Escreva o caso em `corpus/casos.json`: `nome`, `tipo` e `respostas`, mais:
+   - `politica`: `texto` (e, se preciso, `anterior`, `nivel_forcado`, `skill_forcada` ou `falha`)
+   - `gancho`: `evento` e `estado_antes` (e `falha_classificador` para simular erro)
 2. Rode `corpus gravar` para preencher o `esperado`.
 3. **Leia o diff inteiro.** Caso que você não pretendia mudar é regressão, não atualização.
 
