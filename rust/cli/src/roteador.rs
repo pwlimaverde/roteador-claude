@@ -1538,7 +1538,7 @@ pub fn foto_do_repositorio(c: &Caminhos) -> Option<Value> {
         if linha.starts_with('#') {
             continue;
         }
-        for b in linha.bytes().chain([b'\n']) {
+        for b in linha.bytes().chain(*b"\n") {
             resumo = (resumo ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
         }
     }

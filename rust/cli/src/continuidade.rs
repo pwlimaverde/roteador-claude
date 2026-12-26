@@ -256,6 +256,8 @@ pub struct Continuidade<'a> {
     pub c: &'a Caminhos,
     pub maquina: String,
     pub origem: Option<String>,
+    /// Pedido de relatório a fazer nesta parada: (tarefa, texto).
+    relatorio_pendente: Option<(String, String)>,
     notificacoes: Vec<(Map<String, Value>, String)>,
 }
 
@@ -264,6 +266,7 @@ impl<'a> Continuidade<'a> {
         Continuidade {
             c,
             maquina: crate::caminhos::maquina(),
+            relatorio_pendente: None,
             origem: std::env::var(ENV_ORIGEM).ok().filter(|v| !v.is_empty()),
             notificacoes: Vec::new(),
         }
@@ -1223,14 +1226,9 @@ impl<'a> Continuidade<'a> {
         }
     }
 
-    /// Texto que pede o relatório da tarefa corrente, uma única vez, se ela mudou o repositório.
-    fn relatorio_a_pedir(&self, s: &Map<String, Value>, entrada: &Value) -> Option<String> {
-        // Retomada ou despertar: o turno não é do usuário. `concluida` conta: a volta de um
-        // subagente em segundo plano abre outro turno sem mudar a situação.
-        let automatico = matches!(
-            s.get("situacao").and_then(Value::as_str),
-            Some("retomando" | "acordada")
-        );
+    /// Tarefa corrente que mudou o repositório e ficou sem relatório, com o texto do pedido. Roda
+    /// antes da trava do estado, que é de todas as sessões: o git pode levar até 1 s.
+    fn relatorio_que_falta(&self, entrada: &Value) -> Option<(String, String)> {
         let trabalhando = campo(entrada, "background_tasks")
             .as_array()
             .is_some_and(|l| {
@@ -1241,10 +1239,10 @@ impl<'a> Continuidade<'a> {
                     )
                 })
             });
-        if automatico || trabalhando || verdadeiro(campo(entrada, "stop_hook_active")) {
+        if self.origem.is_some() || trabalhando || verdadeiro(campo(entrada, "stop_hook_active")) {
             return None;
         }
-        let tid = self.tarefa_corrente_do_roteador(s)?;
+        let tid = roteador::tarefa_corrente(self.c, campo(entrada, "session_id").as_str()?)?;
         let tarefa = tarefas::ler(&self.c.tarefas, &tid)?;
         let antes = tarefa.get("repositorio")?;
         if campo(&tarefa, "estado").as_str() != Some("em_andamento")
@@ -1254,16 +1252,32 @@ impl<'a> Continuidade<'a> {
             return None;
         }
         let config = roteador::carregar_config(self.c).ok()?;
-        if !roteador::lembrete_ligado(&config) || roteador::ler_modo(self.c, &config) == "off" {
-            return None;
-        }
-        if roteador::foto_do_repositorio(self.c)? == *antes
-            || !tarefas::marcar_lembrete(&self.c.tarefas, &tid)
+        if !roteador::lembrete_ligado(&config)
+            || roteador::ler_modo(self.c, &config) == "off"
+            || roteador::foto_do_repositorio(self.c)? == *antes
         {
             return None;
         }
+        let texto = roteador::pedido_de_relatorio(&config, &tid);
+        Some((tid, texto))
+    }
+
+    /// O pedido vale para esta parada? Marca a tarefa antes de responder: ele não se repete.
+    fn pedir_relatorio(&self, s: &Map<String, Value>, tid: &str) -> bool {
+        // Retomada ou despertar: o turno não é do usuário. `concluida` conta: a volta de um
+        // subagente em segundo plano abre outro turno sem mudar a situação.
+        let automatico = matches!(
+            s.get("situacao").and_then(Value::as_str),
+            Some("retomando" | "acordada")
+        );
+        if automatico
+            || !self.no_projeto_ou_cwd(s)
+            || !tarefas::marcar_lembrete(&self.c.tarefas, tid)
+        {
+            return false;
+        }
         self.registrar_log("relatorio_pedido", &[("tarefa_id", json!(tid))]);
-        Some(roteador::pedido_de_relatorio(&config, &tid))
+        true
     }
 
     // ------------------------------------------------------------ evento
@@ -1280,6 +1294,9 @@ impl<'a> Continuidade<'a> {
         let sid = texto_simples(sid_valor);
         let cfg = self.carregar_config();
         let origem = self.origem.clone();
+        if evento == "Stop" {
+            self.relatorio_pendente = self.relatorio_que_falta(entrada);
+        }
         self.com_estado(true, |eu, estado| {
             let mut s = eu.sessao_do_evento(estado, &sid, origem.as_deref());
             s.insert(
@@ -1448,8 +1465,10 @@ impl<'a> Continuidade<'a> {
                 contexto = juntar(&[&regras, &contexto, &execucoes]);
             }
             "Stop" => {
-                if origem.is_none() {
-                    contexto = self.relatorio_a_pedir(s, entrada).unwrap_or_default();
+                if let Some((tid, texto)) = self.relatorio_pendente.take() {
+                    if self.pedir_relatorio(s, &tid) {
+                        contexto = texto;
+                    }
                 }
                 let confirmados = self.confirmar_relatorios(estado, sid);
                 let acordada = s.get("situacao").and_then(Value::as_str) == Some("acordada");
