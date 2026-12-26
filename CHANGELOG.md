@@ -3,6 +3,16 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
+## [Não publicado]
+
+### Acrescentado
+- `modelo_minimo`: piso de modelo por especialista. Uma revisão em tarefa de nível baixo não cai mais
+  em um modelo menor que o declarado para o revisor; `roteador validar` confere os nomes.
+
+### Alterado
+- Agentes deste projeto: quatro especialistas em Rust (planejador, implementador, revisor e
+  publicador) no lugar dos genéricos, com regras comuns em `.claude/regras-agentes-rust.md`.
+
 ## [0.8.0] — 2026-12-26
 
 ### Acrescentado
@@ -14,8 +24,6 @@ plano 49 (uma por fase entregue).
 - Aviso no início da sessão quando o motor e o plugin estão em versões diferentes.
 - Pausa de 5 minutos do classificador após 3 falhas seguidas de rede ou do serviço.
 - `classificador.exemplos`: exemplos do projeto na pergunta de nível.
-- `modelo_minimo`: piso de modelo por especialista. Uma revisão em tarefa de nível baixo não cai mais
-  em um modelo menor que o declarado para o revisor; `roteador validar` confere os nomes.
 - Retenção diária de tarefas, sessões e textos de subagentes (`retencao`).
 - `roteador catalogo` e `decisoes.jsonl` mostram o que foi cortado pelo limite do classificador.
 

@@ -1,6 +1,6 @@
 # Regras comuns dos agentes de Rust
 
-Lidas por `rust-planejador`, `rust-implementador`, `rust-revisor` e `rust-publicador`. O que vale para mais de um mora aqui; o arquivo de cada agente traz só o que é dele. Caminhos a partir da raiz do repositório.
+Lidas por `rust-planejador`, `rust-implementador`, `rust-revisor`, `rust-publicador` e `AI Specialist`. O que vale para mais de um mora aqui; o arquivo de cada agente traz só o que é dele. Caminhos a partir da raiz do repositório.
 
 ## Base de versão (conferida em 26/12/2026)
 
