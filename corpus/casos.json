@@ -7337,6 +7337,108 @@
    }
   },
   {
+   "nome": "gancho-notification-fired",
+   "tipo": "gancho",
+   "evento": {
+    "hook_event_name": "Notification",
+    "notification_type": "quota_auto_resume_fired"
+   },
+   "respostas": {},
+   "estado_antes": {
+    "modo": "on",
+    "continuidade": {
+     "sessoes": {
+      "s1": {
+       "situacao": "limite",
+       "limite": {
+        "erro": "rate_limit"
+       }
+      }
+     }
+    }
+   },
+   "esperado": {
+    "codigo": 0,
+    "estado": {
+     "continuidade": {
+      "limite": {
+       "erro": "rate_limit"
+      },
+      "situacao": "retomada_nativa"
+     }
+    },
+    "saida": null
+   }
+  },
+  {
+   "nome": "gancho-notification-stale",
+   "tipo": "gancho",
+   "evento": {
+    "hook_event_name": "Notification",
+    "notification_type": "quota_auto_resume_stale"
+   },
+   "respostas": {},
+   "estado_antes": {
+    "modo": "on",
+    "continuidade": {
+     "sessoes": {
+      "s1": {
+       "situacao": "limite",
+       "limite": {
+        "erro": "rate_limit"
+       }
+      }
+     }
+    }
+   },
+   "esperado": {
+    "codigo": 0,
+    "estado": {
+     "continuidade": {
+      "limite": {
+       "erro": "rate_limit"
+      },
+      "situacao": "limite"
+     }
+    },
+    "saida": null
+   }
+  },
+  {
+   "nome": "gancho-notification-disabled",
+   "tipo": "gancho",
+   "evento": {
+    "hook_event_name": "Notification",
+    "notification_type": "quota_auto_resume_disabled"
+   },
+   "respostas": {},
+   "estado_antes": {
+    "modo": "on",
+    "continuidade": {
+     "sessoes": {
+      "s1": {
+       "situacao": "limite",
+       "limite": {
+        "erro": "rate_limit"
+       }
+      }
+     }
+    }
+   },
+   "esperado": {
+    "codigo": 0,
+    "estado": {
+     "continuidade": {
+      "limite": {
+       "erro": "rate_limit"
+      },
+      "situacao": "limite"
+     }
+    },
+    "saida": null
+   }
+  },
+  {
    "nome": "gancho-cwd-changed",
    "tipo": "gancho",
    "evento": {

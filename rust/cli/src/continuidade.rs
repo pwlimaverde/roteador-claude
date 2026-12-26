@@ -1335,7 +1335,13 @@ impl<'a> Continuidade<'a> {
             .cloned();
         if let Some(pai) = pai {
             // Sessão nova criada pela retomada com --fork-session.
-            for chave in ["pedido", "pedido_em", "primeira_deteccao", "tentativas"] {
+            for chave in [
+                "pedido",
+                "pedido_em",
+                "primeira_deteccao",
+                "ultimo_reset",
+                "tentativas",
+            ] {
                 s.insert(chave.into(), campo(&pai, chave).clone());
             }
             let tentativas = ou(s.get("tentativas").unwrap_or(&Value::Null), &json!(0)).clone();
@@ -1401,6 +1407,7 @@ impl<'a> Continuidade<'a> {
                     s.insert("tentativas".into(), json!(0));
                     s.insert("limite".into(), Value::Null);
                     s.insert("primeira_deteccao".into(), Value::Null);
+                    s.shift_remove("ultimo_reset");
                     s.shift_remove("despertar_em");
                     // "ok", "continue", "sim": não apagam o pedido que descreve a tarefa.
                     if tamanho(strip(prompt)) >= 20
@@ -1556,6 +1563,21 @@ impl<'a> Continuidade<'a> {
                 lista_mut(s, "historico")
                     .push(json!({"em": agora_iso(), "evento": "retomada_nativa"}));
                 self.registrar_log("retomada_nativa", &[("sessao", curto(&json!(sid)))]);
+            }
+            // A retomada nativa não vai acontecer (a documentação lista os tipos sem explicar a
+            // diferença): a sessão segue em `limite` e o verificador assume no horário certo.
+            "Notification" if s.get("situacao").and_then(Value::as_str) == Some("limite") => {
+                if let Some(tipo @ ("quota_auto_resume_stale" | "quota_auto_resume_disabled")) =
+                    campo(entrada, "notification_type").as_str()
+                {
+                    let proxima = iso(Some(self.calcular_proxima(s, cfg)));
+                    s.insert("proxima_verificacao".into(), proxima.clone());
+                    lista_mut(s, "historico").push(json!({"em": agora_iso(), "evento": tipo}));
+                    self.registrar_log(
+                        tipo,
+                        &[("sessao", curto(&json!(sid))), ("proxima", proxima)],
+                    );
+                }
             }
             _ => {}
         }

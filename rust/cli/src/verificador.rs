@@ -1244,7 +1244,14 @@ impl<'a> Verificador<'a> {
         let primeira =
             de_iso(s.get("primeira_deteccao").unwrap_or(&Value::Null)).unwrap_or(detectado);
         let reset = de_iso(campo(&limite, "reset_em"));
-        let teto = primeira + (num(cfg, "teto_horas") * 3600.0) as i64;
+        // O teto conta a partir da reabertura: um limite semanal reabre dias depois. O último
+        // reset fica guardado para um limite seguinte que venha sem horário.
+        if let Some(r) = reset {
+            s.insert("ultimo_reset".into(), iso(Some(r)));
+        }
+        let ultimo_reset = de_iso(s.get("ultimo_reset").unwrap_or(&Value::Null));
+        let base = primeira.max(ultimo_reset.unwrap_or(primeira));
+        let teto = base + (num(cfg, "teto_horas") * 3600.0) as i64;
         let tentativas = s.get("tentativas").and_then(numero).unwrap_or(0.0);
         let pasta = proj(&s)
             .as_str()
@@ -1255,7 +1262,7 @@ impl<'a> Verificador<'a> {
                 "{} tentativas sem sucesso",
                 texto_simples(s.get("tentativas").unwrap_or(&Value::Null))
             ))
-        } else if momento > teto || reset.is_some_and(|r| r > teto) {
+        } else if momento > teto {
             Some(format!(
                 "limite além do teto de {}h{}",
                 texto_cfg(cfg, "teto_horas"),
@@ -1995,6 +2002,44 @@ mod testes {
         assert_eq!(s["situacao"], "limite");
         assert!(s["proxima_verificacao"].is_string());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn teto_conta_a_partir_do_reset() {
+        let dia = 86_400;
+        // (detectado há, reset em relação a agora, último reset, situação esperada)
+        let casos = [
+            (600, Some(5 * dia), None, "limite", 0),
+            (5 * dia, Some(-600), None, "concluida", 1),
+            (5 * dia, Some(-2 * dia), None, "abandonada", 0),
+            (5 * dia, None, None, "abandonada", 0),
+            (5 * dia, None, Some(-600), "concluida", 1),
+        ];
+        for (i, (ha, reset, ultimo, situacao, chamadas)) in casos.into_iter().enumerate() {
+            let base = base_temporaria(&format!("teto-{i}"));
+            let c = caminhos(&base);
+            let mut s = sessao_limite(&c, 1);
+            let em = |d: Option<i64>| iso(d.map(|d| agora() + d));
+            s["primeira_deteccao"] = em(Some(-ha));
+            s["limite"]["detectado_em"] = em(Some(-ha));
+            s["limite"]["reset_em"] = em(reset);
+            s["ultimo_reset"] = em(ultimo);
+            if reset.is_some_and(|r| r > 0) {
+                s["proxima_verificacao"] = em(reset);
+            }
+            gravar_estado(
+                &c,
+                json!({"s1": s}),
+                json!({"retomada_destacada": false, "claude_bin": "/falso/claude"}),
+            );
+            let falso =
+                Falso::ok(r#"{"result": "feito", "subtype": "success", "session_id": "s1"}"#);
+            Verificador::novo(&c, &falso).verificar(false).unwrap();
+            let estado = ler_estado(&c);
+            assert_eq!(estado["sessoes"]["s1"]["situacao"], situacao, "caso {i}");
+            assert_eq!(falso.chamadas.load(Ordering::SeqCst), chamadas, "caso {i}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 
     #[test]
