@@ -17,9 +17,10 @@ plano 49 (uma por fase entregue).
 
 ### Corrigido
 - A máscara de segredos cobre `senha do admin: X`, `curl -u usuario:X` (e o proxy, inclusive
-  repetidos), `mysql -pX` (também `"-pX"`), `MYSQL_PWD=X` e demais nomes terminados em `_pwd`, chaves
-  terminadas em `_id` (`api_secret_id`), tokens `npm_…` e JWT de partes curtas. Um JSON com segredos
-  em texto continua válido depois de mascarado, e "senha do login: o botão" fica intacto.
+  repetidos ou com a opção entre aspas), `mysql -pX` (também `"-pX"`), `MYSQL_PWD=X` e demais nomes
+  terminados em `_pwd`, chaves terminadas em `_id` (`api_secret_id`), tokens `npm_…` e JWT de partes
+  curtas. Um JSON com segredos em texto continua válido depois de mascarado, e "senha do login: o
+  botão" fica intacto.
 - A atualização não executa o `claude_bin` da configuração do projeto: usa o `claude` do PATH ou de
   `~/.local/bin`, ou o `ROTEADOR_CONTINUIDADE_CLAUDE` do `.env` do usuário.
 - `estado.json` do canal ilegível é copiado e avisado, e a versão que saiu com `--voltar` continua
