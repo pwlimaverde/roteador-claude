@@ -65,7 +65,27 @@
     "no_inicio": true,
     "lembrete_por_mensagem": true
   },
-  "skill_para_especialista": {},
+  "skill_para_especialista": {
+    "api-design": "rust-planejador",
+    "feature-breakdown": "rust-planejador",
+    "plan-restructuring": "rust-planejador",
+    "bug-investigation": "rust-implementador",
+    "refactoring": "rust-implementador",
+    "test-rust": "rust-implementador",
+    "test-generation": "rust-implementador",
+    "code-review": "rust-revisor",
+    "pr-review": "rust-revisor",
+    "security-audit": "rust-revisor",
+    "documentation": "Documentation Writer"
+  },
+  "modelo_minimo": {
+    "rust-planejador": "opus",
+    "rust-implementador": "sonnet",
+    "rust-revisor": "opus",
+    "rust-publicador": "sonnet",
+    "AI Specialist": "sonnet",
+    "Documentation Writer": "sonnet"
+  },
   "pares_concorrentes": [],
   "extensoes": {
     "prevc": {

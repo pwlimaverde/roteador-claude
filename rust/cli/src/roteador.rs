@@ -305,9 +305,10 @@ const CAMPOS_SESSAO: [&str; 17] = [
 ];
 
 /// Chaves que só existem quando o nível foi perguntado (modo `on`).
-const CAMPOS_SO_DO_MODO_ON: [&str; 10] = [
+const CAMPOS_SO_DO_MODO_ON: [&str; 11] = [
     "nivel_final",
     "modelo",
+    "modelo_motivo",
     "escalada",
     "nivel_jev",
     "nivel_confianca",
@@ -1169,9 +1170,9 @@ fn decisao_de_continuidade_base(
     };
     let mut d = Map::new();
     if let Some(desp) = despacho.filter(|x| verdadeiro(campo(x, "subagent_type"))) {
-        let nivel = politica::nivel_do_modelo(config, campo(desp, "model").as_str())
-            .map(str::to_string)
-            .or(nivel_anterior)
+        let do_despacho = politica::nivel_do_modelo(config, campo(desp, "model").as_str());
+        let nivel = nivel_anterior
+            .or(do_despacho.map(str::to_string))
             .unwrap_or(nivel_em_falha);
         d.insert("nivel_final".into(), json!(nivel));
         d.insert("modelo".into(), modelo_do_nivel(config, &nivel)?);
@@ -1187,6 +1188,16 @@ fn decisao_de_continuidade_base(
             campo(desp, "subagent_type")
         };
         d.insert("especialista".into(), especialista.clone());
+        // Modelo despachado igual ao piso não muda o nível da tarefa; qualquer outro diz o nível.
+        let mut com_piso = d.clone();
+        politica::aplicar_modelo_minimo(config, &mut com_piso);
+        match do_despacho {
+            Some(n) if com_piso.get("modelo") != Some(campo(desp, "model")) => {
+                d.insert("nivel_final".into(), json!(n));
+                d.insert("modelo".into(), modelo_do_nivel(config, n)?);
+            }
+            _ => d = com_piso,
+        }
         d.insert("skill".into(), skill_ant);
         d.insert("skill_motivo".into(), motivo_skill);
         d.insert("retomar".into(), json!(true));
@@ -1215,6 +1226,7 @@ fn decisao_de_continuidade_base(
             campo(a, "entregavel_texto").clone(),
         );
         d.insert("herdou_de".into(), campo(a, "horario").clone());
+        politica::aplicar_modelo_minimo(config, &mut d);
         return Ok(d);
     }
     d.insert("nivel_final".into(), json!(nivel_em_falha));
@@ -2214,5 +2226,46 @@ mod testes {
         );
         let (t, n, s) = ler_atalhos("$outra coisa", &config, &skills, &Map::new());
         assert_eq!((t.as_str(), n, s), ("$outra coisa", None, None));
+    }
+
+    #[test]
+    fn continuidade_respeita_o_modelo_minimo() {
+        let config = json!({"niveis": {"simples": {"modelo": "a"}, "dificil": {"modelo": "c"}},
+                            "modelo_minimo": {"revisor": "c"}});
+        let modelo = |esp: &str| {
+            let ant = json!({"nivel_final": "simples", "especialista": esp});
+            decisao_de_continuidade(&config, Some(ant), None, None)
+                .ok()
+                .and_then(|d| d.get("modelo").cloned())
+        };
+        assert_eq!(modelo("revisor"), Some(json!("c")));
+        assert_eq!(modelo("outro"), Some(json!("a")));
+    }
+
+    #[test]
+    fn retomada_do_despacho_respeita_o_piso_sem_mudar_o_nivel() {
+        let config = json!({"niveis": {"simples": {"modelo": "a"}, "rotina": {"modelo": "b"},
+                                       "dificil": {"modelo": "c"}},
+                            "modelo_minimo": {"revisor": "c"}});
+        for (esp, despachado, nivel, modelo) in [
+            // Despachado no piso: o nível continua o da tarefa.
+            ("revisor", json!("c"), "simples", "c"),
+            // Despacho sem modelo: vale o piso.
+            ("revisor", Value::Null, "simples", "c"),
+            // Modelo pedido abaixo do piso: respeitado.
+            ("revisor", json!("a"), "simples", "a"),
+            ("revisor", json!("b"), "rotina", "b"),
+            // Sem piso, o modelo despachado diz o nível.
+            ("outro", json!("c"), "dificil", "c"),
+            ("outro", Value::Null, "simples", "a"),
+        ] {
+            let ant = json!({"nivel_final": "simples", "especialista": esp});
+            let desp = json!({"subagent_type": esp, "model": despachado, "agent_id": "x"});
+            let d = decisao_de_continuidade(&config, Some(ant), Some(&desp), None)
+                .ok()
+                .unwrap_or_default();
+            assert_eq!(d.get("nivel_final"), Some(&json!(nivel)), "{esp} {desp}");
+            assert_eq!(d.get("modelo"), Some(&json!(modelo)), "{esp} {desp}");
+        }
     }
 }
