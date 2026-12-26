@@ -19,6 +19,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -103,13 +104,17 @@ fn re_data_tarefa() -> Option<&'static Regex> {
 pub struct Temporario(pub PathBuf);
 
 impl Temporario {
+    /// O contador separa testes simultâneos: a hora sozinha se repete onde o relógio é grosso
+    /// (Windows). Pasta que já existe é erro, nunca é dividida.
     pub fn novo(prefixo: &str) -> std::io::Result<Self> {
+        static PROXIMO: AtomicU64 = AtomicU64::new(0);
+        let n = PROXIMO.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let pasta = env::temp_dir().join(format!("{prefixo}{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&pasta)?;
+        let pasta = env::temp_dir().join(format!("{prefixo}{}-{nanos}-{n}", std::process::id()));
+        fs::create_dir(&pasta)?;
         Ok(Self(pasta))
     }
 }
