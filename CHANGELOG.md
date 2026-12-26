@@ -21,7 +21,7 @@ plano 49 (uma por fase entregue).
 ## [0.8.0] — 2026-12-26
 
 ### Acrescentado
-- Relatórios de tarefa: `roteador relatorio salvar|listar|buscar|mostrar` e `/roteador:relatorios`. Um arquivo
+- Relatórios de tarefa: `roteador relatorio salvar|listar|buscar|mostrar` e `/relatorios`. Um arquivo
   curto por tarefa, com tópicos fixos, segredos mascarados e índice; `concluida` fecha a tarefa.
 - Lembrete no `Stop`: se a tarefa mudou o repositório e não tem relatório, ele é pedido uma vez
   (`relatorios.lembrete`).
