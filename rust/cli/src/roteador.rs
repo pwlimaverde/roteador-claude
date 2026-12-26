@@ -1523,22 +1523,59 @@ pub fn lembrete_ligado(config: &Value) -> bool {
     campo(campo(config, "relatorios"), "lembrete").as_bool() != Some(false)
 }
 
-/// `HEAD` e um resumo do `git status` do projeto, para saber depois se a tarefa o mudou. Prazo
-/// curto (roda dentro do gancho); `None` fora de um repositório.
+/// `HEAD` e um resumo do `git status` do projeto, para saber depois se a tarefa o mudou. De cada
+/// arquivo pendente entram também o tamanho e a data: um arquivo já sujo pode mudar de novo. O
+/// estado do roteador fica de fora. Prazo curto (roda dentro do gancho); `None` fora de um
+/// repositório.
 pub fn foto_do_repositorio(c: &Caminhos) -> Option<Value> {
-    let args = ["status", "--porcelain=v2", "--branch"];
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=all",
+        "-z",
+    ];
     let saida = crate::execucao::git(&c.projeto, &args, 1)?;
+    // Os caminhos são relativos à raiz do repositório, que pode estar acima do projeto.
+    let raiz = c
+        .projeto
+        .ancestors()
+        .find(|p| p.join(".git").exists())
+        .unwrap_or(&c.projeto);
     let mut head = "";
     // FNV-1a: estável entre versões do motor, ao contrário do `DefaultHasher`.
     let mut resumo: u64 = 0xcbf2_9ce4_8422_2325;
-    for linha in saida.lines() {
+    for linha in saida.split('\0') {
         if let Some(h) = linha.strip_prefix("# branch.oid ") {
             head = h;
         }
-        if linha.starts_with('#') {
+        if linha.starts_with("# ") {
             continue;
         }
-        for b in linha.bytes().chain(*b"\n") {
+        // Campos antes do caminho, pelo tipo da entrada.
+        let campos = match linha.as_bytes().first() {
+            Some(b'?') => 1,
+            Some(b'1') => 8,
+            Some(b'2') => 9,
+            Some(b'u') => 10,
+            _ => 0,
+        };
+        let arq = raiz.join(linha.splitn(campos + 1, ' ').last().unwrap_or(""));
+        if arq.starts_with(&c.estado) {
+            continue;
+        }
+        let marca = std::fs::symlink_metadata(&arq)
+            .ok()
+            .filter(|m| !m.is_dir())
+            .map(|m| {
+                let quando = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                format!("{} {}", m.len(), quando.map_or(0, |d| d.as_nanos()))
+            })
+            .unwrap_or_default();
+        for b in linha.bytes().chain(*b"\n").chain(marca.bytes()) {
             resumo = (resumo ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
         }
     }

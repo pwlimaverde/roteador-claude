@@ -42,6 +42,39 @@ fn pede_uma_vez_quando_o_repositorio_mudou() {
     }
 }
 
+/// O repositório já estava sujo quando a tarefa nasceu.
+#[test]
+fn pede_quando_muda_arquivo_que_ja_estava_sujo() {
+    for arquivo in ["a.rs", "nova pasta/b.rs"] {
+        let p = Projeto::com_git();
+        fs::create_dir_all(p.raiz().join("nova pasta")).unwrap();
+        fs::write(p.raiz().join("a.rs"), "1").unwrap();
+        p.git(&["add", "a.rs"]);
+        p.git(&["commit", "-q", "-m", "a"]);
+        fs::write(p.raiz().join("a.rs"), "22").unwrap();
+        fs::write(p.raiz().join("nova pasta/a.rs"), "1").unwrap();
+        fs::write(p.raiz().join("nova pasta/b.rs"), "1").unwrap();
+        iniciar(&p);
+        assert_eq!(
+            parar(&p, json!({})),
+            None,
+            "{arquivo}: sem mudança não pede"
+        );
+        fs::write(p.raiz().join(arquivo), "333").unwrap();
+        assert!(parar(&p, json!({})).is_some(), "{arquivo}");
+    }
+}
+
+/// Os arquivos do próprio roteador mudam a cada mensagem e não contam, mesmo fora do `.gitignore`.
+#[test]
+fn estado_do_roteador_nao_conta_como_mudanca() {
+    let p = Projeto::com_git();
+    fs::write(p.raiz().join(".gitignore"), "").unwrap();
+    p.commit("tudo");
+    iniciar(&p);
+    assert_eq!(parar(&p, json!({})), None);
+}
+
 #[test]
 fn nao_pede_fora_de_hora() {
     let p = Projeto::com_git();
