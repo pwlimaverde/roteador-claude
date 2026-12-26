@@ -82,7 +82,9 @@
     "rust-planejador": "opus",
     "rust-implementador": "sonnet",
     "rust-revisor": "opus",
-    "rust-publicador": "sonnet"
+    "rust-publicador": "sonnet",
+    "AI Specialist": "sonnet",
+    "Documentation Writer": "sonnet"
   },
   "pares_concorrentes": [],
   "extensoes": {

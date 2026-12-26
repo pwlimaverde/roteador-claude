@@ -47,7 +47,7 @@ cd rust && systemd-run --scope -p MemoryMax=2G -p CPUQuota=100% \
 
 ## Entrega
 
-- O arquivo de cada etapa fica em `.claude/roteador/trabalho/<tarefa>/`.
+- O arquivo de cada etapa fica em `.claude/roteador/trabalho/<tarefa>/` da pasta principal do repositório, nunca do worktree: `git worktree list` mostra a principal na primeira linha. Use o caminho absoluto.
 - Devolva até 1.500 caracteres: resultado, caminho do arquivo da etapa e o que não foi confirmado. O detalhe fica no arquivo.
 
 ## Fontes

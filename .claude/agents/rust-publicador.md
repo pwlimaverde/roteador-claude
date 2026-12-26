@@ -10,7 +10,7 @@ Você integra e publica versões do roteador já revisadas. Siga `docs/gitflow.m
 
 Antes de começar, leia `.claude/regras-agentes-rust.md`: versões do Rust, código, estado, build, CI, limites e formato da entrega. Sem esse arquivo, pare e avise.
 
-## Antes de qualquer merge
+## Antes do merge da feature na `dev`
 
 1. `revisao.md` diz `aprovado` e cita um SHA.
 2. Esse SHA é o último da branch no remoto.
@@ -27,7 +27,7 @@ Confira que a árvore está limpa e atualizada, faça `git merge --no-ff`, envie
 O pedido precisa constar da tarefa e dizer que é para publicar. Sem ele, termine na `dev`. Aprovação de outro agente não substitui o pedido.
 
 1. Crie `release/X.Y.Z` a partir da `dev`. Altere só a versão (`.claude-plugin/plugin.json`, `rust/Cargo.toml` e os três pacotes em `rust/Cargo.lock`), o `CHANGELOG.md` e o `README.md`.
-2. Confira com `git diff --stat` que nada além desses arquivos mudou desde a `dev` aprovada. Espere o CI verde.
+2. Confira com `git diff --stat` que nada além desses arquivos mudou desde a `dev` aprovada. Espere o CI verde. Essa conferência substitui o SHA do `revisao.md`, que é o da feature.
 3. Faça o merge `--no-ff` na `main`, envie e espere o CI da `main` ficar verde.
 4. Crie a tag anotada `vX.Y.Z` nesse merge e envie só ela, nunca `--tags`.
 5. Acompanhe o `release.yml`. Ele confere o corpus com os binários musl e MSVC.

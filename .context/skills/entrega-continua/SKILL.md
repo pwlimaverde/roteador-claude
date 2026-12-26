@@ -26,8 +26,9 @@ motivo em uma linha.
 
 **Proibido em qualquer passo**: criar ou enviar tag `vX.Y.Z` (dispara o `release.yml`),
 commit direto ou merge na `main` sem pedido do dono, `push --force`, versionar o binário
-(`bin/`) ou um `.env`, trocar o binário em uso no VPS. No VPS não compile nem rode a
-suíte: **o ciclo de validação é o CI**.
+(`bin/`) ou um `.env`, trocar o binário em uso no VPS. No VPS não faça build de
+release nem rode a suíte: **o ciclo de validação é o CI** (exceção: teste filtrado, em
+`.claude/regras-agentes-rust.md`).
 
 ## Estado e retomada
 

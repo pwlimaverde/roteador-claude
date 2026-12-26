@@ -4,6 +4,7 @@ use crate::armazem::ler_json;
 use crate::caminhos::{maquina, rotulo_maquina, Caminhos};
 use roteador_nucleo::config::fontes_catalogo;
 use roteador_nucleo::json::campo;
+use roteador_nucleo::politica::nivel_do_modelo;
 use serde_json::Value;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -113,10 +114,18 @@ pub fn texto_status(config: &Value, raiz: &Path, decisao: Option<&Value>, modo: 
         Value::Number(n) if n.as_f64().is_some_and(|x| x != 0.0) => format!(" · {n}ms"),
         _ => String::new(),
     };
+    // O rótulo é do modelo usado: com `modelo_minimo`, ele pode não ser o do nível.
     let rotulo_de = |nivel: &Value| -> String {
+        let do_nivel = |n: &str| config.get("niveis").and_then(|x| x.get(n));
+        let modelo = campo(d, "modelo");
         nivel
             .as_str()
-            .and_then(|n| config.get("niveis").and_then(|x| x.get(n)))
+            .filter(|n| {
+                modelo.is_null() || do_nivel(n).is_some_and(|x| campo(x, "modelo") == modelo)
+            })
+            .or_else(|| nivel_do_modelo(config, modelo.as_str()))
+            .or(nivel.as_str())
+            .and_then(do_nivel)
             .and_then(|x| x.get("rotulo"))
             .and_then(Value::as_str)
             .unwrap_or("?")
@@ -235,4 +244,26 @@ pub fn modo(c: &Caminhos, config: &Value, raiz: &Path, acao: &str) -> i32 {
     println!("última decisão: {texto}");
     println!("{}", crate::economia::linhas_status(c, config));
     0
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rotulo_e_do_modelo_usado() {
+        let config = json!({"niveis": {"simples": {"modelo": "a", "rotulo": "A"},
+                                       "dificil": {"modelo": "c", "rotulo": "C"}}});
+        let texto = |modelo: Value, atalho: Value| {
+            let d = json!({"nivel_final": "simples", "modelo": modelo, "especialista": "revisor",
+                           "atalho": atalho});
+            texto_status(&config, Path::new("/nao-existe"), Some(&d), "on")
+        };
+        assert!(texto(json!("c"), Value::Null).contains("simples → revisor (C)"));
+        assert!(texto(json!("c"), json!("continuidade")).contains("revisor (C)"));
+        assert!(texto(json!("a"), Value::Null).contains("revisor (A)"));
+        // Modelo que saiu da configuração: vale o do nível.
+        assert!(texto(json!("x"), Value::Null).contains("revisor (A)"));
+    }
 }
