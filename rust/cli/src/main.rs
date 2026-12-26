@@ -16,6 +16,7 @@ mod descoberta;
 mod economia;
 mod execucao;
 mod instalar;
+mod pausa;
 mod relatorio;
 mod relogio;
 mod roteador;

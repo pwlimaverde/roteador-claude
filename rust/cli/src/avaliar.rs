@@ -135,7 +135,8 @@ pub fn comando(c: &Caminhos, config: &Value, casos: Option<PathBuf>) -> i32 {
             estado["tarefa_anterior"] = json!({"mensagem": a["mensagem"], "nivel": a["nivel_final"],
                 "especialista": a["especialista"], "skill": a["skill"]});
         }
-        let perguntas = roteador::montar_perguntas(c, &cat, &elegiveis, anterior.as_ref(), &[]);
+        let perguntas =
+            roteador::montar_perguntas(c, config, &cat, &elegiveis, anterior.as_ref(), &[]);
         let (respostas, ms) = match selecao::perguntar(
             motor.as_ref(),
             config,

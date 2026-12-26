@@ -91,6 +91,22 @@ pub fn agentes(todos: &Map<String, Value>) -> Map<String, Value> {
     saida
 }
 
+/// Agentes que não cabem na pergunta.
+pub fn agentes_cortados(todos: &Map<String, Value>) -> Vec<String> {
+    let dentro = agentes(todos);
+    todos
+        .keys()
+        .filter(|k| !dentro.contains_key(*k))
+        .cloned()
+        .collect()
+}
+
+/// Skills que não cabem em nenhum lote.
+pub fn skills_cortadas(skills: &Map<String, Value>) -> Vec<String> {
+    let dentro: usize = lotes(skills).iter().map(|(l, _)| l.len()).sum();
+    skills.keys().skip(dentro).cloned().collect()
+}
+
 /// Skill da primeira etapa que será relida.
 struct Finalista {
     nome: String,
@@ -377,6 +393,8 @@ mod testes {
                 assert_eq!(l.iter().map(|(m, _)| m.len()).sum::<usize>(), total);
             }
         }
+        let muitas: Map<String, Value> = (0..3000).map(|i| (format!("s{i}"), json!("d"))).collect();
+        assert_eq!(skills_cortadas(&muitas).len(), 3000 - 8 * OPCOES);
         let mut r = json!({
             "skill": {"choice": "nenhuma", "probabilities": {"a": 0.1, "nenhuma": 0.9}},
             "skill_2": {"choice": "b", "probabilities": {"b": 0.8, "nenhuma": 0.2}},

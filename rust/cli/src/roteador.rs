@@ -853,8 +853,29 @@ fn criterios_choice(itens: &Map<String, Value>, limite: usize) -> Value {
     Value::Object(m)
 }
 
+/// Exemplos da pergunta de nível: os neutros e os de `classificador.exemplos` (por nível, até 8
+/// textos curtos), para o projeto dizer o que é difícil nele.
+fn exemplos(config: &Value, nivel: &str, neutros: &[&str]) -> Value {
+    let do_projeto = campo(campo(campo(config, "classificador"), "exemplos"), nivel);
+    let do_projeto = do_projeto
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(strip)
+        .filter(|t| !t.is_empty())
+        .take(8)
+        .map(|t| fatiar(t, 120));
+    json!(neutros
+        .iter()
+        .copied()
+        .chain(do_projeto)
+        .collect::<Vec<_>>())
+}
+
 pub fn montar_perguntas(
     c: &Caminhos,
+    config: &Value,
     cat: &Value,
     elegiveis: &Map<String, Value>,
     anterior: Option<&Value>,
@@ -866,13 +887,13 @@ pub fn montar_perguntas(
         "instructions": "How demanding is the software engineering request in `mensagem` for the project described in `projeto`? Judge the work needed, not the tone.",
         "criteria": {
             "simples": {"what": "Small, localized change or quick factual question",
-                        "examples": ["change a text, label or color", "rename something", "tweak one file", "where is X defined?"]},
+                        "examples": exemplos(config, "simples", &["change a text, label or color", "rename something", "tweak one file", "where is X defined?"])},
             "rotina": {"what": "Common feature or task following existing patterns, in one layer",
-                       "examples": ["new Flutter screen", "new handler or test following the existing pattern", "write docs"]},
+                       "examples": exemplos(config, "rotina", &["new screen or page", "new handler or test following the existing pattern", "write docs"])},
             "dificil": {"what": "Hard, risky or cross-cutting work",
-                        "examples": ["bug with unknown cause", "change spanning Rust, Python and Flutter", ".proto contract change",
+                        "examples": exemplos(config, "dificil", &["bug with unknown cause", "change spanning several languages or services", "API or data contract change",
                                      "database migration, RLS or multi-tenant isolation", "concurrency, idempotency, debounce",
-                                     "security", "deploy or VPS infrastructure", "AI engine behavior", "planning or architecture"]},
+                                     "security", "deploy or VPS infrastructure", "AI engine behavior", "planning or architecture"])},
         },
     }));
     p.insert(
@@ -1893,7 +1914,7 @@ pub fn processar(
             .collect();
         state.insert("tarefas_abertas".into(), Value::Array(lista));
     }
-    let mut perguntas = montar_perguntas(c, &cat, &elegiveis, anterior.as_ref(), &abertas);
+    let mut perguntas = montar_perguntas(c, config, &cat, &elegiveis, anterior.as_ref(), &abertas);
     if modo == "skills" {
         perguntas.retain(|k, _| {
             matches!(k.as_str(), "continuacao" | "tarefa") || selecao::pergunta_de_skill(k)
@@ -1902,10 +1923,12 @@ pub fn processar(
 
     let (mut respostas, jev_ms, falha) = if perguntas.is_empty() {
         (Map::new(), Value::Null, None)
+    } else if crate::pausa::pausado(c) {
+        (Map::new(), Value::Null, Some(crate::pausa::PAUSADO.into()))
     } else {
         let motor = classificador::escolher(config);
         let estado = Value::Object(state);
-        match selecao::perguntar(
+        let resultado = selecao::perguntar(
             motor.as_ref(),
             config,
             &cat,
@@ -1913,7 +1936,13 @@ pub fn processar(
             &estado,
             &perguntas,
             selecao::prazo(inicio),
-        ) {
+        );
+        match &resultado {
+            Ok(_) => crate::pausa::anotar(c, None),
+            Err(ErroCls::Falha(motivo)) => crate::pausa::anotar(c, Some(motivo)),
+            Err(ErroCls::Interno(_)) => {}
+        }
+        match resultado {
             Ok((r, ms)) => (r, ms, None),
             Err(ErroCls::Falha(motivo)) => (Map::new(), Value::Null, Some(motivo)),
             Err(ErroCls::Interno(nome)) => return Err(Interno(nome)),
@@ -2036,6 +2065,19 @@ pub fn processar(
         injetado = format!("delegacao+{injetado}");
     }
     registro.insert("injetado".into(), json!(injetado));
+    if !perguntas.is_empty() {
+        let agentes = if perguntas.contains_key("especialista") {
+            selecao::agentes_cortados(&objeto(campo(&cat, "especialistas"))).len()
+        } else {
+            0
+        };
+        let skills = selecao::skills_cortadas(&elegiveis).len();
+        for (chave, n) in [("skills_cortadas", skills), ("agentes_cortados", agentes)] {
+            if n > 0 {
+                registro.insert(chave.into(), json!(n));
+            }
+        }
+    }
     let contexto = anexar_entrega_continua(c, contexto, &d, &mut registro, config);
     let contexto = com_regras_se_faltam(c, config, &modo, &sid, &mut registro, contexto);
     Ok((registro, contexto))
