@@ -5,6 +5,12 @@ plano 49 (uma por fase entregue).
 
 ## [Não publicado]
 
+### Corrigido
+- A máscara de segredos cobre `senha do admin: X`, `curl -u usuario:X` (e o proxy), `mysql -pX`,
+  chaves terminadas em `_id` (`api_secret_id`), tokens `npm_…` e JWT de partes curtas. Um JSON com
+  segredos em texto continua válido depois de mascarado.
+- A retomada automática mantém o nível pedido na mensagem (`#rapido`) acima de `modelo_minimo`.
+
 ### Acrescentado
 - `modelo_minimo`: piso de modelo por especialista. Uma revisão em tarefa de nível baixo não cai mais
   em um modelo menor que o declarado para o revisor; `roteador validar` confere os nomes.

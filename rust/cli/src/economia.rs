@@ -189,7 +189,7 @@ fn linha_compactar(c: &Caminhos, config: &Value) -> String {
 
 // ------------------------------------------------------------ resposta direta
 
-/// Troca uma escolha do `/roteador`, mantendo as outras.
+/// Troca uma escolha do `/roteador:roteador`, mantendo as outras.
 fn guardar(c: &Caminhos, chave: &str, valor: Value) -> std::io::Result<()> {
     let arquivo = c.estado.join(ARQUIVO);
     let mut v = ler_json(&arquivo).unwrap_or_else(|| json!({}));
@@ -237,7 +237,7 @@ fn teto_da_config(config: &Value) -> u64 {
         .unwrap_or(DIRETO_PADRAO)
 }
 
-/// Teto da sessão para responder direto; 0 desliga. O `/roteador direto` vale sobre a config.
+/// Teto da sessão para responder direto; 0 desliga. O `/roteador:roteador direto` vale sobre a config.
 fn teto_direto(c: &Caminhos, config: &Value) -> u64 {
     ler_json(&c.estado.join(ARQUIVO))
         .and_then(|v| campo(&v, "direto_ate_tokens").as_u64())

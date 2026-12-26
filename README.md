@@ -19,7 +19,7 @@ continuidade retoma a sessão no ponto certo.
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
 | `rust/cli/` | Binário `roteador`: `hook`, `compactar`, `politica`, `tarefa`, `relatorio`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `versao` |
 | `rust/ferramentas/` | Binário `roteador-ferramentas` (só desenvolvimento): `corpus conferir|gravar`, `medir`, `troca --status|--reverter` |
-| `commands/`, `skills/roteador-uso/` | `/roteador`, `/tarefas`, `/relatorios` e a skill de uso do coordenador |
+| `commands/`, `skills/roteador-uso/` | `/roteador:roteador`, `/roteador:tarefas`, `/roteador:relatorios` e a skill de uso do coordenador |
 | `modelos/` | `config.json` (esquema v2), `regras.md` (vazio) e `env.exemplo`, copiados pelo `instalar` |
 | `config/roteador.config.json` | Configuração do projeto de origem, lida pelas ferramentas de corpus e medição |
 | `corpus/casos.json` | 109 casos sintéticos de contrato (política e ganchos), com a saída esperada |
@@ -109,10 +109,10 @@ A sessão coordenadora recebe todos os pedidos e cresce. O roteador cuida disso 
 
 | Automático | Controle |
 |---|---|
-| **Compactação por tamanho.** `/roteador on` grava o limite do Claude Code para o Haiku, no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões desse modelo e não troca um limite já escolhido | `/roteador compactar 130k` ou `auto` |
-| **Compactação sem resumo.** O Jev diz o que ainda importa: saídas de ferramenta, relatórios de subagente e respostas longas dispensadas são encurtadas ou saem; o resto fica palavra por palavra, e o que você escreveu nunca é tocado. Leva menos de 1 s | `/roteador compactador jev` ou `claude` |
+| **Compactação por tamanho.** `/roteador:roteador on` grava o limite do Claude Code para o Haiku, no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões desse modelo e não troca um limite já escolhido | `/roteador:roteador compactar 130k` ou `auto` |
+| **Compactação sem resumo.** O Jev diz o que ainda importa: saídas de ferramenta, relatórios de subagente e respostas longas dispensadas são encurtadas ou saem; o resto fica palavra por palavra, e o que você escreveu nunca é tocado. Leva menos de 1 s | `/roteador:roteador compactador jev` ou `claude` |
 | **Resumo com as tarefas.** Quando a etapa acima não reduz o bastante (comum em sessão só de coordenação), falha ou você passa instruções ao `/compact`, vale o resumo do Claude Code. Ele mantém as tarefas abertas e os `agent_id` dos subagentes | sempre, exceto em `off` |
-| **Resposta direta.** Pergunta simples, com a sessão pequena e já no modelo do nível, é respondida nela mesma. Mudança de código sempre vai a um subagente | `/roteador direto 80k`, `on` ou `off` |
+| **Resposta direta.** Pergunta simples, com a sessão pequena e já no modelo do nível, é respondida nela mesma. Mudança de código sempre vai a um subagente | `/roteador:roteador direto 80k`, `on` ou `off` |
 
 Os padrões ficam em `economia` no `config.json` (`compactar_em: 0` não mexe no limite). O `/clear`
 continua manual: apagar a conversa sem pedido perderia contexto.
@@ -145,8 +145,8 @@ FIM
   tarefa; `parcial` e `bloqueada` a mantêm aberta. Salvar de novo atualiza o mesmo arquivo.
 - Tipos: `correcao`, `funcionalidade`, `pesquisa` (o segundo tópico vira `## O que foi descoberto`)
   e `operacao`.
-- Consulta: `/relatorios listar [--dias 30] [--tipo correcao]`, `/relatorios buscar '<palavras>'` (as
-  aspas protegem apóstrofo e parênteses) e `/relatorios mostrar T-…`, ou os mesmos comandos em `roteador relatorio`.
+- Consulta: `/roteador:relatorios listar [--dias 30] [--tipo correcao]`, `/roteador:relatorios buscar '<palavras>'` (as
+  aspas protegem apóstrofo e parênteses) e `/roteador:relatorios mostrar T-…`, ou os mesmos comandos em `roteador relatorio`.
 - Se a tarefa mudou o repositório e a sessão vai parar sem relatório, ele é pedido uma única vez.
   A comparação é com a pasta do projeto: mudança feita só em outro worktree não aciona o lembrete.
   `"lembrete": false` desliga.
@@ -188,7 +188,7 @@ e confira com `bin/roteador validar`, que avisa quando o projeto está sem regra
 O estado do projeto fica em `.claude/roteador/` (só `config.json` e `regras.md` vão
 para o git) e o da continuidade em `~/.claude/roteador-continuidade/`. Depois de
 `claude plugin update`, rode o `instalar --agendador` de novo: o timer grava o caminho
-resolvido do plugin. Desligar: `/roteador off`.
+resolvido do plugin. Desligar: `/roteador:roteador off`.
 
 Para desenvolver, sem o plugin instalado, aponte a raiz explicitamente com
 `ROTEADOR_PLUGIN=<raiz do repositório>` (o `CLAUDE_PLUGIN_ROOT` do Claude Code tem

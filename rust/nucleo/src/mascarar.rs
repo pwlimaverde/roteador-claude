@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 /// Nome de campo que guarda segredo, com sufixo opcional (`SECRET_ACCESS_KEY`, `password_2`).
 macro_rules! nome_secreto {
     () => {
-        r"[\w-]*(?i-u:api[_-]?key|private[_-]?key|token|secret|segredo|senha|password|passwd|passphrase|[_-]pass)(?:[_-]?(?:access|key|base|value|hash|old|new|prod|dev|test|\d+))*"
+        r"[\w-]*(?i-u:api[_-]?key|private[_-]?key|token|secret|segredo|senha|password|passwd|passphrase|[_-]pass)(?:[_-]?(?:access|key|base|value|hash|old|new|prod|dev|test|id|\d+))*"
     };
 }
 
@@ -19,6 +19,13 @@ macro_rules! entre_aspas {
     };
 }
 
+/// `usuario:senha` de linha de comando, com ou sem aspas.
+macro_rules! credencial {
+    () => {
+        r#"(?:\\?"[^":\n]+:[^"\n]+"?|'[^':\n]+:[^'\n]+'?|[^\s:"']+:(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"']+))"#
+    };
+}
+
 /// Padrão, texto de troca e condição necessária (barata) para o padrão casar.
 ///
 /// Compilar os regexes, com `\w`, `\b` e `\d` Unicode, custa alguns milissegundos por processo,
@@ -26,7 +33,7 @@ macro_rules! entre_aspas {
 /// consequência direta do padrão, então o resultado não muda.
 type Regra = (&'static str, &'static str, fn(&str) -> bool);
 
-const REGRAS: [Regra; 13] = [
+const REGRAS: [Regra; 19] = [
     (
         r"-----BEGIN[\s\S]*?-----END[^-]*-----",
         "<chave-pem>",
@@ -43,7 +50,8 @@ const REGRAS: [Regra; 13] = [
         |t| t.contains("://"),
     ),
     (
-        r"\b(?:sk-|sk_live_|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|glpat-|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{10,}",
+        // Depois de `npm_`, só letras e números: `npm_config_registry` é nome de variável.
+        r"\b(?:(?:sk-|sk_live_|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|glpat-|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{10,}|npm_[A-Za-z0-9]{10,})",
         "<token>",
         |t| {
             [
@@ -59,10 +67,45 @@ const REGRAS: [Regra; 13] = [
                 "xox",
                 "AKIA",
                 "AIza",
+                "npm_",
             ]
             .iter()
             .any(|p| t.contains(p))
         },
+    ),
+    // JWT: `eyJ` é `{"` em base64. As partes podem ter menos de 40 caracteres.
+    (
+        r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?",
+        "<token>",
+        |t| t.contains("eyJ"),
+    ),
+    // `curl -u usuario:X` e o proxy (`-U`), sozinhos ou no fim de um grupo (`-su`). Sem o `curl`
+    // antes, `-u` é outra coisa (`docker run -u 1000:1000`).
+    (
+        concat!(
+            r"(\b[Cc]url\b(?:[^\n]|\\\r?\n)*?\s(?:-[A-Za-z0-9]*?u|--user)(?:\s*=?\s*))",
+            credencial!()
+        ),
+        "${1}<segredo>",
+        |t| contem(t, &["curl"]),
+    ),
+    (
+        concat!(
+            r"(\b[Cc]url\b(?:[^\n]|\\\r?\n)*?\s(?:-[A-Za-z0-9]*?U|--proxy-user)(?:\s*=?\s*))",
+            credencial!()
+        ),
+        "${1}<segredo>",
+        |t| contem(t, &["curl"]),
+    ),
+    // `mysql -pX`, sem espaço (com espaço, o cliente pergunta a senha).
+    (
+        concat!(
+            r"((?i-u:\b(?:mysql|mariadb)[\w-]*)(?:[^\n]|\\\r?\n)*?\s-p)(?:",
+            entre_aspas!(),
+            r"|\S+)"
+        ),
+        "${1}<segredo>",
+        |t| contem(t, &["mysql", "mariadb"]),
     ),
     // Cabeçalho com esquema: cobre a credencial seja qual for o formato.
     (
@@ -70,16 +113,35 @@ const REGRAS: [Regra; 13] = [
         "${1}: ${2} <segredo>",
         |t| contem(t, &["authorization"]),
     ),
-    // Só `chave=valor`/`chave: valor`, com prefixo (`DB_PASSWORD=`) ou em JSON (`"senha": "x y"`): "trocar a senha do usuário" fica intacto.
+    // `chave=valor` e `chave: valor`, com prefixo (`DB_PASSWORD=`) ou em JSON (`"senha": "x y"`):
+    // "trocar a senha do usuário" fica intacto. Valor entre aspas: elas ficam, e o JSON segue válido.
     (
         concat!(
             r"(?i)\b(",
             nome_secreto!(),
-            r#")["'\\]{0,4}\s*[:=]\s*(?:"#,
-            entre_aspas!(),
-            r"[^\s,;&|}\])]*|(?:(?:basic|bearer)\s+)?\S+)"
+            r#"["'\\]{0,4}\s*[:=]\s*)(?:(\\")(?:[^"\\\n]|\\\\(?:\\.|[^\\"\n])|\\[^"\\\n])*(?:\\")?|(")(?:[^"\\\n]|\\.)*"?|(')(?:[^'\\\n]|\\.)*'?)[^\s,;&|}\])]*"#
+        ),
+        "${1}${2}${3}${4}<segredo>${2}${3}${4}",
+        |t| t.contains([':', '=']) && tem_nome_secreto(t),
+    ),
+    // O mesmo, com o valor sem aspas.
+    (
+        concat!(
+            r"(?i)\b(",
+            nome_secreto!(),
+            r#")["'\\]{0,4}\s*[:=]\s*(?:(?:basic|bearer)\s+)?(?:[^\s"'\\]|\\[^\s"])\S*"#
         ),
         "${1}=<segredo>",
+        |t| t.contains([':', '=']) && tem_nome_secreto(t),
+    ),
+    // "senha do admin: X", na mesma linha. O valor pode ser qualquer palavra; `//` é de URL.
+    (
+        concat!(
+            r"(?i)\b((?i-u:senha|password|passwd|passphrase|token|secret|segredo)\s+(?i-u:d[eao]s?|n[ao]s?|em|para|of|for|on|from|to)(?:\s+[\w.@/-]+){1,4}[ \t]*[:=][ \t]*)(?:",
+            entre_aspas!(),
+            r#"|[^\s"'/]\S*|/[^\s/]\S*)"#
+        ),
+        "${1}<segredo>",
         |t| t.contains([':', '=']) && tem_nome_secreto(t),
     ),
     // `--password valor`; um valor começado por `-` é outra opção. O hífen abre a palavra: o de
@@ -179,8 +241,8 @@ fn chave_secreta(chave: &str) -> bool {
         "_pass",
         "authorization",
     ];
-    const SUFIXOS: [&str; 10] = [
-        "access", "key", "base", "value", "hash", "old", "new", "prod", "dev", "test",
+    const SUFIXOS: [&str; 11] = [
+        "access", "key", "base", "value", "hash", "old", "new", "prod", "dev", "test", "id",
     ];
     let c = chave.to_lowercase().replace('-', "_");
     let mut resto = c.as_str();
@@ -276,7 +338,7 @@ mod testes {
     }
 
     /// (texto, segredo fictício que não pode sobrar).
-    const FORMATOS: [(&str, &str); 30] = [
+    const FORMATOS: [(&str, &str); 52] = [
         ("Authorization: Basic dXNlcjpwYXNz", "dXNl"),
         (r#"{"Authorization": "Basic YTpi"}"#, "YTpi"),
         ("curl -H 'authorization: Bearer abc123' x", "abc123"),
@@ -307,9 +369,31 @@ mod testes {
         ("(--token hunter)", "hunter"),
         ("\"--password hunter\"", "hunter"),
         ("cli --token abc --password hunter", "hunter"),
+        ("senha do admin: hunter", "hunter"),
+        ("Senha do banco de dev = hunter", "hunter"),
+        ("a senha do admin: 'duas palavras'", "palavras"),
+        ("password for admin@site: hunter", "hunter"),
+        ("curl -u ana:hunter https://x.y", "hunter"),
+        ("curl -s -uana:hunter https://x.y", "hunter"),
+        ("curl -su ana:hunter https://x.y", "hunter"),
+        ("curl --user=ana:hunter https://x.y", "hunter"),
+        ("curl -u 'ana:duas palavras' https://x.y", "palavras"),
+        ("curl -u ana:\"duas palavras\" https://x.y", "palavras"),
+        ("curl https://x.y \\\n  -u ana:hunter", "hunter"),
+        ("curl -u ana:abc -U eva:hunter https://x.y", "hunter"),
+        (r#"{"cmd": "curl -u \"ana:hunter\" x"}"#, "hunter"),
+        ("mysql -phunter -h x", "hunter"),
+        ("mysql -u root -phunter loja", "hunter"),
+        ("mysqldump -uroot -p'duas palavras' loja", "palavras"),
+        ("api_secret_id: hunter", "hunter"),
+        ("API_TOKEN_ID=hunter", "hunter"),
+        ("npm_AbCdEf0123456789", "AbCd"),
+        ("usa eyJhbGciOi.eyJzdWIiOi.c2VuaGE no header", "c2Vu"),
+        ("senha=\\hunter", "hunter"),
+        ("senha=<hunter", "hunter"),
     ];
 
-    const INTACTOS: [&str; 13] = [
+    const INTACTOS: [&str; 23] = [
         "trocar a senha do usuário",
         "a senha é obrigatória",
         "a senha é obrigatória, e o token é opcional.",
@@ -323,6 +407,16 @@ mod testes {
         "o refresh-token expirou no login",
         "x-api-key ausente no cabeçalho",
         "git merge feature/reset-password main",
+        "trocar a senha do admin",
+        "a senha do usuário:\n- expira em 90 dias",
+        "o token de acesso https://x.y/z",
+        "docker run -u 1000:1000 imagem",
+        "curl -u ana https://x.y",
+        "mysql -u root -p loja",
+        "docker run -p3306:3306 mysql",
+        "npm_config_registry",
+        "user_id: 7",
+        "o mysql parou",
     ];
 
     #[test]
@@ -338,8 +432,27 @@ mod testes {
         // O que vem depois do valor entre aspas continua legível.
         assert_eq!(
             mascarar(r#"{"password":"a b","user":"x"}"#),
-            r#"{"password=<segredo>,"user":"x"}"#
+            r#"{"password":"<segredo>","user":"x"}"#
         );
+        // O comando em volta também.
+        assert_eq!(
+            mascarar("curl -s -u ana:hunter https://x.y"),
+            "curl -s -u <segredo> https://x.y"
+        );
+        assert_eq!(mascarar("mysql -phunter loja"), "mysql -p<segredo> loja");
+    }
+
+    /// Um JSON com segredos em texto continua sendo JSON, também dentro de outro JSON.
+    #[test]
+    fn json_mascarado_continua_valido() {
+        let dentro = r#"{"password": "x y", "api_secret_id": "a\"b", "user": "ana"}"#;
+        let fora = serde_json::json!({ "corpo": dentro }).to_string();
+        for texto in [dentro, fora.as_str()] {
+            let m = mascarar(texto);
+            let v: Result<Value, _> = serde_json::from_str(&m);
+            assert!(v.is_ok(), "{m}");
+            assert!(m.contains("ana") && !m.contains("x y"), "{m}");
+        }
     }
 
     #[test]
@@ -349,11 +462,12 @@ mod testes {
             "secretAccessKey",
             "client-secret-2",
             "db_pass",
+            "api_secret_id",
             "Authorization",
         ] {
             assert!(chave_secreta(k), "{k}");
         }
-        for k in ["max_tokens", "key", "bypass", "user", "", "_1"] {
+        for k in ["max_tokens", "key", "bypass", "user", "user_id", "", "_1"] {
             assert!(!chave_secreta(k), "{k}");
         }
     }
