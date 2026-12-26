@@ -82,10 +82,11 @@ const REGRAS: [Regra; 13] = [
         "${1}=<segredo>",
         |t| t.contains([':', '=']) && tem_nome_secreto(t),
     ),
-    // `--password valor`; um valor começado por `-` é outra opção.
+    // `--password valor`; um valor começado por `-` é outra opção. O hífen abre a palavra: o de
+    // "refresh-token" ou "feature/reset-password" não é de opção.
     (
         concat!(
-            r"(?i)(--?",
+            r"(?i)((?:^|[^\w/.-])--?",
             nome_secreto!(),
             r"|--pass)(?:\s+|=)(?:",
             entre_aspas!(),
@@ -275,7 +276,7 @@ mod testes {
     }
 
     /// (texto, segredo fictício que não pode sobrar).
-    const FORMATOS: [(&str, &str); 27] = [
+    const FORMATOS: [(&str, &str); 30] = [
         ("Authorization: Basic dXNlcjpwYXNz", "dXNl"),
         (r#"{"Authorization": "Basic YTpi"}"#, "YTpi"),
         ("curl -H 'authorization: Bearer abc123' x", "abc123"),
@@ -303,9 +304,12 @@ mod testes {
         ("token: \"sem fim da aspa", "aspa"),
         ("token: Bearer hunter", "hunter"),
         ("senha=\"ab\"cdef", "cdef"),
+        ("(--token hunter)", "hunter"),
+        ("\"--password hunter\"", "hunter"),
+        ("cli --token abc --password hunter", "hunter"),
     ];
 
-    const INTACTOS: [&str; 10] = [
+    const INTACTOS: [&str; 13] = [
         "trocar a senha do usuário",
         "a senha é obrigatória",
         "a senha é obrigatória, e o token é opcional.",
@@ -316,6 +320,9 @@ mod testes {
         "basic functionality for TypeScript",
         "cli --token --verbose",
         "o token expira; a sessão é renovada",
+        "o refresh-token expirou no login",
+        "x-api-key ausente no cabeçalho",
+        "git merge feature/reset-password main",
     ];
 
     #[test]
