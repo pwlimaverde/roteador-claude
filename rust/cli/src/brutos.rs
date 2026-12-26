@@ -20,18 +20,15 @@ const LIMITE: usize = 200_000;
 pub enum Origem {
     /// `SubagentHandback`: é o relatório entregue.
     Entrega,
-    /// Última mensagem do `SubagentStop`: só vale sem entrega.
-    Parada,
+    /// Última mensagem do `SubagentStop`: só vale sem entrega na mesma execução. `repetida`
+    /// (`stop_hook_active`) é outra parada da mesma execução.
+    Parada { repetida: bool },
 }
 
-impl Origem {
-    fn cabecalho(self) -> &'static str {
-        match self {
-            Origem::Entrega => "<!-- roteador: entrega -->\n",
-            Origem::Parada => "<!-- roteador: parada -->\n",
-        }
-    }
-}
+const ENTREGA: &str = "<!-- roteador: entrega -->\n";
+/// A execução que entregou já parou; a próxima parada é de uma continuação (SendMessage).
+const ENCERRADA: &str = "<!-- roteador: entrega encerrada -->\n";
+const PARADA: &str = "<!-- roteador: parada -->\n";
 
 pub struct Bruto {
     pub texto: String,
@@ -58,9 +55,9 @@ fn arquivo(c: &Caminhos, agent_id: &str) -> Option<PathBuf> {
 pub fn ler(c: &Caminhos, agent_id: &str) -> Option<Bruto> {
     let arq = arquivo(c, agent_id)?;
     let conteudo = fs::read_to_string(&arq).ok()?;
-    let texto = [Origem::Entrega, Origem::Parada]
+    let texto = [ENTREGA, ENCERRADA, PARADA]
         .iter()
-        .find_map(|o| conteudo.strip_prefix(o.cabecalho()))
+        .find_map(|c| conteudo.strip_prefix(c))
         .unwrap_or(&conteudo);
     Some(Bruto {
         texto: texto.trim_end().to_string(),
@@ -68,18 +65,26 @@ pub fn ler(c: &Caminhos, agent_id: &str) -> Option<Bruto> {
     })
 }
 
-/// Guarda o texto mascarado. A última mensagem não substitui um relatório já entregue.
+/// Guarda o texto mascarado. A última mensagem não substitui o relatório entregue na mesma
+/// execução; numa continuação do subagente, vale o texto novo.
 pub fn guardar(c: &Caminhos, agent_id: &str, texto: &str, origem: Origem) -> io::Result<()> {
     let arq = arquivo(c, agent_id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "agent_id inválido"))?;
-    if texto.trim().is_empty() {
+    let vazio = texto.trim().is_empty();
+    if vazio && origem == Origem::Entrega {
         return Ok(());
     }
     let _trava = travar(&pasta(c).join(".lock"), Duration::from_secs(2))?;
-    let entregue =
-        || fs::read_to_string(&arq).is_ok_and(|t| t.starts_with(Origem::Entrega.cabecalho()));
-    if origem == Origem::Parada && entregue() {
-        return Ok(());
+    let atual = fs::read_to_string(&arq).unwrap_or_default();
+    let mut cabecalho = ENTREGA;
+    if let Origem::Parada { repetida } = origem {
+        if let Some(corpo) = atual.strip_prefix(ENTREGA) {
+            return gravar_texto(&arq, &format!("{ENCERRADA}{corpo}"));
+        }
+        if vazio || (repetida && atual.starts_with(ENCERRADA)) {
+            return Ok(());
+        }
+        cabecalho = PARADA;
     }
     let mascarado = mascarar(texto);
     let corpo = fatiar(&mascarado, LIMITE);
@@ -88,5 +93,10 @@ pub fn guardar(c: &Caminhos, agent_id: &str, texto: &str, origem: Origem) -> io:
     } else {
         ""
     };
-    gravar_texto(&arq, &format!("{}{corpo}{cortado}\n", origem.cabecalho()))
+    let novo = format!("{corpo}{cortado}\n");
+    // Ordem vista no Claude Code 2.1.358: a parada vem antes da entrega e já traz o mesmo texto.
+    if origem == Origem::Entrega && atual.strip_prefix(PARADA) == Some(novo.as_str()) {
+        cabecalho = ENCERRADA;
+    }
+    gravar_texto(&arq, &format!("{cabecalho}{novo}"))
 }

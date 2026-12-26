@@ -1190,14 +1190,19 @@ impl<'a> Continuidade<'a> {
             return;
         }
         let texto = texto.as_str().unwrap_or("");
-        if let Err(e) = brutos::guardar(self.c, agent_id, texto, origem) {
-            self.registrar_log(
-                "erro_relatorio_subagente",
-                &[
-                    ("agent_id", json!(agent_id)),
-                    ("erro", json!(crate::armazem::nome_do_erro(&e))),
-                ],
-            );
+        // O gancho roda em todos os projetos: sem o roteador, ou desligado, nada é escrito.
+        let ligado = roteador::carregar_config(self.c)
+            .is_ok_and(|cfg| roteador::ler_modo(self.c, &cfg) != "off");
+        if ligado {
+            if let Err(e) = brutos::guardar(self.c, agent_id, texto, origem) {
+                self.registrar_log(
+                    "erro_relatorio_subagente",
+                    &[
+                        ("agent_id", json!(agent_id)),
+                        ("erro", json!(crate::armazem::nome_do_erro(&e))),
+                    ],
+                );
+            }
         }
         let sid = s.get("sid").and_then(Value::as_str);
         // Sem tarefa conhecida, o texto fica guardado e o `PostToolUse` do `Agent` o liga depois.
@@ -1571,7 +1576,9 @@ impl<'a> Continuidade<'a> {
                 s,
                 campo(entrada, "agent_id"),
                 campo(entrada, "last_assistant_message"),
-                Origem::Parada,
+                Origem::Parada {
+                    repetida: verdadeiro(campo(entrada, "stop_hook_active")),
+                },
             ),
             "Notification"
                 if campo(entrada, "notification_type").as_str()

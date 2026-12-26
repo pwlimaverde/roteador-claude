@@ -109,6 +109,48 @@ fn guarda_o_texto_inteiro_mascarado_e_privado() {
     }
 }
 
+/// Continuado com SendMessage, o mesmo subagente termina de novo: vale o texto da última execução.
+#[test]
+fn continuacao_substitui_a_entrega_anterior() {
+    let p = projeto();
+    pre(&p);
+    post(&p, ID);
+    entregar(&p, ID, "primeira entrega");
+    parar(&p, ID, "");
+    // Outra parada da mesma execução (um gancho pediu para seguir) não vale como continuação.
+    p.evento(
+        "SubagentStop",
+        json!({"agent_id": ID, "last_assistant_message": "tchau", "stop_hook_active": true}),
+    );
+    assert_eq!(subagentes(&p)[0]["resumo"], "primeira entrega");
+    parar(&p, ID, "segunda execução");
+    assert_eq!(subagentes(&p)[0]["resumo"], "segunda execução");
+    assert!(bruto(&p, ID).contains("segunda execução"));
+    entregar(&p, ID, "terceira entrega");
+    parar(&p, ID, "tchau");
+    assert_eq!(subagentes(&p)[0]["resumo"], "terceira entrega");
+    // Ordem real do Claude Code 2.1.358: a parada vem antes, com o texto da entrega.
+    parar(&p, ID, "quarta entrega");
+    entregar(&p, ID, "quarta entrega");
+    assert_eq!(subagentes(&p)[0]["resumo"], "quarta entrega");
+    parar(&p, ID, "quinta, sem entrega");
+    assert_eq!(subagentes(&p)[0]["resumo"], "quinta, sem entrega");
+}
+
+/// O plugin vale em todos os projetos: sem o roteador instalado, ou desligado, nada é escrito.
+#[test]
+fn projeto_sem_roteador_nao_recebe_arquivos() {
+    let p = Projeto::novo();
+    fs::write(p.estado().join("modo"), "off").unwrap();
+    entregar(&p, ID, "texto");
+    parar(&p, ID, "texto");
+    assert!(!p.estado().join("relatorios").exists());
+    fs::remove_dir_all(p.raiz().join(".claude")).unwrap();
+    entregar(&p, ID, "texto");
+    parar(&p, ID, "texto");
+    assert!(!p.raiz().join(".claude").exists());
+}
+
 #[test]
 fn id_que_nao_serve_de_nome_e_recusado() {
     let p = projeto();
