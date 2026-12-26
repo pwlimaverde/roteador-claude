@@ -433,7 +433,9 @@ pub enum Destino {
     Apagar,
 }
 
-/// Aplica a retenção às tarefas do índice, sob a trava (sem espera). Os contadores ficam.
+/// Aplica a retenção às tarefas do índice, sob a trava (sem espera). Os contadores ficam. Uma
+/// tarefa que não dá para gravar ou apagar fica para a próxima vez, sem deter as outras: o índice
+/// precisa ser gravado com o que já mudou.
 pub fn limpar(pasta: &Path, decidir: impl Fn(&str, &Value) -> Destino) -> io::Result<()> {
     if !pasta.join("indice.json").is_file() {
         return Ok(());
@@ -464,10 +466,14 @@ pub fn limpar(pasta: &Path, decidir: impl Fn(&str, &Value) -> Destino) -> io::Re
                     // O prazo para apagar conta daqui.
                     t.insert("atualizada_em".into(), json!(escrever_iso(agora())));
                 }
-                gravar(pasta, &mut indice, &tarefa)?;
+                if gravar(pasta, &mut indice, &tarefa).is_err() {
+                    continue;
+                }
             }
             Destino::Apagar => {
-                std::fs::remove_file(&arq)?;
+                if std::fs::remove_file(&arq).is_err() {
+                    continue;
+                }
                 if let Some(t) = indice.get_mut("tarefas").and_then(Value::as_object_mut) {
                     t.shift_remove(&id);
                 }
