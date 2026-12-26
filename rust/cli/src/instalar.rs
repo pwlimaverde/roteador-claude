@@ -595,8 +595,10 @@ pub fn trocar_binario_do_agendador(lancador: &Path) -> Vec<String> {
         let utf16 = bytes.starts_with(&[0xFF, 0xFE]);
         let texto = if utf16 {
             let pares: Vec<u16> = bytes[2..]
-                .chunks_exact(2)
-                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes(*p))
                 .collect();
             String::from_utf16_lossy(&pares)
         } else {

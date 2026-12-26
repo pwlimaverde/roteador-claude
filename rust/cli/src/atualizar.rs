@@ -983,6 +983,7 @@ pub fn como_lancador() -> Option<i32> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 #[path = "../tests/apoio/releases.rs"]
 mod releases;
 
