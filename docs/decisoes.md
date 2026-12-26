@@ -100,3 +100,4 @@ omisso ou deixou de valer com a extração para repositório próprio.
 | D86 | 0.10 | A retomada limpa não vale com subagente pela metade | Ele só continua pela conversa que o abriu |
 | D87 | 0.10 | Fora: F3 (filtro por comando), F5 (índice do projeto) e F12 (escolha de esforço) | O relatório os condiciona a queda no custo total, e `gastos` acaba de nascer. F3 deixou a sessão 7,6% mais cara em teste de terceiros; F5 pede teste no monorepo; F12 exige módulo JavaScript |
 | D88 | 0.10 | Fora: F18 (fila de tarefas), F20 (detector de repetição) e F21 (regras na edição) | F18 aumenta o consumo; a saída repetida é 0,1% nesta máquina; F21 envia trechos do código à TypeSafe |
+| D89 | 0.10 | Release com `opt-level = "s"`, no lugar de 3 | O binário Linux passou do teto de 6 MB (6.334.600 bytes); o tempo do gancho é partida de processo e rede, e o CI mede os dois |

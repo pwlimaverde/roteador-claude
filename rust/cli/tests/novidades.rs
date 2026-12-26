@@ -45,9 +45,11 @@ fn iniciar(p: &Projeto) {
 
 /// Transcrição com uma resposta da sessão `s1`, no lugar em que o Claude Code grava.
 fn transcricao(p: &Projeto, tokens: u64, skill: Option<&str>) -> PathBuf {
-    let raiz: String = p
-        .raiz()
+    // Caminho real: no Windows, a pasta temporária pode vir com o nome curto (`RUNNER~1`).
+    let real = p.raiz().canonicalize().unwrap();
+    let raiz: String = real
         .to_string_lossy()
+        .trim_start_matches(r"\\?\")
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
