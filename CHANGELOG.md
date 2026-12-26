@@ -3,7 +3,28 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
-## [Não publicado]
+## [0.10.0] — não publicada
+
+### Acrescentado
+- `roteador mapa <arquivo>`: declarações de um arquivo Rust, Python, Dart, TypeScript ou JavaScript, com
+  as linhas, para ler só o trecho que importa.
+- `roteador gastos`: consumo por modelo, tarefa e agente, a partir das transcrições (`--json`).
+- `roteador porque <skill>`: por que ela foi ou não indicada na última mensagem.
+- `roteador catalogo enxugar`: propõe `skillOverrides` para as skills sem uso. Só propõe.
+- Modo `sombra`: decide e registra, sem mostrar nada à sessão. `roteador avaliar --sombra` compara com
+  o que ela usou.
+- Reserva por palavras: sem resposta do classificador, a skill é escolhida pelas palavras da
+  mensagem, só com folga clara (`classificador.reserva`).
+- Pausa pela cota: a 90% da janela de 5 horas ou de 7 dias, a sessão é avisada para salvar o ponto e
+  parar; o verificador a retoma após a reabertura (`pausa_cota_pct`). Depende da linha de status.
+- Retomada em conversa limpa: pausa longa em conversa grande recomeça pelo ponto salvo, sem reler o
+  histórico (`retomada_limpa`).
+- Sugestão de sessão nova quando o assunto muda em conversa grande, uma vez por sessão
+  (`economia.sessao_nova_acima_de`).
+- No modo `on`: limites para subagentes e saída de comandos, conferência do pedido, modelo fixado e
+  contagem de chamadas no despacho.
+
+## [0.9.0] — não publicada
 
 ### Acrescentado
 - `roteador atualizar`: atualização automática, uma vez por dia. Procura a release nova, confere a

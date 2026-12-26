@@ -14,6 +14,7 @@ mod classificador;
 mod compactador;
 mod consultas;
 mod continuidade;
+mod cota;
 mod descoberta;
 mod despacho;
 mod economia;
@@ -23,6 +24,7 @@ mod instalar;
 mod pausa;
 mod relatorio;
 mod relogio;
+mod reserva;
 mod retencao;
 mod roteador;
 mod segredos;
@@ -71,7 +73,7 @@ enum Comando {
         #[command(subcommand)]
         acao: Option<AcaoRelatorio>,
     },
-    /// Modo do roteador (on | skills | off), o estado atual ou os controles de economia:
+    /// Modo do roteador (on | skills | sombra | off), o estado atual ou os controles de economia:
     /// `compactar <tokens|auto>`, `compactador <jev|claude>` e `direto <tokens|on|off>`.
     Modo {
         acao: Option<String>,
@@ -695,7 +697,9 @@ fn executar(cli: Cli) -> i32 {
         }
         Comando::StatusLinha => {
             let c = caminhos::resolver();
-            println!("{}", status::status_linha(&c, &ler_stdin_json()));
+            let entrada = ler_stdin_json();
+            println!("{}", status::status_linha(&c, &entrada));
+            cota::guardar(&c, &entrada);
             0
         }
         Comando::Mascarar => {

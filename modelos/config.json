@@ -6,7 +6,8 @@
     "url": "https://api.typesafe.ai/v1/systemone",
     "modelo_env": "ROTEADOR_JEV_MODELO",
     "timeout_s": 4.0,
-    "chave_env": "TYPESAFE_API_KEY"
+    "chave_env": "TYPESAFE_API_KEY",
+    "reserva": true
   },
   "projeto": "<descrição curta do projeto para o classificador: stack, domínio e onde fica o quê>",
   "niveis": {
@@ -60,7 +61,8 @@
     "compactar_subagentes_em": 200000,
     "saida_de_comando_max": 12000,
     "compactador": "jev",
-    "direto_ate_tokens": 100000
+    "direto_ate_tokens": 100000,
+    "sessao_nova_acima_de": 100000
   },
   "relatorios": {
     "pasta": null,

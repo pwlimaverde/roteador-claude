@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 /// Dispara uns 33 mil tokens antes: perto de 97 mil, abaixo da faixa cara do Haiku (100 mil).
 const COMPACTAR_PADRAO: u64 = 130_000;
 const DIRETO_PADRAO: u64 = 100_000;
+/// `economia.sessao_nova_acima_de`: acima disto, um assunto novo rende a sugestão de outra sessão.
+const SESSAO_NOVA_PADRAO: u64 = 100_000;
 /// Abaixo disso nem a abertura da sessão cabe; pega também `80` escrito no lugar de `80k`.
 const DIRETO_MINIMO: u64 = 10_000;
 const MODELO_PADRAO: &str = "claude-haiku-5-5";
@@ -292,6 +294,15 @@ fn teto_da_config(config: &Value) -> u64 {
         .unwrap_or(DIRETO_PADRAO)
 }
 
+/// Tamanho da conversa a partir do qual um assunto novo rende a sugestão de outra sessão; 0 desliga.
+pub fn conversa_grande(config: &Value, entrada: &Value) -> Option<u64> {
+    let teto = da_config(config, "sessao_nova_acima_de")
+        .as_u64()
+        .unwrap_or(SESSAO_NOVA_PADRAO);
+    let (_, tokens) = uso(Path::new(campo(entrada, "transcript_path").as_str()?))?;
+    (teto > 0 && tokens > teto).then_some(tokens)
+}
+
 /// Teto da sessão para responder direto; 0 desliga. O `/roteador:roteador direto` vale sobre a config.
 fn teto_direto(c: &Caminhos, config: &Value) -> u64 {
     ler_json(&c.estado.join(ARQUIVO))
@@ -434,7 +445,9 @@ pub fn vale_direto(
 pub fn instrucoes_do_resumo(c: &Caminhos, config: &Value, entrada: &Value) -> String {
     let sid = campo(entrada, "session_id").as_str().unwrap_or("");
     // Com `agent_id`, quem compacta é um subagente: a lista de tarefas não é dele.
-    if status::ler_modo(c, config) == "off" || !campo(entrada, "agent_id").is_null() {
+    if matches!(status::ler_modo(c, config).as_str(), "off" | "sombra")
+        || !campo(entrada, "agent_id").is_null()
+    {
         return String::new();
     }
     let mut linhas = vec![
