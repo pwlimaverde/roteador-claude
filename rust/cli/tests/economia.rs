@@ -35,6 +35,10 @@ impl Casa {
             .env("HOME", self.0 .0.join("home"))
             .env("CLAUDE_CONFIG_DIR", self.0 .0.join("usuario"))
             .env("CLAUDE_PROJECT_DIR", self.projeto())
+            .env(
+                "CLAUDE_PLUGIN_ROOT",
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            )
             .env("ROTEADOR_CONTINUIDADE_DIR", self.0 .0.join("continuidade"))
             .env("TYPESAFE_API_KEY", "chave-de-teste")
             .env("ROTEADOR_CLASSIFICADOR", "gravado")
@@ -102,6 +106,27 @@ fn ligar_aplica_o_limite_sem_perder_ajustes() {
     assert_eq!(c.janela(), 200_000);
     assert_eq!(c.rodar(&["modo", "compactar", "50k"], "").0, 1);
     assert_eq!(c.janela(), 200_000);
+}
+
+#[test]
+fn ligar_aplica_os_limites_gerais_sem_trocar_os_da_pessoa() {
+    let c = Casa::novo();
+    fs::write(c.ajustes(), r#"{"bashOutputMaxChars": 50000}"#).unwrap();
+    c.rodar(&["modo", "on"], "");
+    let v: Value = serde_json::from_str(&fs::read_to_string(c.ajustes()).unwrap()).unwrap();
+    assert_eq!(v["autoCompactWindow"], 200_000);
+    assert_eq!(v["bashOutputMaxChars"], 50_000);
+}
+
+#[test]
+fn instalar_grava_os_limites_gerais() {
+    let c = Casa::novo();
+    let projeto = c.projeto().display().to_string();
+    let (codigo, saida) = c.rodar(&["instalar", "--projeto", &projeto], "");
+    assert_eq!(codigo, 0, "{saida}");
+    let v: Value = serde_json::from_str(&fs::read_to_string(c.ajustes()).unwrap()).unwrap();
+    assert_eq!(v["autoCompactWindow"], 200_000);
+    assert_eq!(v["bashOutputMaxChars"], 12_000);
 }
 
 #[test]

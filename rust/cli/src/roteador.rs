@@ -509,7 +509,7 @@ pub fn ler_sessao(c: &Caminhos, sid: Option<&str>) -> Option<Value> {
 }
 
 /// Lê, aplica `mudar` e grava a sessão sob a trava. Erro de E/S é ignorado.
-fn atualizar_sessao<F>(c: &Caminhos, sid: Option<&str>, mudar: F)
+pub fn atualizar_sessao<F>(c: &Caminhos, sid: Option<&str>, mudar: F)
 where
     F: FnOnce(&mut Map<String, Value>),
 {

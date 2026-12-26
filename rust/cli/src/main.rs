@@ -14,6 +14,7 @@ mod classificador;
 mod compactador;
 mod continuidade;
 mod descoberta;
+mod despacho;
 mod economia;
 mod execucao;
 mod instalar;
@@ -503,6 +504,16 @@ fn comando_hook() -> i32 {
         let saida_r = roteador::gancho(&c, &entrada, inicio());
         let (_, saida_c, _) = continuidade::Continuidade::nova(&c).gancho(&entrada);
         (0, juntar_saidas(&[saida_r, saida_c]), None)
+    } else if evento == "PreToolUse" {
+        let (saida_d, devolvido) = roteador::carregar_config(&c)
+            .map(|cfg| despacho::antes(&c, &cfg, &entrada))
+            .unwrap_or((None, false));
+        if devolvido {
+            (0, saida_d, None)
+        } else {
+            let (codigo, saida_c, aviso) = continuidade::Continuidade::nova(&c).gancho(&entrada);
+            (codigo, juntar_saidas(&[saida_d, saida_c]), aviso)
+        }
     } else {
         continuidade::Continuidade::nova(&c).gancho(&entrada)
     };

@@ -49,9 +49,16 @@
   },
   "janela_tarefa_anterior_min": 120,
   "log_max_bytes": 5242880,
+  "subagentes": {
+    "avisar_apos": 12,
+    "fixar_modelo": true,
+    "conferir_pedido": true
+  },
   "economia": {
     "modelo_coordenador": "claude-haiku-5-5",
     "compactar_em": 130000,
+    "compactar_subagentes_em": 200000,
+    "saida_de_comando_max": 12000,
     "compactador": "jev",
     "direto_ate_tokens": 100000
   },
