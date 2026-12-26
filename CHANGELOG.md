@@ -3,6 +3,35 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
+## [Não lançado]
+
+### Acrescentado
+- Relatórios de tarefa: `roteador relatorio salvar|listar|buscar|mostrar` e `/relatorios`. Um arquivo
+  curto por tarefa, com tópicos fixos, segredos mascarados e índice; `concluida` fecha a tarefa.
+- Lembrete no `Stop`: se a tarefa mudou o repositório e não tem relatório, ele é pedido uma vez
+  (`relatorios.lembrete`).
+- Texto integral dos subagentes em `relatorios/brutos/`, inclusive o entregue por `SubagentHandback`.
+- Aviso no início da sessão quando o motor e o plugin estão em versões diferentes.
+- Pausa de 5 minutos do classificador após 3 falhas seguidas de rede ou do serviço.
+- `classificador.exemplos`: exemplos do projeto na pergunta de nível.
+- Retenção diária de tarefas, sessões e textos de subagentes (`retencao`).
+- `roteador catalogo` e `decisoes.jsonl` mostram o que foi cortado pelo limite do classificador.
+
+### Corrigido
+- Máscara: `Authorization: Basic`, chaves do GitLab e do Google, nomes com sufixo
+  (`AWS_SECRET_ACCESS_KEY`), `--password valor`, "a senha é valor" e valores entre aspas com espaços.
+  As descrições da biblioteca também são mascaradas.
+- Com o classificador fora, `#profundo` e a decisão da tarefa valem; antes, tudo caía para `rotina`.
+- O relatório do subagente não se perde quando ele termina antes de ser ligado à tarefa.
+- Depois de compactar ou de `/clear`, a instrução completa da skill volta a ser enviada.
+- Limite que reabre dias depois (semanal) não é mais abandonado: `teto_horas` conta da reabertura.
+- `quota_auto_resume_stale` e `quota_auto_resume_disabled` reagendam o verificador.
+
+### Alterado
+- O pedido ao subagente passa a exigir um relatório curto; entregável em texto continua inteiro.
+- Exemplos da pergunta de nível sem tecnologia de um projeto específico.
+- Lista de skills da sessão guardada em um arquivo por sessão (`catalogo_sessao/`).
+
 ## [0.7.0] — 2026-12-26
 
 ### Acrescentado
