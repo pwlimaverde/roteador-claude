@@ -794,6 +794,27 @@ impl<'a> Continuidade<'a> {
         vivos
     }
 
+    /// Ainda cabe um despertar nesta hora? O teto vale para relatórios e recados juntos.
+    pub(crate) fn vaga_de_despertar(
+        &self,
+        cfg: &Map<String, Value>,
+        s: &mut Map<String, Value>,
+        sid: &str,
+    ) -> bool {
+        let momento = agora();
+        let recentes = lista_mut(s, "despertares");
+        recentes.retain(|d| momento - de_iso(d).unwrap_or(momento) < 3600);
+        let n = recentes.len();
+        if (n as f64) < num(cfg, "max_despertares_hora") {
+            return true;
+        }
+        self.registrar_log(
+            "despertar_suprimido",
+            &[("sessao", curto(&json!(sid))), ("na_ultima_hora", json!(n))],
+        );
+        false
+    }
+
     fn texto_despertar(
         &self,
         estado: &mut Map<String, Value>,
@@ -828,24 +849,7 @@ impl<'a> Continuidade<'a> {
             );
             return String::new();
         }
-        let momento = agora();
-        let recentes: Vec<Value> = s
-            .get("despertares")
-            .and_then(Value::as_array)
-            .map(|l| {
-                l.iter()
-                    .filter(|d| momento - de_iso(d).unwrap_or(momento) < 3600)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        if recentes.len() as f64 >= num(cfg, "max_despertares_hora") {
-            let n = recentes.len();
-            s.insert("despertares".into(), Value::Array(recentes));
-            self.registrar_log(
-                "despertar_suprimido",
-                &[("sessao", curto(&json!(sid))), ("na_ultima_hora", json!(n))],
-            );
+        if !self.vaga_de_despertar(cfg, s, &sid) {
             return String::new();
         }
         let (blocos, retirados) = self.retirar_relatorios(
@@ -863,9 +867,7 @@ impl<'a> Continuidade<'a> {
                 m.insert("despertares".into(), json!(n + 1));
             }
         }
-        let mut lista = recentes;
-        lista.push(agora_iso());
-        s.insert("despertares".into(), Value::Array(lista));
+        lista_mut(s, "despertares").push(agora_iso());
         s.insert("despertar_ids".into(), Value::Array(ids.clone()));
         s.insert("situacao".into(), json!("acordada"));
         s.insert("despertar_em".into(), agora_iso());
@@ -1440,6 +1442,7 @@ impl<'a> Continuidade<'a> {
                     s.insert("primeira_deteccao".into(), Value::Null);
                     s.shift_remove("ultimo_reset");
                     s.shift_remove("despertar_em");
+                    s.shift_remove("continuacao_em");
                     // "ok", "continue", "sim": não apagam o pedido que descreve a tarefa.
                     if tamanho(strip(prompt)) >= 20
                         || !verdadeiro(s.get("pedido").unwrap_or(&Value::Null))
@@ -1451,15 +1454,17 @@ impl<'a> Continuidade<'a> {
                 if origem.is_none() {
                     contexto = juntar(&[
                         &self.para_a_original(estado, cfg, sid, s, 0),
-                        &self.entregar_recados(estado, s, sid, false),
+                        &self.entregar_recados(estado, cfg, s, sid, false),
                     ]);
                 }
             }
             "SessionStart" => {
                 if campo(entrada, "source").as_str() == Some("resume")
                     && origem.is_none()
-                    && s.get("situacao").and_then(Value::as_str) == Some("limite")
+                    && (s.get("situacao").and_then(Value::as_str) == Some("limite")
+                        || s.contains_key("continuacao_em"))
                 {
+                    s.shift_remove("continuacao_em");
                     // O usuário retomou a sessão à mão: ele assume, o agendador não mexe.
                     s.insert("situacao".into(), json!("assumida"));
                     lista_mut(s, "historico")
@@ -1508,7 +1513,12 @@ impl<'a> Continuidade<'a> {
                     s.shift_remove("despertar_em");
                 }
                 // Com o pedido de relatório, a sessão segue trabalhando.
+                if contexto.is_empty() {
+                    s.shift_remove("continuacao_em");
+                }
+                // Quem conclui a retomada em fork é o trabalhador, não um turno da original.
                 if contexto.is_empty()
+                    && !retomada_em_fork(s)
                     && matches!(
                         s.get("situacao").and_then(Value::as_str),
                         Some("em_andamento" | "retomando" | "acordada")
@@ -1546,7 +1556,11 @@ impl<'a> Continuidade<'a> {
                     .get("erros_retomaveis")
                     .and_then(Value::as_array)
                     .is_some_and(|l| l.contains(&erro));
-                if acordada || despertar_recente(s) {
+                s.shift_remove("continuacao_em");
+                if retomada_em_fork(s) {
+                    // Falhou só o turno do aviso; o trabalhador responde pela tarefa.
+                    devolver(self, estado);
+                } else if acordada || despertar_recente(s) {
                     // Só havia um relatório a mostrar: não há tarefa a retomar.
                     self.devolver_relatorios(estado, s, cfg, &erro);
                     devolver(self, estado);
@@ -1571,7 +1585,7 @@ impl<'a> Continuidade<'a> {
                         let alterado = campo(entrada, "file_path").as_str().unwrap_or("");
                         let nome = Path::new(alterado).file_name();
                         if nome.is_some() && nome == arq.file_name() {
-                            contexto = self.entregar_recados(estado, s, sid, true);
+                            contexto = self.entregar_recados(estado, cfg, s, sid, true);
                             // O texto do relatório manda não executar nada: não vai junto.
                             if contexto.is_empty() {
                                 contexto = self.texto_despertar(estado, cfg, s);
@@ -1725,6 +1739,12 @@ pub fn juntar(partes: &[&str]) -> String {
         .copied()
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A tarefa está com o trabalhador de uma retomada em fork; esta é a sessão original.
+fn retomada_em_fork(s: &Map<String, Value>) -> bool {
+    s.get("situacao").and_then(Value::as_str) == Some("retomando")
+        && verdadeiro(s.get("retomada_fork").unwrap_or(&Value::Null))
 }
 
 fn despertar_recente(s: &Map<String, Value>) -> bool {

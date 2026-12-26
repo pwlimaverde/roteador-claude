@@ -558,12 +558,13 @@ impl<'a> Verificador<'a> {
                     vencidas.push(sid.clone());
                 }
             }
+            vencidas.extend(cont.continuacoes_perdidas(estado));
             let sinais = if seco {
                 Vec::new()
             } else {
                 cont.acompanhar(estado, cfg);
                 let mut destinos = self.sessoes_a_sinalizar(cont, estado, cfg);
-                destinos.extend(cont.destinos_de_recados(estado));
+                destinos.extend(cont.destinos_de_recados(estado, cfg));
                 destinos.sort();
                 destinos.dedup();
                 destinos
@@ -1409,6 +1410,7 @@ impl<'a> Verificador<'a> {
         s.insert("tentativas".into(), tentativas.clone());
         s.insert("retomada_iniciada_em".into(), agora_iso());
         s.insert("retomada_pid".into(), json!(std::process::id()));
+        s.insert("retomada_fork".into(), json!(fork));
         lista_mut(&mut s, "historico")
             .push(json!({"em": agora_iso(), "evento": "retomando", "fork": fork}));
         let aviso = format!(
@@ -1492,7 +1494,7 @@ impl<'a> Verificador<'a> {
         let mut cont = self.cont();
         let preparo = cont.com_estado(!seco, |cont, estado| {
             let preparo = self.preparar(cont, estado, sid, cfg, seco);
-            Ok((preparo, cont.destinos_de_recados(estado)))
+            Ok((preparo, cont.destinos_de_recados(estado, cfg)))
         })?;
         let (preparo, destinos) = preparo;
         // Aviso de início ou pedido de continuação: a sessão original sabe na hora.

@@ -18,6 +18,9 @@ plano 49 (uma por fase entregue).
   parcial. Quando o limite reabre, ela recebe o recado para continuá-lo com SendMessage.
 - Com a sessão original aberta, a retomada a acorda para continuar com os próprios subagentes. O fork
   só sai se ela não responder em 10 min, e o início dele é avisado na hora.
+- O turno do aviso de início não encerra mais a retomada em fork: quem a conclui é o trabalhador dela.
+- Sessão que morre ao continuar o pedido volta a ser retomada.
+- Recados respeitam `max_despertares_hora`, junto com os relatórios, e são conferidos na entrega.
 - O relatório da retomada não fica mais parado enquanto a sessão tem subagente em segundo plano.
 
 ## [0.8.1] — 2026-12-26

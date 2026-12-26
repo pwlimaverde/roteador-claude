@@ -123,9 +123,13 @@ impl Cena {
     }
 
     fn lancar(&self, prompt: &str) -> String {
+        self.lancar_como("", prompt)
+    }
+
+    fn lancar_como(&self, chamada: &str, prompt: &str) -> String {
         self.evento(
             "PreToolUse",
-            json!({"tool_name": "Agent",
+            json!({"tool_name": "Agent", "tool_use_id": chamada,
                    "tool_input": {"subagent_type": "rust-implementador", "prompt": prompt}}),
         )
         .1
@@ -345,6 +349,184 @@ fn relatorio_da_retomada_chega_com_subagente_em_segundo_plano() {
     fs::write(c.p.base().join("continuidade/estado.json"), v.to_string()).unwrap();
     c.verificar();
     assert!(c.acordar().contains("entrega do fork"));
+}
+
+/// Retomada em fork em curso, com o trabalhador `pid`.
+fn em_retomada(c: &Cena, pid: u32) {
+    c.evento("StopFailure", json!({"error": "rate_limit"}));
+    c.mudar(|s| {
+        s["situacao"] = json!("retomando");
+        s["retomada_fork"] = json!(true);
+        s["retomada_pid"] = json!(pid);
+        s["retomada_iniciada_em"] = json!(iso(agora() - 120));
+        s["limite"]["chamada_em"] = json!(iso(agora() - 900));
+    });
+}
+
+/// PID de um processo que já terminou.
+fn pid_morto() -> u32 {
+    let mut filho = std::process::Command::new(env!("CARGO_BIN_EXE_roteador"))
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    filho.wait().unwrap();
+    filho.id()
+}
+
+#[test]
+fn turno_do_aviso_nao_conclui_a_retomada_em_fork() {
+    for (evento, dados) in [
+        ("Stop", json!({})),
+        ("StopFailure", json!({"error": "rate_limit"})),
+        ("StopFailure", json!({"error": "invalid_request"})),
+    ] {
+        let c = Cena::nova();
+        em_retomada(&c, std::process::id());
+        c.evento(evento, dados);
+        assert_eq!(c.estado()["sessoes"]["s1"]["situacao"], "retomando");
+        // Com o trabalhador vivo, nada é relançado; morto, a retomada sai de novo.
+        assert!(!c.verificar().contains("retomar"));
+        c.mudar(|s| s["retomada_pid"] = json!(pid_morto()));
+        assert!(c.verificar().contains("retomar (fork)"), "{evento}");
+    }
+}
+
+#[test]
+fn restricao_na_mesma_linha_nao_anula_a_trava() {
+    let c = Cena::nova();
+    let w = c.worktree().display().to_string();
+    c.subagente(AGENTE, &[c.editando()], 5);
+    for pedido in [
+        format!("Trabalhe em {w}. Não edite a produção."),
+        format!("Trabalhe em `{w}`, mas não mexa na main."),
+        format!("Não edite a produção; trabalhe em {w}."),
+        format!("Não mexa em /outro, trabalhe em {w}"),
+        format!("Não pare até editar {w}/a.rs"),
+        format!("worktree: {w}\nNunca faça merge."),
+        format!("Não faça merge.\n- {w}"),
+    ] {
+        assert!(c.lancar(&pedido).contains("deny"), "{pedido}");
+    }
+    for pedido in [
+        format!("Não mexa em {w}."),
+        format!("Corrija o README. Não altere, edite ou toque em `{w}`."),
+        format!("Não mexa em /outro nem em {w}"),
+        format!("O worktree {w} é de outro agente, não mexa nele."),
+        format!("Corrija o README. {w} (não editar)"),
+        format!("Não mexa em:\n- /outro\n- {w}"),
+    ] {
+        assert_eq!(c.lancar(&pedido), "", "{pedido}");
+    }
+}
+
+#[test]
+fn reserva_dura_enquanto_o_agente_que_so_leu_esta_vivo() {
+    let c = Cena::nova();
+    let pedido = format!("Trabalhe em `{}`.", c.worktree().display());
+    assert_eq!(c.lancar_como("toolu_1", &pedido), "");
+    let lendo = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Read", "input": {"file_path": "/x"}}]}});
+    let envelhecer = || {
+        let arq = c.p.base().join("continuidade/estado.json");
+        let mut v = c.estado();
+        for r in v["reservas_worktree"].as_array_mut().unwrap() {
+            r["em"] = json!(iso(agora() - 600));
+        }
+        fs::write(arq, v.to_string()).unwrap();
+    };
+    let gravar = |linhas: &[Value]| {
+        c.subagente(AGENTE, linhas, 5);
+        fs::write(
+            c.p.base()
+                .join(format!("s1/subagents/agent-{AGENTE}.meta.json")),
+            json!({"agentType": "x", "toolUseId": "toolu_1"}).to_string(),
+        )
+        .unwrap();
+    };
+    gravar(std::slice::from_ref(&lendo));
+    envelhecer();
+    let saida = c.lancar_como("toolu_2", &pedido);
+    assert!(saida.contains("deny") && saida.contains(AGENTE), "{saida}");
+    // Terminou: o worktree fica livre.
+    let entrega = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {}}]}});
+    gravar(&[lendo, entrega]);
+    assert_eq!(c.lancar_como("toolu_3", &pedido), "");
+}
+
+#[test]
+fn recado_de_subagente_que_ja_terminou_nao_sai() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(60)], 60);
+    c.verificar();
+    let entrega = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {}}]}});
+    c.subagente(AGENTE, &[c.editando(), limite(60), entrega], 5);
+    assert_eq!(c.acordar(), "");
+    c.verificar();
+    assert_eq!(c.acordar(), "");
+}
+
+#[test]
+fn pedido_de_continuacao_so_cita_quem_segue_parado() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    c.evento("StopFailure", json!({"error": "rate_limit"}));
+    c.mudar(|s| s["proxima_verificacao"] = json!(iso(agora() - 60)));
+    c.verificar();
+    let entrega = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {}}]}});
+    c.subagente(AGENTE, &[c.editando(), entrega], 5);
+    let texto = c.acordar();
+    assert!(texto.contains("O limite de uso reabriu"), "{texto}");
+    assert!(!texto.contains(AGENTE), "{texto}");
+}
+
+#[test]
+fn sessao_que_morre_na_continuacao_volta_a_ser_retomada() {
+    let c = Cena::nova();
+    c.evento("StopFailure", json!({"error": "rate_limit"}));
+    c.mudar(|s| s["proxima_verificacao"] = json!(iso(agora() - 60)));
+    c.verificar();
+    assert!(c.acordar().contains("O limite de uso reabriu"));
+    assert!(
+        !c.verificar().contains("retomar"),
+        "a sessão está trabalhando"
+    );
+    fs::remove_file(c.p.base().join("usuario/sessions/1.json")).unwrap();
+    assert!(c.verificar().contains("retomar (no lugar)"));
+}
+
+#[test]
+fn continuacao_terminada_nao_e_refeita() {
+    let c = Cena::nova();
+    c.evento("StopFailure", json!({"error": "rate_limit"}));
+    c.mudar(|s| s["proxima_verificacao"] = json!(iso(agora() - 60)));
+    c.verificar();
+    assert!(!c.acordar().is_empty());
+    c.evento("Stop", json!({}));
+    fs::remove_file(c.p.base().join("usuario/sessions/1.json")).unwrap();
+    assert!(!c.verificar().contains("retomar"));
+}
+
+#[test]
+fn recados_respeitam_o_teto_de_despertares_por_hora() {
+    let c = Cena::nova();
+    let mut acordou = 0;
+    for i in 0..6 {
+        c.subagente(&format!("ag{i}"), &[c.editando(), limite(60)], 60);
+        c.verificar();
+        acordou += usize::from(!c.acordar().is_empty());
+        c.evento("Stop", json!({}));
+    }
+    assert_eq!(acordou, 4);
+    // O que ficou na fila sai quando a hora vira.
+    c.mudar(|s| s["despertares"] = json!([]));
+    c.verificar();
+    let texto = c.acordar();
+    assert!(texto.contains("ag4") && texto.contains("ag5"), "{texto}");
 }
 
 fn agora() -> i64 {
