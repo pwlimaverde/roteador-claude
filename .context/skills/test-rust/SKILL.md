@@ -1,13 +1,10 @@
 ---
 name: test-rust
-description: Guia profissional para escrever testes em Rust (unitários, integração, doctests, parametrizados, property-based, snapshot e assíncronos com Tokio) seguindo as melhores práticas da comunidade. Cobre organização física dos arquivos, padrão AAA, retorno Result com `?`, tratamento de panics, isolamento e paralelismo, testes de banco com transação+rollback/`#[sqlx::test]`, mocking de fronteiras externas, fixtures e ferramentas (cargo-nextest, cobertura). Aplica-se a qualquer crate/serviço da stack Rust do Smart Core Assistant v2.
+description: Padrão de testes em Rust do roteador: unitários inline, integração em tests/ com o binário real, corpus de contrato, isolamento por pasta temporária, ambiente limpo, classificador gravado e diferenças entre Linux e Windows. Use ao escrever ou revisar testes de qualquer crate do workspace.
 ---
-
 # Diretrizes de Testes em Rust
 
-Guia técnico e arquitetural para escrever testes na stack Rust do projeto, garantindo
-consistência, determinismo, isolamento e alta cobertura. As regras valem para qualquer
-crate de biblioteca (`crates/`) ou serviço executável (`apps/`) do **Cargo Workspace**.
+Padrão de testes do workspace em `rust/` (`nucleo`, `cli` e `ferramentas`).
 
 > Princípio-mestre: **um teste bom é determinístico, independente, rápido e legível.**
 > Se você precisa rodar duas vezes para "ver se passa", o teste está errado, não o código.
@@ -16,124 +13,71 @@ crate de biblioteca (`crates/`) ou serviço executável (`apps/`) do **Cargo Wor
 
 ## 1. Taxonomia dos Testes
 
-O Rust suporta nativamente vários tipos de teste. Escolha o tipo certo para cada caso.
+| Tipo | Onde mora | Quando usar |
+| --- | --- | --- |
+| **Unitário** | inline no `src/`, sob `#[cfg(test)]` | Regra pura, conversão, validação, função privada |
+| **Integração** | `rust/cli/tests/` e `rust/ferramentas/tests/` | Comportamento do binário: argumentos, saída, código e arquivos gravados |
+| **Corpus de contrato** | `corpus/casos.json` | Decisão da política e saída dos ganchos, com a resposta do classificador gravada |
 
-| Tipo | Onde mora | Acessa código privado? | Quando usar |
-| --- | --- | --- | --- |
-| **Unitário** | inline no `src/`, em `mod tests` com `#[cfg(test)]` | **Sim** | Lógica pura, algoritmos, conversões, validações, branches de erro |
-| **Integração** | pasta `tests/` vizinha ao `Cargo.toml` | Não — só a API `pub` | Fluxos reais ponta a ponta, banco, cache, rede, contratos públicos |
-| **Doctest** | dentro de comentários `///` no código | Só a API `pub` | Garantir que os exemplos da documentação compilam e funcionam |
-| **Parametrizado** | qualquer um dos acima (via `rstest`) | conforme o local | Mesma lógica contra uma tabela de casos (table-driven) |
-| **Property-based** | qualquer um dos acima (via `proptest`) | conforme o local | Invariantes que devem valer para um universo grande de entradas |
-| **Snapshot** | qualquer um dos acima (via `insta`) | conforme o local | Saídas grandes/complexas difíceis de comparar campo a campo |
-| **Benchmark** | `benches/` (via `criterion`) | Só API `pub` | Medir performance — **não** é teste de correção |
-
-Em projetos de produção esses tipos **coexistem**: unitários para lógica, integração para
-contratos, property para casos de borda, snapshot para saídas complexas.
+O corpus é conferido por `rust/cli/tests/corpus.rs` e por `roteador-ferramentas corpus conferir`.
+Calibrar o classificador real é outra coisa: `roteador avaliar`, que usa a chave e a rede, e não
+faz parte da suíte.
 
 ---
 
 ## 2. Estrutura e Organização Física
 
-### 2.1. Testes Unitários (lógica interna / privada)
+### 2.1. Unitários
 
-- **Localização**: inline no próprio arquivo sob teste (ex.: `src/auth/login.rs`), sob um
-  submódulo `mod tests` anotado com `#[cfg(test)]`.
-- **Por que inline?**: testes fora de `src/` são módulos externos e só enxergam itens `pub`.
-  Para testar funções, structs e campos privados, o teste precisa estar fisicamente dentro
-  do módulo de produção.
-- **Importe o módulo pai** com `use super::*;` para acessar os itens locais.
-- `#[cfg(test)]` garante que o módulo de teste **só compila em `cargo test`** — zero custo
-  no binário de release.
+- No próprio arquivo, num submódulo com `use super::*;`, para acessar itens privados.
+- `rust/nucleo` é puro: o teste passa os dados e confere o retorno, sem arquivo nem mock.
 
 ```rust
-// src/parsing/telefone.rs
-
-/// Normaliza um telefone para o formato E.164 sem o '+'.
-pub fn normalizar(bruto: &str) -> Option<String> {
-    let digitos: String = bruto.chars().filter(|c| c.is_ascii_digit()).collect();
-    (digitos.len() >= 10).then_some(digitos)
-}
-
 #[cfg(test)]
-mod tests {
+mod testes {
     use super::*;
 
     #[test]
-    fn normalizes_phone_stripping_symbols() {
-        // Arrange / Act
-        let resultado = normalizar("+55 (11) 99999-8888");
-        // Assert
-        assert_eq!(resultado.as_deref(), Some("5511999998888"));
-    }
-
-    #[test]
-    fn returns_none_for_short_input() {
-        assert_eq!(normalizar("123"), None);
+    fn gatilho_curto_e_palavra_inteira() {
+        let g = vec!["pr".to_string()];
+        assert!(tem_gatilho("revisa o pr 42", &g));
+        assert!(!tem_gatilho("revisa o problema de prod", &g));
     }
 }
 ```
 
-### 2.2. Testes de Integração (fluxos reais / banco / rede)
+### 2.2. Integração
 
-- **Localização**: pasta `tests/` no **mesmo nível do `src/`** de cada crate (vizinha ao
-  seu `Cargo.toml`). Em um workspace, **cada crate tem o seu `tests/`** — testes de
-  integração não são centralizados.
-- **Estrutura espelhada**: os arquivos em `tests/` seguem a hierarquia de domínios do
-  `src/` (ex.: `tests/tenants/mod.rs`, `tests/clientes/mod.rs`).
-- **Ponto de entrada único**: o Cargo compila **cada arquivo `.rs` na raiz de `tests/` como
-  uma crate de teste separada**. Para acelerar a compilação e compartilhar helpers, crie um
-  único arquivo agregador (ex.: `tests/integration_tests.rs`) que declara os demais módulos:
-
-  ```rust
-  // tests/integration_tests.rs — único ponto de entrada
-  mod common;      // helpers compartilhados (não vira binário próprio aqui)
-  mod tenants;
-  mod clientes;
-  ```
-
-- **Helpers compartilhados**: coloque utilitários em `tests/common/mod.rs`. Usar
-  `common/mod.rs` (e não `common.rs`) faz o Cargo **não** tratá-lo como uma suíte de teste
-  independente, evitando o aviso "0 tests run".
+- Um arquivo por assunto em `tests/` (`catalogo.rs`, `execucao.rs`, `segredos.rs`…). O Cargo
+  compila cada um como um binário de teste separado.
+- O teste chama o binário real por `env!("CARGO_BIN_EXE_roteador")`.
+- Helpers ficam no próprio arquivo, numa struct `Projeto`. O que serve a vários arquivos fica em
+  `roteador-ferramentas` (`corpus::Temporario`), que é `dev-dependency` da `cli`.
 
 ### 2.3. Nomenclatura
 
-- **Arquivos de integração**: por padronização do projeto, use o sufixo `_tests.rs`
-  (ex.: `login_tests.rs`, `bus_tests.rs`). O Cargo aceita qualquer `.rs`, mas a consistência
-  ajuda a localizar.
-- **Funções de teste**: nomes em **Inglês**, descritivos e orientados a comportamento. Os
-  **comentários explicativos dentro do teste** ficam em **Português**.
-  - ❌ Vago: `fn test_login()`, `fn it_works()`
-  - ✅ Comportamental: `fn rejects_login_with_expired_token()`,
-    `fn save_contact_is_idempotent_on_conflict()`
-  - Convenção útil: `metodo_condicao_resultadoEsperado`
-    (ex.: `parse_invalid_input_returns_error`).
-  - Se houver um ticket/bug associado, inclua o id (ex.: `regression_bug_512_*`).
+- Nome em **pt-br** e sobre o comportamento:
+  - Vago: `fn testa_validar()`
+  - Bom: `fn payload_acima_do_teto_e_reprovado_e_descricao_longa_vira_aviso()`
+- Comentários em pt-br, só onde o motivo não é óbvio.
 
 ---
 
 ## 3. Anatomia de um Teste — Padrão AAA
 
-Estruture todo teste em três blocos explícitos (também chamado *Given/When/Then*):
-
-1. **Arrange** — prepara o estado: cria objetos, fixtures, contexto, conexões.
-2. **Act** — executa **uma** ação: a função/método sob teste.
-3. **Assert** — verifica o resultado esperado.
-
-Mantenha **um Act por teste**. Se você precisa de vários "Act", provavelmente são vários
-testes. Separe os blocos visualmente (linha em branco ou comentário `// Arrange`).
+**Arrange** prepara o projeto, **Act** executa uma ação, **Assert** confere o resultado. Um fluxo
+curto em sequência (iniciar, passo, pendentes) pode ficar num teste só quando o objeto é o fluxo.
 
 ```rust
 #[test]
-fn discount_applies_only_above_threshold() {
-    // Arrange
-    let carrinho = Carrinho::com_total(150.0);
+fn passos_avancam() {
+    let p = Projeto::novo();
+    p.execucao(&["iniciar", "t1", "--branch", "feature/x"]);
 
-    // Act
-    let total = carrinho.aplicar_cupom(Cupom::acima_de(100.0, 0.10));
+    let (codigo, saida) = p.execucao(&["passo", "t1", "push", "--sha", "abc"]);
 
-    // Assert
-    assert_eq!(total, 135.0);
+    assert_eq!(codigo, 0, "{saida}");
+    assert_eq!(p.estado("t1")["proximo_passo"], json!("ci_branch"));
 }
 ```
 
@@ -141,372 +85,106 @@ fn discount_applies_only_above_threshold() {
 
 ## 4. Asserções e Resultados
 
-### 4.1. Macros de asserção
-
-- `assert!(cond)` — condição booleana.
-- `assert_eq!(a, b)` / `assert_ne!(a, b)` — preferíveis a `assert!(a == b)` porque
-  **imprimem os dois valores** ao falhar.
-- **Mensagem de contexto** quando o motivo não for óbvio:
-  `assert!(saldo >= 0.0, "saldo ficou negativo: {saldo}");`
-- Para structs grandes ou saídas complexas, prefira **snapshot** (`insta`) a dezenas de
-  `assert_eq!` (ver §9.3).
-
-### 4.2. Retornar `Result<(), E>` e usar `?` (recomendado)
-
-Testes podem retornar `Result<(), E>`, o que permite usar o operador `?` e elimina cascatas
-de `.unwrap()`/`.expect()`. O teste **passa se retornar `Ok(())`** e falha em qualquer `Err`.
-
-```rust
-#[tokio::test]
-async fn loads_user_from_repository() -> anyhow::Result<()> {
-    let repo = repo_em_memoria();
-    let usuario = repo.buscar(42).await?;       // `?` propaga erro como falha do teste
-    assert_eq!(usuario.nome, "Ana");
-    Ok(())
-}
-```
-
-- Use `?` para o **encanamento** (setup que não deveria falhar) e `assert*!` para a
-  **verificação** que é o objeto do teste.
-- ⚠️ **Não dá para combinar** `#[should_panic]` com retorno `Result`. Para checar erro
-  esperado num teste que retorna `Result`, **não** use `?` no valor sob teste — use
-  `assert!(valor.is_err())` ou faça pattern match no erro.
-
-### 4.3. Testando erros e panics
-
-- **Caminho de erro normal** (a função devolve `Result::Err`): verifique o `Err`
-  explicitamente — é o caminho preferido, pois não derruba a thread.
-
-  ```rust
-  #[test]
-  fn parse_rejects_empty_string() {
-      let err = parse("").unwrap_err();
-      assert!(matches!(err, ParseError::Empty));   // valida a *variante*, não só "deu erro"
-  }
-  ```
-
-- **Panics genuínos** (invariantes/`assert!` internos): use `#[should_panic]` **sempre com
-  `expected`** para não capturar um panic pelo motivo errado.
-
-  ```rust
-  #[test]
-  #[should_panic(expected = "índice fora dos limites")]
-  fn indexing_out_of_bounds_panics() {
-      let v = vec![1, 2, 3];
-      let _ = acessar(&v, 99);
-  }
-  ```
-
-- Prefira validar **a variante/mensagem** do erro, não apenas "que houve um erro". Um teste
-  que só checa `is_err()` passa mesmo quando o código falha pelo motivo errado.
-
-### 4.4. `#[ignore]`
-
-Marque com `#[ignore = "motivo"]` testes caros/manuais que não devem rodar no `cargo test`
-padrão. Rode-os sob demanda com `cargo test -- --ignored`.
+- `assert_eq!` / `assert_ne!` em vez de `assert!(a == b)`: imprimem os dois valores ao falhar.
+- Em teste do binário, passe a saída como mensagem: `assert_eq!(codigo, 0, "{saida}")`.
+- Caminho de erro: confira o código de saída **e** o motivo (`saida.contains("configuração inválida")`).
+- Confira também o que **não** aconteceu: arquivo não criado, segredo ausente da saída.
+- Os lints do workspace negam `unwrap`, `expect` e `panic!`. Em teste eles são liberados de forma
+  explícita, nunca no código de produção:
+  - arquivo em `tests/`: `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`
+  - módulo inline: `#[allow(clippy::unwrap_used)]` sobre o `mod`
 
 ---
 
-## 5. Testes Assíncronos (Tokio)
+## 5. Isolamento
 
-- Anote funções `async` com `#[tokio::test]` (não com `#[test]`). Por padrão isso cria um
-  runtime **current-thread** por teste — isolado e barato.
-- **Flavor multi-thread** quando o teste exercita concorrência real (ex.: `tokio::spawn` in
-  múltiplas tasks que precisam progredir em paralelo):
-
-  ```rust
-  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-  async fn processes_two_streams_concurrently() { /* ... */ }
-  ```
-
-- **Sempre coloque timeout** em operações que podem pendurar (I/O, rede, locks). Um teste
-  que trava degrada a suíte inteira. Na expiração, afirme o `Err` e registre contexto:
-
-  ```rust
-  use tokio::time::{timeout, Duration};Location
-
-  #[tokio::test]
-  async fn request_times_out_when_server_silent() {
-      let resultado = timeout(Duration::from_secs(2), cliente.chamar()).await;
-      assert!(resultado.is_err(), "a chamada deveria estourar o timeout");
-  }
-  ```
-
-- Evite `tokio::time::sleep` real para "esperar" estado. Prefira `tokio::time::pause()` +
-  `advance()` (relógio virtual) ou sincronização explícita (canais, `Notify`).
+- O Cargo roda os testes **em paralelo**. Nenhum depende de ordem nem do resultado de outro.
+- **Pasta própria**: `Temporario::novo("roteador-<assunto>-")`, apagada ao sair do escopo.
+- **Ambiente limpo** no processo filho: `env_clear()` e só o necessário (`PATH`, `HOME` apontando
+  para a pasta temporária, `CLAUDE_PROJECT_DIR`). Sem isso o teste lê a chave, a configuração e o
+  estado reais da máquina.
+- Não altere variáveis de ambiente do processo de teste: elas são globais e causam corrida.
+- Sem `sleep` para esperar estado; processo externo sempre com prazo.
 
 ---
 
-## 6. Isolamento e Paralelismo
+## 6. Classificador, git e GitHub
 
-- O Cargo roda os testes **em paralelo, em múltiplas threads, dentro de cada binário**.
-  Cada arquivo na raiz de `tests/` é um **processo separado**.
-- **Independência absoluta**: nenhum teste pode depender da ordem de execução nem do
-  resultado de outro. Não compartilhe estado mutável global entre testes.
-- **Recursos compartilhados** (mesmo arquivo, mesma porta, mesma tabela sem isolamento)
-  causam corrida. Soluções, em ordem de preferência:
-  1. **Isolar o recurso por teste** (transação com rollback, banco/tabela/diretório únicos
-     por teste, porta efêmera `:0`). — *Preferível: preserva o paralelismo.*
-  2. **Serializar** com o crate `serial_test` (`#[serial]`) quando o recurso é
-     genuinamente único e não isolável.
-  3. Último recurso: `cargo test -- --test-threads=1` (perde paralelismo da suíte toda).
-- Inicialização única e idempotente (ex.: conferir a infra de teste, instalar um subscriber de
-  `tracing`) deve usar `std::sync::Once` / `OnceLock` para rodar uma vez por processo.
+- **Nunca chame o classificador real.** Use as respostas gravadas:
+  `ROTEADOR_CLASSIFICADOR=gravado` e `ROTEADOR_RESPOSTAS=<arquivo>`. A chave `falha` do arquivo
+  simula erro (`timeout`, `http_500`, `chave_ausente`).
+- **git**: repositório real criado na pasta temporária.
+- **`gh` e `claude`**: executável falso no `PATH` do teste, como em `rust/cli/tests/execucao.rs`.
+- Arquivo de estado é sempre real; mock de arquivo testa o mock.
 
 ---
 
-## 7. Testes com Banco de Dados (PostgreSQL / SQLx)
+## 7. Corpus de contrato
 
-Banco é a fonte clássica de testes lentos e instáveis. Duas estratégias, ambas válidas:
+1. Escreva o caso em `corpus/casos.json`: `nome`, `tipo`, `texto` e `respostas`.
+2. Rode `corpus gravar` para preencher o `esperado`.
+3. **Leia o diff inteiro.** Caso que você não pretendia mudar é regressão, não atualização.
 
-### 7.1. Transação por teste com Rollback (regra de ouro)
-
-Cada teste roda dentro de **uma transação exclusiva que sofre `rollback()` ao final**. Isso
-garante: banco não poluído, isolamento entre testes concorrentes e estado inicial
-determinístico. Como a transação nunca dá commit, **o rollback é automático** mesmo que o
-teste entre em panic antes do `rollback()` explícito.
-
-```rust
-#[tokio::test]
-async fn saves_contact_successfully() {
-    // Arrange — pool global + transação isolada
-    let pool = obter_pool_teste().await;
-    let mut tx = pool.begin().await.expect("falha ao iniciar transação");
-
-    let repo = PostgresContatoRepository;
-    let ctx  = criar_contexto_teste(/* ... */);
-
-    // Act — passa a referência mutável desreferenciada (`&mut *tx`)
-    let resultado = repo.criar(&mut tx, &ctx, "5511999999999", "Contato Teste").await;
-
-    // Assert
-    let contato = resultado.expect("criar contato deveria suceder");
-    assert_eq!(contato.nome, "Contato Teste");
-
-    // Teardown — descarta tudo (idempotente; o drop também faria rollback)
-    tx.rollback().await.expect("falha ao reverter transação");
-}
-```
-
-### 7.2. `#[sqlx::test]` — banco/transação gerenciados pela macro
-
-A macro `#[sqlx::test]` substitui `#[tokio::test]`, **injeta um `PgPool`** e, conforme a
-configuração, cria um banco isolado por teste e/ou envolve tudo numa transação revertida ao
-final. Suporta **fixtures** (scripts SQL compostos, parecidos com migrations, mas só para
-semear dados de teste). Use quando quiser delegar o ciclo de vida do banco à própria SQLx.
-
-```rust
-#[sqlx::test(fixtures("tenants", "contatos"))]
-async fn lists_contacts_for_tenant(pool: sqlx::PgPool) -> sqlx::Result<()> {
-    let contatos = listar_contatos(&pool, tenant_id).await?;
-    assert_eq!(contatos.len(), 2);
-    Ok(())
-}
-```
-
-### 7.3. Regras para testes de banco
-
-- **Não faça mock do banco.** Use o PostgreSQL real sob transação/rollback. Mock de banco
-  testa o seu mock, não o seu SQL.
-- **Fail-closed / segurança**: teste explicitamente a **negação de acesso** — ex.: consultar
-  uma tabela com RLS sem tenant configurado deve retornar **zero** registros; um tenant não
-  deve enxergar dados de outro (isolamento cross-tenant).
-- Centralize setup repetitivo (pool, contexto, criação de tenant, configuração de RLS) em
-  helpers no módulo `common`, mantendo os testes enxutos e focados no comportamento.
-
-```rust
-#[tokio::test]
-async fn rls_blocks_cross_tenant_read() {
-    let pool = obter_pool_teste().await;
-    let mut tx = pool.begin().await.unwrap();
-
-    // Cria registro sob o Tenant A
-    let tenant_a = configurar_tenant(&mut tx, novo_tenant()).await;
-    let contato_a = criar_contato(&mut tx, &tenant_a, "5511988888888").await;
-
-    // Troca o contexto para o Tenant B e tenta ler
-    let tenant_b = configurar_tenant(&mut tx, novo_tenant()).await;
-    let achado = repo.buscar_por_id(&mut tx, &ctx(tenant_b), contato_a.id).await.unwrap();
-
-    // Assert — o RLS deve esconder o registro do Tenant A
-    assert!(achado.is_none(), "Tenant B acessou dados do Tenant A!");
-
-    tx.rollback().await.unwrap();
-}
-```
+Os casos são sintéticos: sem dado pessoal, caminho de máquina nem segredo. `corpus/catalogo/` é a
+biblioteca sintética desses testes; não a troque pela real.
 
 ---
 
-## 8. Mocking — só nas fronteiras externas
+## 8. Linux e Windows
 
-- **Faça mock apenas de dependências de rede/serviços externos** (HTTP para um serviço de
-  IA, gateway de pagamento, etc.). **Não** faça mock de banco, cache ou da sua própria
-  lógica de domínio.
-- Em Rust, mock é feito sobre **traits**. O crate `mockall` gera mocks automaticamente a
-  partir de um trait, permitindo definir retornos e expectativas de chamada.
-
-```rust
-#[cfg_attr(test, mockall::automock)]
-#[async_trait::async_trait]
-pub trait ClienteIa {
-    async fn classificar(&self, texto: &str) -> Result<Intencao, IaError>;
-}
-
-#[tokio::test]
-async fn routes_message_based_on_intent() {
-    let mut ia = MockClienteIa::new();
-    ia.expect_classificar()
-        .withf(|t| t.contains("fatura"))
-        .times(1)
-        .returning(|_| Ok(Intencao::Financeiro));
-
-    let roteador = Roteador::new(ia);
-    assert_eq!(roteador.rotear("quero a fatura").await.unwrap(), Fila::Financeiro);
-}
-```
-
-- Para HTTP, considere um servidor de mock (ex.: `wiremock`) em vez de mockar o cliente,
-  mantendo o teste mais próximo do comportamento real do protocolo.
+- A suíte roda nos dois. Teste que precisa de `sh`, permissões ou systemd fica sob `#[cfg(unix)]`.
+- Monte caminhos com `Path::join`, não com `/` em texto.
+- O relógio do Windows é grosso: hora não serve como identificador único.
+- Trocar um arquivo aberto por outro processo falha no Windows; use `gravar_atomico`, que tenta de novo.
 
 ---
 
-## 9. Casos Avançados — escolha a ferramenta certa
+## 9. O que cobrir
 
-### 9.1. Parametrizado / table-driven (`rstest`)
-
-Evita duplicação rodando a **mesma lógica** contra uma tabela de casos. Também oferece
-*fixtures* injetáveis por argumento.
-
-```rust
-use rstest::rstest;
-
-#[rstest]
-#[case("5511999998888", true)]
-#[case("123", false)]
-#[case("", false)]
-fn validates_phone(#[case] entrada: &str, #[case] esperado: bool) {
-    assert_eq!(telefone_valido(entrada), esperado);
-}
-```
-
-### 9.2. Property-based (`proptest`)
-
-Em vez de exemplos pontuais, declare **invariantes** e deixe o framework gerar centenas de
-entradas (com *shrinking* automático do contraexemplo mínimo). Ótimo complemento aos testes
-por exemplo: exemplos documentam, properties caçam bordas inesperadas.
-
-```rust
-proptest::proptest! {
-    #[test]
-    fn encode_decode_roundtrips(s in ".*") {
-        let codificado = codificar(&s);
-        proptest::prop_assert_eq!(decodificar(&codificado).unwrap(), s);
-    }
-}
-```
-
-### 9.3. Snapshot (`insta`)
-
-Captura a saída e compara com um snapshot salvo; ao mudar, o teste falha e você revisa o
-diff (`cargo insta review`). Ideal para structs grandes, JSON, ASTs e saídas de
-renderização — onde dezenas de `assert_eq!` seriam frágeis e ilegíveis.
-
-```rust
-#[test]
-fn renders_invoice_summary() {
-    let resumo = gerar_resumo(&fatura_exemplo());
-    insta::assert_yaml_snapshot!(resumo);
-}
-```
-
-### Matriz de decisão rápida
-
-- **Espaço de entrada** → poucos exemplos: `#[test]`; muitos casos similares: `rstest`;
-  universo/invariantes: `proptest`.
-- **Tipo de saída** → valor simples: `assert_eq!`; estrutura grande/complexa: `insta`.
-- **Dependência externa de rede** → `mockall`/`wiremock`. Banco → transação real + rollback.
-- **Documentação executável** → doctest (`///` com bloco ```` ```rust ````).
+- Política: nível, escalada por risco, herança na continuação, falha do classificador
+- Ganchos: evento repetido, entrada ilegível, kill switch (saída vazia)
+- Estado: gravação concorrente, JSON corrompido, arquivo de versão anterior
+- Sigilo: chave e segredos fora de saída, log e estado
+- Configuração: chave ausente, valor inválido, v1 migrada
 
 ---
 
 ## 10. Diretrizes de Qualidade
 
-- **Idioma**: nomes de teste em **Inglês**; comentários explicativos em **Português**.
-- **Determinismo**: nada de `Instant::now`, `rand` sem semente, ordem de `HashMap` ou sleeps
-  arbitrários influenciando o resultado. Injete relógio/aleatoriedade quando precisar
-  controlá-los.
-- **Independência**: um teste não depende de outro nem de ordem de execução.
-- **Foco**: um conceito por teste; um `Act` por teste. Nome diz exatamente o que validam.
-- **Fail-closed**: sempre teste o caminho de falha/negação, não só o caminho feliz.
-- **Sem ruído**: evite `println!` em testes que passam; use `tracing` (com subscriber de
-  teste) apenas para depurar falhas.
-- **Sem testes "flaky"**: um teste intermitente é um bug — conserte a causa (corrida,
-  timeout curto, dependência de tempo), não o re-execute até passar.
-- **Rápido**: testes lentos não são rodados. Isole o caro com `#[ignore]` ou mova para uma
-  suíte dedicada.
+- **Determinismo**: o núcleo recebe a hora como argumento; não leia o relógio no teste para comparar.
+- **Fail-closed**: teste a falha e a negação, não só o caminho feliz.
+- **Sem testes "flaky"**: teste intermitente é bug; conserte a causa, não o re-execute até passar.
+- **Nunca** desligue um teste para o CI passar.
+- **Dependência nova** (`rstest`, `proptest`, `insta`…) só com motivo registrado em
+  `docs/decisoes.md`; hoje o projeto usa apenas o `#[test]` nativo.
 
 ---
 
 ## 11. Ferramentas e Execução
 
-### 11.1. Onde os testes rodam (sem ambiente local)
+| Onde | Como |
+|---|---|
+| PC de desenvolvimento | os comandos abaixo |
+| VPS de produção | **não compile nem rode a suíte**: faça push e use o CI |
+| CI (`.github/workflows/ci.yml`) | jobs `rust`, `windows`, `release`, `plugin` e `binarios` |
 
-Não há ambiente local nem túnel SSH para o banco da VPS (plano
-`servidor-reestruturacao-dev-prod`, Fase R4). Os scripts `test-quick.ps1` e
-`test-local.ps1` foram arquivados em `infra/_legado/`.
+```bash
+cd rust
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p roteador --test execucao           # um arquivo de integração
+cargo test -p roteador-nucleo gatilho            # filtro por nome
 
-| Tipo | Onde | Como |
-|---|---|---|
-| Unitário (inline em `src/`, sem banco/cache/rede) | qualquer máquina | `SQLX_OFFLINE=true cargo test -p <pacote> --lib --bins` |
-| Integração (`tests/`, Postgres/Redis) | **CI** (`ci.yml`, job `Rust — lint e testes`), com Postgres pgvector e Redis de serviço | commit + push na branch |
-| Gate dos agentes | sensor `ci-verde` do harness | `node infra/ci-verde.mjs --esperar` (sai 0 só com a CI verde no HEAD) |
-
-A esteira da CI: `fmt → clippy -D warnings → cargo test --workspace (unit + integração) →
-cargo sqlx prepare --check`. Teste de integração novo só "passa" quando passa na CI.
-
-### 11.2. SQLX_OFFLINE — regra crítica de compilação
-
-`SQLX_OFFLINE=true` deve estar ativo durante **toda** a compilação (clippy e testes). Sem ele, o SQLx tenta conectar a um banco para cada macro `query!()` durante o build — e fora da CI não há banco.
-
-```powershell
-# ✅ Correto: SQLX_OFFLINE=true para clippy E para cargo test
-$env:SQLX_OFFLINE = "true"
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test -p meu_pacote --lib --bins   # ainda usa SQLX_OFFLINE=true
-
-# ❌ Errado: resetar SQLX_OFFLINE entre clippy e test
-$env:SQLX_OFFLINE = ""   # faz SQLx conectar ao banco em cada query! durante compilação → lento
-cargo test ...
+# Corpus com o binário de release
+cargo build --release
+cargo run --release -p roteador-ferramentas -- corpus conferir --motor "$PWD/target/release/roteador"
 ```
-
-O cache `.sqlx/` (versionado no repo) contém os resultados das verificações offline. Ele é regenerado na CI pelo workflow `sqlx-prepare.yml` (Postgres de serviço) em push de branch de feature — não há túnel para gerar contra o banco da VPS.
-
-### 11.3. Dependências de dev pesadas (wiremock)
-
-`wiremock = "0.6"` (usada em `infrastructure_evolution` e `data_whatsapp`) puxa ~40 crates extras em dev-mode (hyper, tower, reqwest, etc.). O **primeiro build** demora mais por isso. Após o primeiro build, a compilação é incremental (segundos).
-
-Para reduzir pico de CPU/RAM durante compilação lenta:
-```powershell
-$env:CARGO_BUILD_JOBS = "2"   # limita threads de compilação
-```
-
-### 11.4. Outros comandos cargo úteis
-
-- **Filtrar**: `cargo test -p meu_pacote nome_parcial`
-- **Só ignorados**: `cargo test -- --ignored`
-- **Ver saída**: `cargo test -- --nocapture`
-- **`cargo-nextest`** (alternativa): executor mais rápido, um processo por teste (`cargo nextest run`).
-- **Doctests**: `cargo test --doc` (não executados pelo nextest).
-- **Cobertura**: `cargo llvm-cov` ou `cargo tarpaulin` — bússola, não meta cega.
-- **Lint de testes**: `cargo clippy --all-targets` cobre o código de teste.
 
 ---
 
-## Referências (boas práticas consultadas)
+## Referências
 
 - [The Rust Book — Test Organization](https://doc.rust-lang.org/book/ch11-03-test-organization.html)
 - [The Rust Book — How to Write Tests](https://doc.rust-lang.org/book/ch11-01-writing-tests.html)
-- [Rust By Example — Unit Testing](https://doc.rust-lang.org/rust-by-example/testing/unit_testing.html)
-- [`sqlx::test` — documentação oficial](https://docs.rs/sqlx/latest/sqlx/attr.test.html)
-- [rstest](https://rstest.rs/) · [proptest](https://proptest-rs.github.io/proptest/) · [insta](https://insta.rs/) · [mockall](https://docs.rs/mockall/)
-- [cargo-nextest](https://nexte.st/) · [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov)
+- [The Cargo Book — cargo test](https://doc.rust-lang.org/cargo/commands/cargo-test.html)

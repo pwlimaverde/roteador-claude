@@ -42,12 +42,12 @@ Validar o approach técnico, revisar arquitetura e avaliar riscos.
 
 ### 2. Validar Arquitetura
 
-Consulte `.context/docs/architecture.md` e verifique:
+Consulte `README.md` e `docs/decisoes.md` e verifique:
 
 - Compatibilidade com arquitetura existente
-- Padrões sendo seguidos (Result Pattern, modularidade)
+- Padrões sendo seguidos (`Result` com `?`, sem `unwrap`, modularidade)
 - Impacto em módulos existentes
-- Fronteira Rust ↔ Python bem definida
+- `rust/nucleo` puro e contrato de `corpus/casos.json` preservado
 
 ### 3. Avaliação de Riscos
 
@@ -66,14 +66,14 @@ Identifique e documente:
 
 Use o skill `security-audit`:
 
-- Verifique OWASP Top 10
+- Verifique o caminho da chave do classificador
 - Avalie superfície de ataque
 - Identifique dados sensíveis
 - Verifique gerenciamento de segredos (.env)
 
-### 5. Criar ADRs (se necessário)
+### 5. Registrar decisões (se necessário)
 
-Para decisões arquiteturais significativas:
+Decisão curta vira uma linha na tabela de `docs/decisoes.md`. Para a que exige discussão, use no plano:
 
 ```markdown
 # ADR-XXX: Título da Decisão
@@ -95,8 +95,7 @@ Impactos positivos e negativos...
 
 | Arquivo | Descrição |
 |---------|-----------|
-| `architecture.md` | Documento de arquitetura atualizado |
-| `adr/*.md` | Architecture Decision Records |
+| `docs/decisoes.md` | Decisões e motivos |
 | `risk-assessment.md` | Avaliação de riscos |
 
 ## Gate para Próxima Fase
@@ -106,8 +105,7 @@ Antes de ir para Execution (E):
 - [ ] Arquitetura validada
 - [ ] Riscos avaliados e mitigados
 - [ ] Security review concluído
-- [ ] ADRs criados (se aplicável)
-- [ ] Aprovação do Tech Lead
+- [ ] Decisões registradas (se aplicável)
 
 ## Atualizar Status
 
@@ -117,7 +115,7 @@ phases:
   R:
     status: completed
     outputs:
-      - path: ".context/workflow/docs/architecture.md"
+      - path: "docs/decisoes.md"
 ```
 
 ## Próxima Fase

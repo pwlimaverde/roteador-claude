@@ -10,43 +10,41 @@ scaffoldVersion: "2.0.0"
 ---
 ## Workflow
 
-1. Identifique o público e o lugar certo: doc comment no código, `doc_dev/` (planejamento) ou `.context/docs/` (snapshot p/ agentes)
-2. Escreva em **pt-br com acentuação correta**; identificadores e nomes de arquivos em inglês
+1. Identifique o público e o lugar certo:
+   - Uso e comandos: `README.md`
+   - Mudança por versão: `CHANGELOG.md`
+   - Decisão e motivo: `docs/decisoes.md`
+   - Plano: `docs/planejamento/`
+   - Biblioteca externa: `docs/libs/<lib>.md`
+   - Invariante do código: `///` no item ou `//!` no módulo
+2. Escreva em **pt-br com acentuação correta**
 3. Documente o *porquê* e as invariantes — não repita o que o código já mostra
-4. Inclua exemplos funcionais na linguagem certa (Rust `///`, Python docstring, Dart `///`)
-5. Atualize a doc no mesmo PR da mudança de código
-6. Mudança arquitetural → refletir em `.context/docs/architecture.md` e no plano em `doc_dev/`
+4. Inclua exemplos que funcionem com o binário atual
+5. Atualize a doc na mesma branch da mudança de código
 
 ## Examples
 
 **Rust (doc comment em pt-br):**
 ```rust
-/// Decide a política de ticket para uma mensagem recebida.
-///
-/// Reaproveita ticket ativo (`FILA`/`EM_ATENDIMENTO`/`PENDENCIA`);
-/// dentro da janela de reabertura trata como feedback; fora dela,
-/// cria um novo atendimento.
-pub fn decidir_politica_ticket(ctx: &TicketContext) -> TicketDecision { ... }
+/// Trava exclusiva; erro `TimedOut` se não vier em `espera`.
+pub fn travar(caminho: &Path, espera: Duration) -> io::Result<Trava> { ... }
 ```
 
-**Python (docstring em pt-br):**
-```python
-def transcrever_audio(pointer: MediaPointer) -> str:
-    """Transcreve o áudio apontado pelo MediaPointer.
-
-    O binário é lido do storage transitório (R2); o resultado vira
-    `analise_midia` na mensagem. Lança AudioFormatError para mimetype
-    não suportado.
-    """
+**Módulo:**
+```rust
+//! Núcleo puro do roteador: sem arquivo, rede, relógio nem ambiente.
+//!
+//! A mesma entrada dá sempre a mesma saída, conferida caso a caso pelo corpus de contrato.
 ```
 
 ## Quality Bar
 
-- Comentários/docstrings em pt-br; código e identificadores em inglês
-- Exemplos compiláveis/copiáveis e coerentes com o código atual
-- Regras de domínio críticas documentadas com exemplo concreto (política de ticket, janela de reabertura, bot bloqueado)
-- Sem duplicação: `doc_dev/` é o planejamento canônico; `.context/docs/` resume e aponta para ele
-- Sem referências a artefatos de build ou arquivos temporários
+- Comentários em pt-br; identificadores seguem o vizinho (o código usa nomes em pt-br)
+- Exemplos copiáveis e coerentes com o código atual
+- Regra crítica com exemplo concreto (nível em falha, herança na continuação, retomada)
+- Sem duplicação: o `README.md` resume e aponta para `docs/`
+- `docs/historico/` é registro: não reescreva
+- Sem segredos, caminhos pessoais ou referências a arquivos temporários
 
 ## Resource Strategy
 

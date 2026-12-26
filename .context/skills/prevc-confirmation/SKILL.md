@@ -1,7 +1,7 @@
 ---
 type: skill
 name: PREVC Confirmation
-description: Fase C (Confirmation) do workflow PREVC - Entregar e documentar. Ativar após conclusão da fase V (Validation), com testes passando e PR mergeado. Inclui gate obrigatório de final-review antes do arquivamento.
+description: Fase C (Confirmation) do workflow PREVC - Entregar e documentar. Ativar após conclusão da fase V (Validation), com testes passando e branch mesclada na dev. Inclui gate obrigatório de final-review antes do arquivamento.
 skillSlug: prevc-confirmation
 phases: [C]
 skills: [prevc-final-review, documentation, commit-message]
@@ -23,7 +23,7 @@ Documentar a entrega, atualizar changelog e fazer handoff.
 
 - Após conclusão da fase V (Validation)
 - Testes passando
-- PR mergeado
+- Branch mesclada na `dev`
 
 ## Skills Associados
 
@@ -39,9 +39,9 @@ Documentar a entrega, atualizar changelog e fazer handoff.
 [prevc-final-review](../prevc-final-review/SKILL.md):
 
 1. Lançar subagente com **modelo Opus** que carrega o plano aprovado e audita o
-   diff da implementação (`git diff master...HEAD`) contra o planejado.
+   diff da implementação (`git diff <base>...<head>`) contra o planejado.
 2. O subagente **corrige automaticamente** todos os desvios/erros e revalida
-   (`lint`, `type-check`, testes existentes).
+   (`cargo fmt`, `clippy` e testes, pelo CI).
 3. O relatório é salvo em `.context/workflow/docs/final-review.md`.
 
 > **Não prosseguir para o arquivamento (etapa 5) enquanto o veredito não for
@@ -52,29 +52,25 @@ Documentar a entrega, atualizar changelog e fazer handoff.
 Se necessário, atualize:
 
 ```
-.context/docs/
-├── architecture.md     # Mudanças arquiteturais
-├── data-flow.md        # Novos fluxos de dados
-├── glossary.md         # Novos termos
-└── tooling.md          # Novas ferramentas
-
-doc_dev/
-├── libs/               # Documentação de bibliotecas atualizadas
-└── planejamento/       # Planos concluídos
+README.md               # Uso e comandos
+docs/
+├── decisoes.md         # Decisões e motivos
+├── libs/               # Bibliotecas usadas
+└── planejamento/       # Planos
 ```
 
 ### 2. Gerar Changelog
 
-Adicione entrada em `.context/workflow/docs/changelog.md`:
+Adicione entrada em `CHANGELOG.md`:
 
 ```markdown
-## [YYYY-MM-DD] - Nome da Feature
+## [X.Y.Z] — YYYY-MM-DD
 
-### Adicionado
+### Acrescentado
 - Nova feature X
-- Endpoint Y
+- Comando Y
 
-### Modificado
+### Alterado
 - Refatoração do módulo Z
 
 ### Corrigido
@@ -107,7 +103,7 @@ phases:
   C:
     status: completed
     outputs:
-      - path: ".context/workflow/docs/changelog.md"
+      - path: "CHANGELOG.md"
 
 history:
   - phase: C
@@ -120,7 +116,7 @@ history:
 
 | Arquivo | Descrição |
 |---------|-----------|
-| `changelog.md` | Changelog atualizado |
+| `CHANGELOG.md` | Changelog atualizado |
 | Documentação | Docs atualizados |
 | Plano arquivado | Em `.context/plans/archive/` |
 
@@ -167,6 +163,6 @@ phases:
 
 ## Referências
 
-- [Workflow Status](../../.context/workflow/status.yaml)
-- [Plans Archive](../../.context/plans/archive/)
-- [Documentation Index](../../.context/docs/README.md)
+- Estado do workflow: `.context/workflow/status.yaml`
+- Planos arquivados: `.context/plans/archive/`
+- [README](../../../README.md) e [decisões](../../../docs/decisoes.md)

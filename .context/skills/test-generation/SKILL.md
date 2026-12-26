@@ -10,54 +10,48 @@ scaffoldVersion: "2.0.0"
 ---
 ## Workflow
 
-1. Identifique a stack e o padrão: **Rust → siga a skill `test-rust`** (canônica); Python → pytest + pytest-asyncio via `uv`; Flutter → `flutter_test` (unit + widget)
+1. Siga a skill `test-rust` (padrão canônico) e escolha o tipo: unitário, integração ou caso do corpus
 2. Liste os comportamentos a testar: caminho feliz, bordas, variantes de erro
-3. Cubra as invariantes do projeto quando tocadas: política de ticket, idempotência (`wa_message_id`), RLS/cross-tenant negado, debounce, bot bloqueado
-4. Banco real para integração (transação+rollback) — nunca mock de banco; mock só nas fronteiras externas (LLM, Evolution Go) sobre traits
-5. Nomes comportamentais em inglês; comentários em pt-br; padrão AAA com um Act por teste
-6. Garanta determinismo e isolamento (sem dependência de ordem; timeout em I/O)
+3. Cubra as invariantes do projeto quando tocadas: evento repetido, falha do classificador, gravação concorrente, JSON ilegível, segredo mascarado
+4. Use arquivos reais em pasta temporária e o classificador gravado; nunca a rede
+5. Nomes comportamentais em pt-br; um Act por teste
+6. Garanta determinismo e isolamento (sem dependência de ordem; prazo em processo externo)
 
 ## Examples
 
-**Rust (integração, padrão test-rust):**
+**Unitário (regra pura, em `rust/nucleo`):**
 ```rust
-#[tokio::test]
-async fn rls_blocks_cross_tenant_read() -> anyhow::Result<()> {
-    // Arrange: dois tenants com dados próprios
-    let pool = common::pool_de_teste().await?;
-    // Act: tenant B consulta dados do tenant A
-    let linhas = consultar_como(&pool, tenant_b, ticket_de_a).await?;
-    // Assert: RLS nega — zero linhas, sem erro
-    assert!(linhas.is_empty());
-    Ok(())
+#[test]
+fn risco_sobe_um_nivel() {
+    let r = json!({"nivel": {"choice": "rotina", "confidence": 0.9}, "risco": {"noul": 0.9}});
+    let d = decidir(&config(), &r, &Entrada::default());
+    assert_eq!(d["nivel_final"], "dificil");
+    assert_eq!(d["escalada"], "risco");
 }
 ```
 
-**Python (pytest async):**
-```python
-async def test_transcricao_rejeita_mimetype_nao_suportado():
-    # Arrange / Act / Assert: valida a variante de erro, não só a falha
-    with pytest.raises(AudioFormatError):
-        await transcrever_audio(pointer_de_video())
-```
-
-**Flutter (widget test):**
-```dart
-testWidgets('login mostra erro com credenciais inválidas', (tester) async {
-  await tester.pumpWidget(app(datasource: RemoteOnlyFake.falhaAuth()));
-  await tester.tap(find.byKey(const Key('botao_entrar')));
-  await tester.pump();
-  expect(find.text('Credenciais inválidas'), findsOneWidget);
-});
+**Integração (binário real, em `rust/cli/tests/`):**
+```rust
+#[test]
+fn passo_invalido_nao_grava() {
+    let temp = Temporario::novo("roteador-exemplo-").unwrap();
+    let saida = Command::new(env!("CARGO_BIN_EXE_roteador"))
+        .args(["execucao", "--projeto"])
+        .arg(&temp.0)
+        .args(["passo", "x", "inexistente"])
+        .output()
+        .unwrap();
+    assert!(!saida.status.success());
+}
 ```
 
 ## Quality Bar
 
-- Testar comportamento, não implementação; validar a **variante** do erro (`matches!`), não só `is_err()`
-- Rust: organização da skill `test-rust` (inline p/ unitário; `tests/` com agregador p/ integração)
-- Mock apenas na fronteira externa; banco/cache/domínio próprios são sempre reais
-- Todo bugfix entra com teste de regressão no mesmo PR
-- Testes rápidos e determinísticos; integração com `RUST_TEST_THREADS=1` quando há estado compartilhado (Redis DB 15)
+- Testar comportamento, não implementação; validar o motivo do erro, não só que falhou
+- Mudança de decisão ou de saída de gancho entra em `corpus/casos.json`
+- Todo bugfix entra com teste de regressão na mesma branch
+- Testes que dependem de `sh` ou systemd ficam sob `#[cfg(unix)]`; os demais rodam também no Windows
+- Nenhum teste usa a chave real nem o estado da máquina
 
 ## Resource Strategy
 

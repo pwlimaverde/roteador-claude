@@ -15,7 +15,7 @@ description: Operate PREVC workflow through any adapter (MCP, CLI, hooks, Pi)
 - **R** Review — architecture, ADRs, design review (optional by scale)
 - **E** Execution — implementation and unit tests
 - **V** Validation — QA, review, evidence and sensors
-- **C** Confirmation — docs, changelog, deploy handoff (optional by scale)
+- **C** Confirmation — docs, changelog, release handoff (optional by scale)
 
 ## Harness-First Rules
 1. Workflow state lives in the harness (`.context/runtime/workflows/`), not in the adapter.

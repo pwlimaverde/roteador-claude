@@ -10,35 +10,30 @@ scaffoldVersion: "2.0.0"
 ---
 ## Workflow
 
-1. Garanta cobertura de testes antes (no Rust, rode `cargo test --workspace`; sem rede de proteção, escreva os testes primeiro)
-2. Identifique o alvo específico: regra em handler → caso de uso; duplicação entre crates → `contracts`/helper; lógica multi-tenant vazada p/ `local_engine` → de volta ao servidor
+1. Garanta cobertura antes: testes da área e casos do corpus; sem rede de proteção, escreva os testes primeiro
+2. Identifique o alvo específico: regra dentro de um comando ou gancho → `rust/nucleo`; I/O no núcleo → `rust/cli`; duplicação entre `rust/cli` e `rust/ferramentas` → um lugar só
 3. Um tipo de mudança por vez; commits pequenos e frequentes
-4. Rode os testes (e `clippy`/`ruff`/`flutter analyze`) após cada passo
-5. Verifique que nenhum comportamento mudou — teste quebrado = comportamento alterado
+4. Valide cada passo com `cargo test --workspace` e `cargo clippy --workspace --all-targets -- -D warnings`, em `rust/` (no VPS não compile: use o CI)
+5. Verifique que nenhum comportamento mudou — caso do corpus diferente = comportamento alterado
 
 ## Examples
 
-**Extrair regra de handler para caso de uso (alvo clássico do projeto):**
+**Tirar a regra do comando (alvo clássico do projeto):**
 ```rust
-// Antes: regra de negócio dentro do handler do data_postgres
-async fn handler_receive_message(env: Envelope) -> Result<Envelope, AppError> {
-    // ... 40 linhas decidindo política de ticket inline
-}
+// Antes: a regra de transição mora no comando, que também lê e grava o arquivo
+if estado == "concluida" && novo == "aberta" { return 1; }
 
-// Depois: handler orquestra; regra vive em crates/application
-async fn handler_receive_message(env: Envelope) -> Result<Envelope, AppError> {
-    let decisao = application::decidir_politica_ticket(&ctx)?;
-    repo.aplicar_decisao(&decisao).await
-}
+// Depois: o comando orquestra; a regra é pura e testável em rust/nucleo
+if !roteador_nucleo::tarefas::pode_transicionar(Some(estado), novo) { return 1; }
 ```
 
 ## Quality Bar
 
 - Nunca refatorar sem testes; passos pequenos com commit a cada um
-- Comportamento idêntico: mesma resposta, mesmos eventos publicados, mesma auditoria
+- Comportamento idêntico: mesma saída, mesmos arquivos de estado, mesmo código de saída
+- `corpus/casos.json` não muda numa refatoração
 - Refatoração não mistura com feature/fix no mesmo commit
-- Fronteiras preservadas: nada de mover regra para `infrastructure_*` ou criar import de infra em app de negócio
-- Rust: sem `unwrap()` novo; tratamento de erro continua via `?`/`AppError`
+- Sem `unwrap()` novo; o erro continua via `?` ou com saída segura
 
 ## Resource Strategy
 

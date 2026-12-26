@@ -11,44 +11,39 @@ scaffoldVersion: "2.0.0"
 ## Workflow
 
 1. Reproduza o bug de forma consistente (teste que falha > reprodução manual)
-2. Identifique o processo afetado: app de negócio, serviço `data_*`, `ia_engine` ou client Flutter
-3. Colete evidências: logs estruturados (`observability`/OTLP), `traceparent`, payloads de `Envelope`/`ErrorEnvelope`
-4. Verifique as suspeitas clássicas do projeto: idempotência (`wa_message_id`), isolamento de tenant (RLS/`tenant_id`), debounce (rajadas), retry/backoff de mídia
-5. Identifique quando o bug foi introduzido (`git bisect` se necessário)
-6. Formule hipótese, confirme com debug/teste e documente a causa raiz
-7. Escreva o teste de regressão junto com o fix
+2. Identifique o comando afetado: `hook` (e o evento), `execucao`, `verificar`, `tarefa`, `compactar`, `instalar`…
+3. Colete evidências: `.claude/roteador/decisoes.jsonl`, `execucao/log.jsonl` e, na continuidade, `~/.claude/roteador-continuidade/log.jsonl`
+4. Separe a origem: regra pura (`rust/nucleo`) ou I/O (`rust/cli`)
+5. Verifique as suspeitas clássicas: evento repetido, gravação concorrente sem trava, JSON de estado ilegível, prazo do classificador, diferença entre Linux e Windows
+6. Identifique quando o bug foi introduzido (`git bisect` se necessário)
+7. Formule a hipótese, confirme com teste e documente a causa raiz
+8. Escreva o teste de regressão junto com o fix; bug de decisão vira também caso em `corpus/casos.json`
 
 ## Examples
 
-**Notas de investigação:**
+**Notas de investigação (commit `5319094`):**
 ```
-## Bug: mensagem duplicada no ticket após rajada
-
-### Reprodução:
-1. Enviar 3 mensagens em < 2s para a mesma instância
-2. Worker processa 2 lotes em vez de 1
+## Bug: testes interferem uns nos outros no Windows
 
 ### Investigação:
-- Trace mostra dois consumers pegando eventos do mesmo contato
-- Lock de debounce expira antes do fim da janela de acumulação
-- Introduzido no commit abc123 (ajuste do TTL do lock)
+- `Temporario::novo` montava o nome da pasta com PID + hora em nanossegundos
+- No Windows o relógio é grosso: dois testes simultâneos recebiam a mesma hora
+- `create_dir_all` aceitava a pasta já existente e os dois a dividiam
 
 ### Causa raiz:
-TTL do lock menor que a janela de debounce → segundo consumer
-adquire o lock e processa a rajada parcial.
+Hora usada como identificador único.
 
 ### Fix:
-TTL = janela + margem; teste de regressão
-`debounce_burst_results_in_single_batch` em tests/event_bus/.
+Contador atômico no nome e `create_dir`, que falha se a pasta já existe.
 ```
 
 ## Quality Bar
 
-- Sempre reproduzir antes de investigar; preferir reprodução por teste
-- Para bugs de dados, validar contra banco real (transação+rollback), nunca mock
-- Checar se o bug existe em outros pontos (mesmo padrão em outro handler/feature)
+- Sempre reproduzir antes de corrigir; preferir reprodução por teste
+- Reproduza num projeto temporário, com o classificador gravado; nunca no estado real de uma sessão
+- Checar se o mesmo padrão existe em outros pontos
 - Causa raiz documentada em pt-br; teste de regressão obrigatório no fix
-- Bug de tenant isolation é severidade máxima: validar policies RLS + filtro `tenant_id`
+- Chave ou segredo em saída, log ou estado é severidade máxima
 
 ## Resource Strategy
 

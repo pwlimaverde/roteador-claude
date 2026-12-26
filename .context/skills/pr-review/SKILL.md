@@ -10,13 +10,17 @@ scaffoldVersion: "2.0.0"
 ---
 ## Workflow
 
-1. Leia a descrição do PR e o plano/feature relacionado (`.context/plans/` ou `doc_dev/`)
-2. Confirme o gitflow: base correta (`dev` para feature/bugfix; `main` só p/ hotfix/release) e branch com prefixo certo
-3. Verifique que os gates da stack passaram: Rust (`clippy --all-targets -- -D warnings`, `fmt --check`, testes), Python (`ruff`, `pyright`, pytest), Flutter (`analyze`, `test`)
-4. Revise arquivo por arquivo com foco nas fronteiras: app de negócio importando `infrastructure_*` é bloqueio; query sem `tenant_id` é bloqueio
-5. Cheque commits: inglês, conventional commits, sem `Co-Authored-By`/rodapés de IA
-6. Verifique testes novos para regra nova e doc atualizada no mesmo PR
-7. Aprove, peça mudanças ou comente — distinguindo obrigatório de sugestão
+O padrão do projeto é merge local `--no-ff` na `dev`, sem PR (`docs/gitflow.md`). Use esta
+skill quando houver um PR ou para revisar a branch inteira antes do merge.
+
+1. Leia a descrição do PR (ou os commits) e o plano relacionado em `docs/planejamento/`
+2. Confirme o gitflow: `feature/*` volta para a `dev`; só `release/*` e `hotfix/*` vão para a `main`
+3. Verifique que o `ci.yml` está verde no head: jobs `rust`, `windows`, `release`, `plugin` e `binarios`
+4. Revise arquivo por arquivo: I/O em `rust/nucleo` é bloqueio; segredo exposto é bloqueio
+5. Confira o diff de `corpus/casos.json`: cada `esperado` alterado precisa de motivo
+6. Cheque commits: pt-br, tipo no início, sem menção a ferramenta ou modelo
+7. Verifique testes novos para regra nova e doc atualizada na mesma branch
+8. Aprove, peça mudanças ou comente — distinguindo obrigatório de sugestão
 
 ## Examples
 
@@ -24,22 +28,21 @@ scaffoldVersion: "2.0.0"
 ```
 Bom progresso, mas há bloqueios:
 
-1. apps/worker importa infrastructure_postgres direto — dados só via
-   RPC ao data_postgres (handler novo, não dependência direta).
-2. Query em handler_list_tickets sem filtro tenant_id (RLS é a segunda
-   barreira, não a única).
-3. Falta teste para a variante de erro de `decidir_politica_ticket`.
+1. rust/nucleo/src/politica.rs lê variável de ambiente — o núcleo é puro;
+   leia em rust/cli e passe na `Entrada`.
+2. O comando novo lê o JSON, altera e grava sem trava: duas chamadas
+   simultâneas perdem uma das alterações.
+3. Falta teste para o classificador fora do prazo.
 
-Sugestão (não bloqueia): extrair a montagem do Envelope repetida
-nos 3 handlers para um helper em tests/common/.
+Sugestão (não bloqueia): usar `gravar_json` em vez de repetir a escrita.
 ```
 
 ## Quality Bar
 
-- Fronteiras arquiteturais e isolamento de tenant são bloqueios, não sugestões
+- Pureza do núcleo, contrato do corpus e sigilo da chave são bloqueios, não sugestões
 - Feedback específico com caminho do arquivo e alternativa concreta
-- Sem `unwrap()`/`expect()` novos em produção Rust
-- Comentários do código em pt-br; commits em inglês sem auto-referência de IA
+- Sem `unwrap()`/`expect()` novos em produção
+- Comentários e commits em pt-br
 - Aprovar somente com CI verde e confiança real na mudança
 
 ## Resource Strategy
