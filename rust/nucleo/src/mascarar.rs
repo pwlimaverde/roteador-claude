@@ -1,6 +1,7 @@
 //! Regras de segredo, aplicadas em ordem.
 
 use regex::Regex;
+use serde_json::Value;
 use std::sync::OnceLock;
 
 /// Padrões, em ordem, com o texto de troca.
@@ -18,9 +19,9 @@ const FONTES: [(&str, &str); 9] = [
         r"\b(?:sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|AKIA)[A-Za-z0-9_\-]{10,}",
         "<token>",
     ),
-    // Só `chave=valor`/`chave: valor`: "trocar a senha do usuário" fica intacto.
+    // Só `chave=valor`/`chave: valor`, com prefixo (`DB_PASSWORD=`) ou em JSON (`"senha": "x"`): "trocar a senha do usuário" fica intacto.
     (
-        r"(?i)\b(api[_-]?key|token|secret|senha|password|passwd)\s*[:=]\s*\S+",
+        r#"(?i)\b([\w-]*(?:api[_-]?key|token|secret|senha|password|passwd))["'\\]{0,4}\s*[:=]\s*\S+"#,
         "${1}=<segredo>",
     ),
     (r"(?i)\bbearer\s+\S+", "Bearer <segredo>"),
@@ -72,6 +73,43 @@ fn padrao(i: usize) -> Option<&'static Regex> {
         .get(i)?
         .get_or_init(|| Regex::new(FONTES[i].0).ok())
         .as_ref()
+}
+
+/// Chave de JSON cujo valor é segredo, seja qual for o formato dele.
+fn chave_secreta(chave: &str) -> bool {
+    let c = chave.to_lowercase().replace('-', "_");
+    [
+        "api_key",
+        "apikey",
+        "token",
+        "secret",
+        "senha",
+        "password",
+        "passwd",
+        "authorization",
+    ]
+    .iter()
+    .any(|s| c.ends_with(s))
+}
+
+/// `mascarar` em cada texto do JSON; o valor de uma chave de segredo sai inteiro.
+pub fn mascarar_json(v: &Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(mascarar(s)),
+        Value::Array(l) => l.iter().map(mascarar_json).collect(),
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, x)| {
+                let novo = if chave_secreta(k) && !x.is_null() {
+                    Value::String("<segredo>".into())
+                } else {
+                    mascarar_json(x)
+                };
+                (k.clone(), novo)
+            })
+            .collect(),
+        outro => outro.clone(),
+    }
 }
 
 /// Remove o que parece segredo antes de sair da máquina ou ir para o log.
@@ -129,6 +167,19 @@ mod testes {
 
     #[test]
     fn mascara_semantica() {
+        for t in [
+            r#"{"password": "hunter2"}"#,
+            r#"{\"senha\": \"hunter2\"}"#,
+            "DB_PASSWORD=hunter2",
+        ] {
+            assert!(!mascarar(t).contains("hunter2"), "{t}");
+        }
+        let v = serde_json::json!({"user": "a", "x": [{"access_token": "b c d"}], "cmd": "PGPASSWORD=q ls"});
+        let m = mascarar_json(&v).to_string();
+        assert!(
+            m.contains("\"user\":\"a\"") && !m.contains("b c d") && !m.contains("=q"),
+            "{m}"
+        );
         assert_eq!(
             mascarar("usa o token=abc123 no header"),
             "usa o token=<segredo> no header"

@@ -163,3 +163,60 @@ fn resumo_preserva_as_tarefas_da_sessao() {
     c.rodar(&["modo", "off"], "");
     assert_eq!(evento("s", json!({})).1, "");
 }
+
+#[test]
+fn compactar_pelo_jev_com_controle() {
+    let c = Casa::novo();
+    let saida = "linha de código ".repeat(9000);
+    let mut m = vec![json!({"role": "user", "text": "conserte", "toolUses": [], "handle": "h"})];
+    for i in 0..5 {
+        m.push(json!({"role": "assistant", "text": "", "toolUses":
+            [{"tool_use_id": format!("r{i}"), "tool": "Read", "input": {"p": i}, "text": saida}]}));
+        m.push(
+            json!({"role": "user", "text": "", "toolUses": [], "toolResults":
+            [{"tool_use_id": format!("r{i}"), "text": saida, "isError": false}]}),
+        );
+    }
+    for _ in 0..6 {
+        m.push(json!({"role": "assistant", "text": "fim", "toolUses": []}));
+    }
+    let respostas: serde_json::Map<String, Value> = (1..=5)
+        .flat_map(|i| [format!("call_t{i}"), format!("result_t{i}")])
+        .map(|k| (k, json!({"noul": 0.1})))
+        .collect();
+    fs::write(
+        c.0 .0.join("respostas.json"),
+        json!({"respostas": respostas}).to_string(),
+    )
+    .unwrap();
+    let evento = json!({"trigger": "auto", "messages": m}).to_string();
+    let rodar = || -> Value {
+        let (codigo, saida) = c.rodar(&["compactar"], &evento);
+        assert_eq!(codigo, 0);
+        serde_json::from_str(&saida).unwrap()
+    };
+    // Sobram o pedido e as 6 mensagens mais novas, devolvidos pelo índice.
+    assert_eq!(rodar()["mensagens"], json!([0, 11, 12, 13, 14, 15, 16]));
+    let log = fs::read_to_string(c.projeto().join(".claude/roteador/compactacoes.jsonl")).unwrap();
+    assert!(
+        log.contains("\"gatilho\":\"auto\"") || log.contains("\"gatilho\": \"auto\""),
+        "{log}"
+    );
+
+    c.rodar(&["modo", "direto", "80k"], "");
+    assert_eq!(c.rodar(&["modo", "compactador", "claude"], "").0, 0);
+    assert_eq!(rodar(), json!({"motivo": "desligado"}));
+    // Uma escolha não apaga a outra.
+    assert!(c.rodar(&["modo"], "").1.contains("80000"));
+    assert_eq!(c.rodar(&["modo", "compactador", "x"], "").0, 1);
+    c.rodar(&["modo", "compactador", "jev"], "");
+    assert!(rodar()["mensagens"].is_array());
+    // Configuração quebrada: nada sai da máquina.
+    let cfg = c.projeto().join(".claude/roteador/config.json");
+    let boa = fs::read_to_string(&cfg).unwrap();
+    fs::write(&cfg, "{ quebrada").unwrap();
+    assert_eq!(rodar(), json!({"motivo": "configuracao_invalida"}));
+    fs::write(&cfg, boa).unwrap();
+    let (codigo, saida) = c.rodar(&["compactar"], "lixo");
+    assert_eq!((codigo, saida.contains("motivo")), (0, true));
+}

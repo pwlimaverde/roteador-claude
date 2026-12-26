@@ -189,6 +189,48 @@ fn linha_compactar(c: &Caminhos, config: &Value) -> String {
 
 // ------------------------------------------------------------ resposta direta
 
+/// Troca uma escolha do `/roteador`, mantendo as outras.
+fn guardar(c: &Caminhos, chave: &str, valor: Value) -> std::io::Result<()> {
+    let arquivo = c.estado.join(ARQUIVO);
+    let mut v = ler_json(&arquivo).unwrap_or_else(|| json!({}));
+    v[chave] = valor;
+    gravar_json(&arquivo, &v)
+}
+
+/// Quem compacta: o Jev (padrão, `compactador.rs`) ou só o resumo do Claude Code.
+pub fn usa_jev(c: &Caminhos, config: &Value) -> bool {
+    let escolha = ler_json(&c.estado.join(ARQUIVO))
+        .map(|v| campo(&v, "compactador").clone())
+        .filter(|v| !v.is_null())
+        .unwrap_or_else(|| da_config(config, "compactador").clone());
+    escolha.as_str() != Some("claude")
+}
+
+/// `modo compactador <jev|claude>`.
+pub fn compactador(c: &Caminhos, config: &Value, valor: Option<&str>) -> i32 {
+    if let Some(texto) = valor {
+        let novo = texto.to_lowercase();
+        if !["jev", "claude"].contains(&novo.as_str()) {
+            eprintln!("erro: use `jev` ou `claude`");
+            return 1;
+        }
+        if let Err(e) = guardar(c, "compactador", json!(novo)) {
+            eprintln!("erro: {e}");
+            return 1;
+        }
+    }
+    println!("{}", linha_compactador(c, config));
+    0
+}
+
+fn linha_compactador(c: &Caminhos, config: &Value) -> String {
+    if usa_jev(c, config) {
+        "compactador: jev (sem resumo; o do Claude Code entra se não compensar)".into()
+    } else {
+        "compactador: claude (resumo)".into()
+    }
+}
+
 fn teto_da_config(config: &Value) -> u64 {
     da_config(config, "direto_ate_tokens")
         .as_u64()
@@ -217,7 +259,7 @@ pub fn direto(c: &Caminhos, config: &Value, valor: Option<&str>) -> i32 {
             eprintln!("erro: use `on`, `off` ou de 10k a 1M (ex.: 80k)");
             return 1;
         }
-        if let Err(e) = gravar_json(&c.estado.join(ARQUIVO), &json!({"direto_ate_tokens": novo})) {
+        if let Err(e) = guardar(c, "direto_ate_tokens", novo) {
             eprintln!("erro: {e}");
             return 1;
         }
@@ -235,8 +277,9 @@ fn linha_direto(c: &Caminhos, config: &Value) -> String {
 
 pub fn linhas_status(c: &Caminhos, config: &Value) -> String {
     format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         linha_compactar(c, config),
+        linha_compactador(c, config),
         linha_direto(c, config)
     )
 }
