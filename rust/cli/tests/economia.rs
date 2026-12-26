@@ -63,6 +63,15 @@ impl Casa {
     }
     /// Contexto injetado para uma mensagem, com a sessão num modelo e tamanho dados.
     fn mensagem(&self, modelo: &str, tokens: u64, nivel: &str, texto: f64) -> String {
+        let saida = self.enviar(modelo, tokens, nivel, texto);
+        let v: Value = serde_json::from_str(&saida).unwrap();
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+    /// Saída crua do gancho para a mesma mensagem.
+    fn enviar(&self, modelo: &str, tokens: u64, nivel: &str, texto: f64) -> String {
         let t = self.0 .0.join("t.jsonl");
         let fala = json!({"type": "assistant", "message": {"model": modelo,
             "usage": {"input_tokens": 0, "cache_read_input_tokens": tokens}}});
@@ -78,11 +87,12 @@ impl Casa {
         .unwrap();
         let e = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s",
             "prompt": "o que significa esse erro?", "transcript_path": t});
-        let v: Value = serde_json::from_str(&self.rodar(&["hook"], &e.to_string()).1).unwrap();
-        v["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .to_string()
+        self.rodar(&["hook"], &e.to_string()).1
+    }
+    fn ultima_linha(&self, arquivo: &str) -> Value {
+        let arq = self.projeto().join(".claude/roteador").join(arquivo);
+        let texto = fs::read_to_string(arq).unwrap();
+        serde_json::from_str(texto.lines().last().unwrap()).unwrap()
     }
 }
 
@@ -166,6 +176,21 @@ fn pergunta_simples_e_respondida_na_sessao_pequena() {
 }
 
 #[test]
+fn sombra_registra_a_resposta_direta_como_o_modo_on() {
+    for (tokens, esperado) in [(60_000, json!(true)), (150_000, Value::Null)] {
+        for modo in ["on", "sombra"] {
+            let c = Casa::novo();
+            assert_eq!(c.rodar(&["modo", modo], "").0, 0);
+            let saida = c.enviar(HAIKU, tokens, "simples", 0.9);
+            assert_eq!(saida.trim().is_empty(), modo == "sombra", "{modo}: {saida}");
+            let d = c.ultima_linha("decisoes.jsonl");
+            assert_eq!(d["modo"], modo);
+            assert_eq!(d["execucao_direta"], esperado, "{modo} {tokens}: {d}");
+        }
+    }
+}
+
+#[test]
 fn resumo_preserva_as_tarefas_da_sessao() {
     let c = Casa::novo();
     c.rodar(&["modo", "on"], "");
@@ -227,6 +252,19 @@ fn compactar_pelo_jev_com_controle() {
         log.contains("\"gatilho\":\"auto\"") || log.contains("\"gatilho\": \"auto\""),
         "{log}"
     );
+
+    // Sombra: a conversa não muda, e o registro diz o que o `on` faria.
+    let no_on = c.ultima_linha("compactacoes.jsonl");
+    assert_eq!(c.rodar(&["modo", "sombra"], "").0, 0);
+    assert_eq!(rodar(), json!({"motivo": "sombra"}));
+    let na_sombra = c.ultima_linha("compactacoes.jsonl");
+    assert_eq!(na_sombra["modo"], "sombra");
+    assert_eq!(na_sombra["motivo_do_resumo"], "sombra");
+    for chave in ["tokens_antes", "tokens_depois", "chamadas_removidas"] {
+        assert!(na_sombra[chave].is_u64(), "{na_sombra}");
+        assert_eq!(na_sombra[chave], no_on[chave], "{chave}");
+    }
+    c.rodar(&["modo", "on"], "");
 
     c.rodar(&["modo", "direto", "80k"], "");
     assert_eq!(c.rodar(&["modo", "compactador", "claude"], "").0, 0);

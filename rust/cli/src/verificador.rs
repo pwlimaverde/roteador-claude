@@ -37,6 +37,9 @@ const MARGEM_ESPERA_MIN: f64 = 10.0;
 /// Relatório injetado e não confirmado por um `Stop` volta para a fila depois disto.
 const PRAZO_CONFIRMACAO_MIN: i64 = 30;
 const LIMITE_RELATORIO: usize = 5000;
+/// Quanto o ponto salvo pode anteceder o limite na retomada limpa. A pausa pela cota grava o ponto
+/// pouco antes de parar; mais que isto, houve trabalho que ele não conta.
+const PONTO_ANTES_DO_LIMITE_S: i64 = 10 * 60;
 
 // ------------------------------------------------------------ executor
 /// Por que o comando não terminou normalmente.
@@ -1044,14 +1047,15 @@ impl<'a> Verificador<'a> {
 
     /// Ponto com que retomar numa conversa limpa, em vez de reabrir a antiga. Só quando compensa:
     /// a conversa é grande, a pausa foi longa (o cache dela venceu e seria relido inteiro) e o
-    /// relatório `parcial` deste pedido diz de onde continuar.
+    /// relatório `parcial` deste pedido, gravado perto do limite, diz de onde continuar.
     fn ponto_para_retomada_limpa(
         &self,
         s: &Map<String, Value>,
         cfg: &Map<String, Value>,
     ) -> Option<String> {
         let limite = s.get("limite")?;
-        let pausa = agora() - de_iso(campo(limite, "detectado_em"))?;
+        let parou = de_iso(campo(limite, "detectado_em"))?;
+        let pausa = agora() - parou;
         if !verdadeiro(cfg.get("retomada_limpa")?)
             || s.get("origem").is_some_and(verdadeiro)
             || pausa < minutos(cfg, "retomada_limpa_min") as i64
@@ -1072,7 +1076,9 @@ impl<'a> Verificador<'a> {
         if pela_metade {
             return None;
         }
-        let ponto = relatorio::ponto_salvo(self.c, tid, de_iso(s.get("pedido_em")?)?)?;
+        // Deste pedido e do momento da parada: o trabalho posterior ao ponto não estaria nele.
+        let desde = de_iso(s.get("pedido_em")?)?.max(parou - PONTO_ANTES_DO_LIMITE_S);
+        let ponto = relatorio::ponto_salvo(self.c, tid, desde)?;
         Some(fatiar(&ponto.corpo, LIMITE_RELATORIO).to_string())
     }
 
@@ -2149,14 +2155,38 @@ mod testes {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Estado de uma pausa longa em conversa grande, com o ponto salvo; devolve o comando usado.
-    fn retomar_pausa_longa(nome: &str, tokens: u64, subagente: &str) -> Vec<String> {
+    /// Pausa longa em conversa grande, com o ponto salvo. Os horários são em segundos atrás.
+    struct Pausa {
+        tokens: u64,
+        subagente: &'static str,
+        pedido: i64,
+        ponto: i64,
+        limite: i64,
+        origem: Option<&'static str>,
+        cfg: Value,
+    }
+
+    /// Caso em que a retomada limpa vale; cada teste muda uma condição.
+    fn pausa() -> Pausa {
+        Pausa {
+            tokens: 200_000,
+            subagente: "completed",
+            pedido: 9000,
+            ponto: 7300,
+            limite: 7200,
+            origem: None,
+            cfg: json!({}),
+        }
+    }
+
+    /// Roda o verificador sobre a pausa; devolve o comando usado e o estado final.
+    fn retomar_pausa(nome: &str, p: Pausa) -> (Vec<String>, Value) {
         let base = base_temporaria(nome);
         let c = caminhos(&base);
         let tid = "T-20260101-0001";
         let conversa = base.join("s1.jsonl");
         let uso = json!({"type": "assistant", "message": {"model": "claude-opus-5-6",
-            "usage": {"input_tokens": tokens}}});
+            "usage": {"input_tokens": p.tokens}}});
         // O erro de limite entra como resposta sintética, sem uso.
         let erro = json!({"type": "assistant", "message": {"model": "<synthetic>",
             "usage": {"input_tokens": 0}}});
@@ -2165,7 +2195,7 @@ mod testes {
         std::fs::write(
             c.tarefas.join(format!("{tid}.json")),
             json!({"id": tid, "titulo": "bug", "estado": "em_andamento",
-                "subagentes": [{"id": "a1", "estado": subagente}]})
+                "subagentes": [{"id": "a1", "estado": p.subagente}]})
             .to_string(),
         )
         .unwrap();
@@ -2179,45 +2209,126 @@ mod testes {
                 "---\ntarefa: {tid}\ntitulo: bug\nprojeto: app\ntipo: correcao\nsituacao: parcial\n\
                  inicio: {0}\nfim: {0}\n---\n\n## Objetivo\na\n\n## O que foi feito\nb\n\n\
                  ## Resultado\nc\n\n## Pendências\nfalta o teste\n",
-                escrever_iso(agora() - 7300)
+                escrever_iso(agora() - p.ponto)
             ),
         )
         .unwrap();
         let mut s = sessao_limite(&c, 1);
         s["transcript"] = json!(conversa.to_string_lossy());
-        s["pedido_em"] = json!(escrever_iso(agora() - 9000));
-        s["limite"]["detectado_em"] = json!(escrever_iso(agora() - 7200));
+        s["pedido_em"] = json!(escrever_iso(agora() - p.pedido));
+        s["limite"]["detectado_em"] = json!(escrever_iso(agora() - p.limite));
         s["limite"]["tarefa_id"] = json!(tid);
-        gravar_estado(
-            &c,
-            json!({"s1": s}),
-            json!({"retomada_destacada": false, "claude_bin": "/falso/claude"}),
-        );
-        let falso = Falso::ok(r#"{"result": "ok", "subtype": "success"}"#);
+        if let Some(o) = p.origem {
+            s["origem"] = json!(o);
+        }
+        let mut cfg = json!({"retomada_destacada": false, "claude_bin": "/falso/claude"});
+        cfg.as_object_mut()
+            .unwrap()
+            .extend(p.cfg.as_object().unwrap().clone());
+        gravar_estado(&c, json!({"s1": s}), cfg);
+        let falso = Falso::ok(r#"{"result": "relatório da retomada", "subtype": "success"}"#);
         Verificador::novo(&c, &falso).verificar(false).unwrap();
         let comando = falso.ultimo.lock().unwrap().clone();
+        let estado = ler_estado(&c);
         let _ = std::fs::remove_dir_all(&base);
-        comando
+        (comando, estado)
     }
 
     #[test]
     fn pausa_longa_em_conversa_grande_retoma_do_ponto_salvo() {
-        let comando = retomar_pausa_longa("limpa", 200_000, "completed");
+        let (comando, estado) = retomar_pausa("limpa", pausa());
         assert!(!comando.contains(&"--resume".to_string()), "{comando:?}");
+        assert!(!comando.contains(&"--fork-session".to_string()));
         let texto = comando.last().unwrap();
         for parte in ["conversa limpa", "corrige o bug", "falta o teste"] {
             assert!(texto.contains(parte), "{parte}: {texto}");
         }
+        // O dono está na sessão original: o relatório da conversa nova vai para ela.
+        let fila = estado["relatorios"].as_array().unwrap();
+        assert_eq!(fila.len(), 1, "{estado}");
+        assert_eq!(fila[0]["destino"], "s1");
+        assert!(texto_simples(&fila[0]["texto"]).contains("relatório da retomada"));
     }
 
     #[test]
-    fn conversa_pequena_ou_subagente_parado_reabrem_a_mesma() {
-        for (nome, tokens, subagente) in [
-            ("pequena", 50_000, "completed"),
-            ("pela-metade", 200_000, "interrompido"),
-        ] {
-            let comando = retomar_pausa_longa(nome, tokens, subagente);
+    fn sem_todas_as_condicoes_a_mesma_conversa_e_reaberta() {
+        let casos = [
+            (
+                "pequena",
+                Pausa {
+                    tokens: 50_000,
+                    ..pausa()
+                },
+            ),
+            (
+                "pela-metade",
+                Pausa {
+                    subagente: "interrompido",
+                    ..pausa()
+                },
+            ),
+            (
+                "pausa-curta",
+                Pausa {
+                    ponto: 1900,
+                    limite: 1800,
+                    ..pausa()
+                },
+            ),
+            (
+                "desligada",
+                Pausa {
+                    cfg: json!({"retomada_limpa": false}),
+                    ..pausa()
+                },
+            ),
+            // Já nasceu de uma retomada: o relatório iria para a sessão errada.
+            (
+                "com-origem",
+                Pausa {
+                    origem: Some("s0"),
+                    ..pausa()
+                },
+            ),
+            // Ponto de um pedido anterior, embora perto do limite.
+            (
+                "outro-pedido",
+                Pausa {
+                    pedido: 7250,
+                    ..pausa()
+                },
+            ),
+            // Ponto deste pedido, mas horas antes do limite: o que veio depois ficaria de fora.
+            (
+                "ponto-antigo",
+                Pausa {
+                    pedido: 8 * 3600 + 60,
+                    ponto: 8 * 3600,
+                    ..pausa()
+                },
+            ),
+            (
+                "fora-da-janela",
+                Pausa {
+                    ponto: 7200 + PONTO_ANTES_DO_LIMITE_S + 60,
+                    ..pausa()
+                },
+            ),
+        ];
+        for (nome, p) in casos {
+            let (comando, _) = retomar_pausa(nome, p);
             assert!(comando.contains(&"--resume".to_string()), "{nome}");
+        }
+    }
+
+    #[test]
+    fn ponto_dentro_da_janela_ou_depois_do_limite_vale() {
+        for (nome, ponto) in [
+            ("na-janela", 7200 + PONTO_ANTES_DO_LIMITE_S - 60),
+            ("depois", 7000),
+        ] {
+            let (comando, _) = retomar_pausa(nome, Pausa { ponto, ..pausa() });
+            assert!(!comando.contains(&"--resume".to_string()), "{nome}");
         }
     }
 

@@ -11,14 +11,14 @@ plano 49 (uma por fase entregue).
 - `roteador gastos`: consumo por modelo, tarefa e agente, a partir das transcrições (`--json`).
 - `roteador porque <skill>`: por que ela foi ou não indicada na última mensagem.
 - `roteador catalogo enxugar`: propõe `skillOverrides` para as skills sem uso. Só propõe.
-- Modo `sombra`: decide e registra, sem mostrar nada à sessão. `roteador avaliar --sombra` compara com
-  o que ela usou.
+- Modo `sombra`: decide e registra, sem mostrar nada à sessão nem trocar a conversa na compactação.
+  `roteador avaliar --sombra` compara com o que ela usou.
 - Reserva por palavras: sem resposta do classificador, a skill é escolhida pelas palavras da
   mensagem, só com folga clara (`classificador.reserva`).
 - Pausa pela cota: a 90% da janela de 5 horas ou de 7 dias, a sessão é avisada para salvar o ponto e
   parar; o verificador a retoma após a reabertura (`pausa_cota_pct`). Depende da linha de status.
 - Retomada em conversa limpa: pausa longa em conversa grande recomeça pelo ponto salvo, sem reler o
-  histórico (`retomada_limpa`).
+  histórico (`retomada_limpa`). O ponto precisa ser de no máximo 10 minutos antes do limite.
 - Sugestão de sessão nova quando o assunto muda em conversa grande, uma vez por sessão
   (`economia.sessao_nova_acima_de`).
 - No modo `on`: limites para subagentes e saída de comandos, conferência do pedido, modelo fixado e

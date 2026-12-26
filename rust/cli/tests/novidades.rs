@@ -227,6 +227,97 @@ fn cota_folgada_ou_usuario_que_segue_nao_pausam() {
     assert!(!p.mensagem("continua").contains("[cota]"));
 }
 
+/// Muda um arquivo JSON da continuidade.
+fn mudar_continuidade(p: &Projeto, nome: &str, mudar: impl FnOnce(&mut Value)) {
+    let arq = p.base().join("continuidade").join(nome);
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(&arq).unwrap()).unwrap();
+    mudar(&mut v);
+    fs::write(&arq, v.to_string()).unwrap();
+}
+
+#[test]
+fn leitura_velha_da_cota_nao_avisa() {
+    for (idade, avisa) in [(14 * 60, true), (16 * 60, false), (-120, false)] {
+        let p = Projeto::novo();
+        iniciar(&p);
+        cota(&p, 95.0, agora() + 3600);
+        mudar_continuidade(&p, "cota.json", |v| {
+            v["em"] = json!(escrever_iso(agora() - idade));
+        });
+        assert_eq!(p.mensagem("continua").contains("[cota]"), avisa, "{idade}");
+    }
+}
+
+#[test]
+fn cota_no_fim_fica_em_silencio_na_sombra_e_na_retomada() {
+    let p = Projeto::novo();
+    iniciar(&p);
+    cota(&p, 95.0, agora() + 3600);
+    let ferramenta = json!({"tool_name": "Agent", "tool_input": {}, "tool_response": {}});
+    for modo in ["sombra", "off"] {
+        fs::write(p.estado().join("modo"), modo).unwrap();
+        assert_eq!(p.mensagem("continua"), "", "{modo}");
+        let v = p.evento("PostToolUse", ferramenta.clone()).to_string();
+        assert!(!v.contains("[cota]"), "{modo}: {v}");
+    }
+    // O silêncio não gastou o aviso da janela.
+    fs::write(p.estado().join("modo"), "on").unwrap();
+    assert!(p.mensagem("continua").contains("[cota]"));
+
+    let p = Projeto::novo().variavel("ROTEADOR_CONTINUIDADE_ORIGEM", "s0");
+    iniciar(&p);
+    cota(&p, 95.0, agora() + 3600);
+    assert!(!p.mensagem("continua").contains("[cota]"));
+}
+
+#[test]
+fn pausa_pela_cota_espera_o_subagente_terminar() {
+    let p = Projeto::novo();
+    iniciar(&p);
+    cota(&p, 92.0, agora() + 3600);
+    assert!(p.mensagem("continua").contains("[cota]"));
+    salvar_ponto(&p);
+    let rodando = json!({"background_tasks": [{"type": "subagent", "status": "running"}]});
+    p.evento("Stop", rodando);
+    assert_ne!(sessao(&p)["situacao"], "limite");
+}
+
+#[test]
+fn ponto_anterior_ao_aviso_ou_janela_ja_reaberta_nao_pausam() {
+    let p = Projeto::novo();
+    iniciar(&p);
+    salvar_ponto(&p);
+    // As datas têm precisão de segundos.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    cota(&p, 92.0, agora() + 3600);
+    // Pela ferramenta: uma mensagem nova poderia trocar a tarefa corrente, e o motivo seria outro.
+    let tarefa = p.tarefa();
+    let ferramenta = json!({"tool_name": "Agent", "tool_input": {}, "tool_response": {}});
+    let v = p.evento("PostToolUse", ferramenta).to_string();
+    assert!(v.contains("[cota]") && v.contains(&tarefa), "{v}");
+    p.evento("Stop", json!({}));
+    assert_eq!(p.tarefa(), tarefa);
+    assert_eq!(sessao(&p)["situacao"], "concluida");
+    // O mesmo ponto, regravado depois do aviso, pausa.
+    salvar_ponto(&p);
+    mudar_continuidade(&p, "estado.json", |v| {
+        v["sessoes"]["s1"]["situacao"] = json!("em_andamento");
+    });
+    p.evento("Stop", json!({}));
+    assert_eq!(sessao(&p)["situacao"], "limite");
+
+    let p = Projeto::novo();
+    iniciar(&p);
+    cota(&p, 92.0, agora() + 3600);
+    assert!(p.mensagem("continua").contains("[cota]"));
+    salvar_ponto(&p);
+    mudar_continuidade(&p, "estado.json", |v| {
+        v["sessoes"]["s1"]["cota"]["reset_em"] = json!(escrever_iso(agora() - 1));
+    });
+    p.evento("Stop", json!({}));
+    assert_eq!(sessao(&p)["situacao"], "concluida");
+}
+
 #[test]
 fn mapa_lista_declaracoes_com_as_linhas() {
     let p = Projeto::novo();

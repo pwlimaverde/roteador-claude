@@ -2142,8 +2142,9 @@ fn decidir_mensagem(
             };
         }
     }
-    let direta =
-        modo == "on" && economia::vale_direto(c, config, entrada, &d, escolha.tarefa.as_ref());
+    // Na sombra também: o registro mostra o que o `on` faria.
+    let direta = matches!(modo.as_str(), "on" | "sombra")
+        && economia::vale_direto(c, config, entrada, &d, escolha.tarefa.as_ref());
     for (k, val) in aplicar_tarefa(
         c,
         config,

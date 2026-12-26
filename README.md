@@ -133,7 +133,8 @@ motivo). Desative o plugin `fast-jev-compaction`, se o tiver: os dois tratariam 
 
 ### Modo `sombra`
 
-`/roteador:roteador sombra` decide e registra como no modo `on`, mas nada chega à sessão. Depois de alguns dias,
+`/roteador:roteador sombra` decide e registra como no modo `on`, mas nada chega à sessão: a compactação
+pelo Jev também só fica registrada, e o resumo é o do Claude Code. Depois de alguns dias,
 `roteador avaliar --sombra` mostra quantas skills indicadas batem com as que a sessão usou.
 
 ### Sem o classificador
@@ -148,7 +149,7 @@ Ficam em `~/.claude/roteador-continuidade/config.json`:
 | Chave | Padrão | Efeito |
 |---|---|---|
 | `pausa_cota_pct` | 90 | Uso da janela (5 horas ou 7 dias) em que a sessão é avisada para salvar o ponto e parar; 0 desliga |
-| `retomada_limpa` | `true` | Retoma pelo ponto salvo, em conversa nova, quando a antiga é grande e a pausa foi longa |
+| `retomada_limpa` | `true` | Retoma pelo ponto salvo, em conversa nova, quando a antiga é grande, a pausa foi longa e o ponto é de no máximo 10 minutos antes do limite |
 | `retomada_limpa_min` | 60 | Pausa mínima, em minutos |
 | `retomada_limpa_tokens` | 150000 | Tamanho mínimo da conversa |
 
