@@ -39,6 +39,7 @@ cd rust && systemd-run --scope -p MemoryMax=2G -p CPUQuota=100% \
 ## Limites
 
 - Trabalhe só na sua etapa: ninguém aprova o que implementou.
+- O campo `model` de cada agente vale quando ele é chamado sem modelo. Pelo roteador vale o do nível da tarefa, com o piso de `modelo_minimo` em `.claude/roteador/config.json`: mude os dois juntos.
 - Nada de `push --force`, de versionar `bin/` ou `.env`, nem de trocar o binário em uso.
 - Segredos nunca aparecem em saída, log, estado, commit ou resposta.
 - Comentários e commits em pt-br, sem citar ferramenta de IA nem `Co-Authored-By`.
