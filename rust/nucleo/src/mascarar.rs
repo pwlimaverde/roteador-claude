@@ -4,31 +4,137 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::OnceLock;
 
-/// Padrões, em ordem, com o texto de troca.
-const FONTES: [(&str, &str); 9] = [
-    (r"-----BEGIN[\s\S]*?-----END[^-]*-----", "<chave-pem>"),
+/// Nome de campo que guarda segredo, com sufixo opcional (`SECRET_ACCESS_KEY`, `password_2`).
+macro_rules! nome_secreto {
+    () => {
+        r"[\w-]*(?i-u:api[_-]?key|private[_-]?key|token|secret|segredo|senha|password|passwd|passphrase|[_-]pass)(?:[_-]?(?:access|key|base|value|hash|old|new|prod|dev|test|\d+))*"
+    };
+}
+
+/// Valor entre aspas (também com as aspas escapadas de um JSON dentro de texto): vai até a aspa
+/// final ou, sem ela, até o fim da linha.
+macro_rules! entre_aspas {
+    () => {
+        r#"(?:\\"(?:[^"\\\n]|\\\\(?:\\.|[^\\"\n])|\\[^"\\\n])*(?:\\")?|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?)"#
+    };
+}
+
+/// Padrão, texto de troca e condição necessária (barata) para o padrão casar.
+///
+/// Compilar os regexes, com `\w`, `\b` e `\d` Unicode, custa alguns milissegundos por processo,
+/// mais que o resto do gancho; só se compila o padrão que pode casar. Cada condição é uma
+/// consequência direta do padrão, então o resultado não muda.
+type Regra = (&'static str, &'static str, fn(&str) -> bool);
+
+const REGRAS: [Regra; 13] = [
+    (
+        r"-----BEGIN[\s\S]*?-----END[^-]*-----",
+        "<chave-pem>",
+        |t| t.contains("-----BEGIN"),
+    ),
     (
         r"(?i)\b(?:postgres(?:ql)?|redis|rediss|mysql|mongodb(?:\+srv)?|amqp)://\S+",
         "<url-banco>",
+        |t| t.contains("://"),
     ),
     (
         r"(?i)\bhttps?://[^\s/@]+:[^\s/@]+@\S+",
         "<url-com-credencial>",
+        |t| t.contains("://"),
     ),
     (
-        r"\b(?:sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|AKIA)[A-Za-z0-9_\-]{10,}",
+        r"\b(?:sk-|sk_live_|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|glpat-|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{10,}",
         "<token>",
+        |t| {
+            [
+                "sk-",
+                "sk_live_",
+                "ghp_",
+                "gho_",
+                "ghs_",
+                "ghu_",
+                "ghr_",
+                "github_pat_",
+                "glpat-",
+                "xox",
+                "AKIA",
+                "AIza",
+            ]
+            .iter()
+            .any(|p| t.contains(p))
+        },
     ),
-    // Só `chave=valor`/`chave: valor`, com prefixo (`DB_PASSWORD=`) ou em JSON (`"senha": "x"`): "trocar a senha do usuário" fica intacto.
+    // Cabeçalho com esquema: cobre a credencial seja qual for o formato.
     (
-        r#"(?i)\b([\w-]*(?:api[_-]?key|token|secret|senha|password|passwd))["'\\]{0,4}\s*[:=]\s*\S+"#,
-        "${1}=<segredo>",
+        r#"(?i-u:\b(authorization)["'\\]{0,4}\s*[:=]\s*["'\\]{0,3}(basic|bearer|token)\s+)[^\s"'\\]+"#,
+        "${1}: ${2} <segredo>",
+        |t| contem(t, &["authorization"]),
     ),
-    (r"(?i)\bbearer\s+\S+", "Bearer <segredo>"),
-    (r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b", "<usuario@host>"),
-    (r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b", "<ip>"),
-    (r"\b[A-Za-z0-9_\-]{40,}\b", "<valor-longo>"),
+    // Só `chave=valor`/`chave: valor`, com prefixo (`DB_PASSWORD=`) ou em JSON (`"senha": "x y"`): "trocar a senha do usuário" fica intacto.
+    (
+        concat!(
+            r"(?i)\b(",
+            nome_secreto!(),
+            r#")["'\\]{0,4}\s*[:=]\s*(?:"#,
+            entre_aspas!(),
+            r"[^\s,;&|}\])]*|(?:(?:basic|bearer)\s+)?\S+)"
+        ),
+        "${1}=<segredo>",
+        |t| t.contains([':', '=']) && tem_nome_secreto(t),
+    ),
+    // `--password valor`; um valor começado por `-` é outra opção.
+    (
+        concat!(
+            r"(?i)(--?",
+            nome_secreto!(),
+            r"|--pass)(?:\s+|=)(?:",
+            entre_aspas!(),
+            r#"|[^\s"'<-]\S*)"#
+        ),
+        "${1} <segredo>",
+        |t| t.contains('-') && tem_nome_secreto(t),
+    ),
+    // "a senha é X": o valor precisa de aspas, dígito ou símbolo; "a senha é obrigatória" fica.
+    (
+        r#"(?i)\b((?i-u:senha|password|passwd|passphrase|token|secret|segredo))((?:\s+[\w-]+){0,4}?\s+(?:é|e\u{301}|eh|is)\s*:?\s+)(?:"[^"\n]+"|'[^'\n]+'|`[^`\n]+`|[^\s"'`<]*(?:\d|[@#$%&*_+=/\\^~]|[!?.:;,-][^\s"'`!?.:;,)])[^\s"'`]*)"#,
+        "${1}${2}<segredo>",
+        tem_nome_secreto,
+    ),
+    // `Basic <base64>` solto: um trecho longo com dígito, `=` ou troca de caixa ("Basic auth" fica).
+    (
+        r"(?-u:\b([Bb]asic|BASIC)\s+[A-Za-z0-9+/]*(?:[a-z][A-Z]|[0-9=])[A-Za-z0-9+/=_-]{6,})",
+        "${1} <segredo>",
+        |t| contem(t, &["basic"]),
+    ),
+    // `(?i)` com dobra Unicode: só letras ASCII aqui, sem formas especiais.
+    (r"(?i)\bbearer\s+\S+", "Bearer <segredo>", |t| {
+        contem(t, &["bearer"])
+    }),
+    (r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b", "<usuario@host>", |t| {
+        t.contains('@')
+    }),
+    (r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b", "<ip>", |t| {
+        t.matches('.').count() >= 3
+    }),
+    (r"\b[A-Za-z0-9_\-]{40,}\b", "<valor-longo>", |t| {
+        maior_corrida_ascii(t) >= 40
+    }),
 ];
+
+/// O texto tem algum nome de campo secreto? Os nomes são comparados sem caixa e só em ASCII.
+fn tem_nome_secreto(texto: &str) -> bool {
+    contem(
+        texto,
+        &[
+            "api", "private", "token", "secret", "segredo", "senha", "pass",
+        ],
+    )
+}
+
+fn contem(texto: &str, trechos: &[&str]) -> bool {
+    let t = texto.to_ascii_lowercase();
+    trechos.iter().any(|x| t.contains(x))
+}
 
 /// Maior sequência de `[A-Za-z0-9_-]` no texto.
 fn maior_corrida_ascii(texto: &str) -> usize {
@@ -44,52 +150,53 @@ fn maior_corrida_ascii(texto: &str) -> usize {
     maior
 }
 
-/// Condição necessária (barata) para o padrão `i` casar em `texto`.
-///
-/// Compilar os nove regexes, com `\w`, `\b` e `\d` Unicode, custa cerca de 7 ms por
-/// processo, mais que o resto do gancho; só se compila o padrão que pode casar. Cada
-/// teste é uma consequência direta do padrão, então o resultado não muda.
-fn pode_casar(i: usize, texto: &str) -> bool {
-    match i {
-        0 => texto.contains("-----BEGIN"),
-        1 | 2 => texto.contains("://"),
-        3 => ["sk-", "ghp_", "gho_", "ghs_", "github_pat_", "xox", "AKIA"]
-            .iter()
-            .any(|p| texto.contains(p)),
-        4 => texto.contains([':', '=']),
-        // `(?i)` com dobra Unicode: só letras ASCII aqui, sem formas especiais.
-        5 => texto.to_lowercase().contains("bearer"),
-        6 => texto.contains('@'),
-        7 => texto.matches('.').count() >= 3,
-        8 => maior_corrida_ascii(texto) >= 40,
-        _ => true,
-    }
-}
-
 fn padrao(i: usize) -> Option<&'static Regex> {
-    static PADROES: [OnceLock<Option<Regex>>; 9] = [const { OnceLock::new() }; 9];
+    static PADROES: [OnceLock<Option<Regex>>; REGRAS.len()] =
+        [const { OnceLock::new() }; REGRAS.len()];
     // Padrões fixos e testados: uma falha aqui é erro de programação, não de entrada.
     PADROES
         .get(i)?
-        .get_or_init(|| Regex::new(FONTES[i].0).ok())
+        .get_or_init(|| Regex::new(REGRAS[i].0).ok())
         .as_ref()
 }
 
-/// Chave de JSON cujo valor é segredo, seja qual for o formato dele.
+/// Chave de JSON cujo valor é segredo, seja qual for o formato dele. Os mesmos nomes do padrão
+/// `chave=valor`, com os mesmos sufixos.
 fn chave_secreta(chave: &str) -> bool {
-    let c = chave.to_lowercase().replace('-', "_");
-    [
+    const NOMES: [&str; 13] = [
         "api_key",
         "apikey",
+        "private_key",
+        "privatekey",
         "token",
         "secret",
+        "segredo",
         "senha",
         "password",
         "passwd",
+        "passphrase",
+        "_pass",
         "authorization",
-    ]
-    .iter()
-    .any(|s| c.ends_with(s))
+    ];
+    const SUFIXOS: [&str; 10] = [
+        "access", "key", "base", "value", "hash", "old", "new", "prod", "dev", "test",
+    ];
+    let c = chave.to_lowercase().replace('-', "_");
+    let mut resto = c.as_str();
+    loop {
+        if NOMES.iter().any(|s| resto.ends_with(s)) {
+            return true;
+        }
+        let curto = resto.trim_end_matches(|x: char| x == '_' || x.is_ascii_digit());
+        let curto = SUFIXOS
+            .iter()
+            .find_map(|s| curto.strip_suffix(s))
+            .unwrap_or(curto);
+        if curto.len() == resto.len() {
+            return false;
+        }
+        resto = curto;
+    }
 }
 
 /// `mascarar` em cada texto do JSON; o valor de uma chave de segredo sai inteiro.
@@ -115,8 +222,8 @@ pub fn mascarar_json(v: &Value) -> Value {
 /// Remove o que parece segredo antes de sair da máquina ou ir para o log.
 pub fn mascarar(texto: &str) -> String {
     let mut saida = texto.to_string();
-    for (i, (_, troca)) in FONTES.iter().enumerate() {
-        if !pode_casar(i, &saida) {
+    for (i, (_, troca, pode_casar)) in REGRAS.iter().enumerate() {
+        if !pode_casar(&saida) {
             continue;
         }
         if let Some(re) = padrao(i) {
@@ -132,7 +239,7 @@ mod testes {
 
     #[test]
     fn todos_os_padroes_compilam() {
-        assert!((0..FONTES.len()).all(|i| padrao(i).is_some()));
+        assert!((0..REGRAS.len()).all(|i| padrao(i).is_some()));
     }
 
     /// O filtro barato não muda o resultado: compara com todos os padrões aplicados sempre.
@@ -140,7 +247,7 @@ mod testes {
     fn filtro_nao_muda_o_resultado() {
         let sem_filtro = |texto: &str| {
             let mut saida = texto.to_string();
-            for (i, (_, troca)) in FONTES.iter().enumerate() {
+            for (i, (_, troca, _)) in REGRAS.iter().enumerate() {
                 if let Some(re) = padrao(i) {
                     saida = re.replace_all(&saida, *troca).into_owned();
                 }
@@ -160,8 +267,87 @@ mod testes {
             longo.as_str(),
             "token=sk-abcdefghijklmn@x.y.z.w 10.0.0.1",
         ];
+        let formatos = FORMATOS.iter().map(|(t, _)| *t);
+        let casos = casos.into_iter().chain(formatos).chain(INTACTOS);
         for caso in casos {
             assert_eq!(mascarar(caso), sem_filtro(caso), "{caso}");
+        }
+    }
+
+    /// (texto, segredo fictício que não pode sobrar).
+    const FORMATOS: [(&str, &str); 27] = [
+        ("Authorization: Basic dXNlcjpwYXNz", "dXNl"),
+        (r#"{"Authorization": "Basic YTpi"}"#, "YTpi"),
+        ("curl -H 'authorization: Bearer abc123' x", "abc123"),
+        ("usa Basic dXNlcjpwYXNz no header", "dXNl"),
+        ("glpat-AbCdEfGhIjKlMnOp", "AbCd"),
+        ("chave AIzaSyA0123456789abcdefghijk aqui", "SyA0"),
+        ("AWS_SECRET_ACCESS_KEY=ab/cd+ef", "ab/cd"),
+        ("SECRET_KEY_BASE: qwe", "qwe"),
+        ("export CLIENT_SECRET_2=qwe", "qwe"),
+        ("SMTP_PASS=hunter", "hunter"),
+        ("mysql --password hunter -h x", "hunter"),
+        ("cli --token=hunter x", "hunter"),
+        ("cli --token 'minha chave' x", "chave"),
+        ("cli --db-password \"minha chave\" x", "chave"),
+        ("a senha é hunter2", "hunter2"),
+        ("A SENHA É Hunter2.", "Hunter2"),
+        ("a senha do banco de dev é h@nter", "h@nter"),
+        ("the password is hunter-x", "hunter-x"),
+        ("a senha é \"tres palavras soltas\"", "soltas"),
+        (r#"{"password": "tres palavras soltas", "a": 1}"#, "soltas"),
+        (r#"{"password":"com \" aspa dentro","a":1}"#, "dentro"),
+        (r#"{\"senha\": \"tres palavras soltas\"}"#, "soltas"),
+        (r#"{\"senha\": \"com \\\" aspa dentro\"}"#, "dentro"),
+        ("DB_PASSWORD='tres palavras soltas'", "soltas"),
+        ("token: \"sem fim da aspa", "aspa"),
+        ("token: Bearer hunter", "hunter"),
+        ("senha=\"ab\"cdef", "cdef"),
+    ];
+
+    const INTACTOS: [&str; 10] = [
+        "trocar a senha do usuário",
+        "a senha é obrigatória",
+        "a senha é obrigatória, e o token é opcional.",
+        "max_tokens: 4096",
+        "--max-tokens 4096",
+        "Basic auth",
+        "Basic authentication com JavaScript",
+        "basic functionality for TypeScript",
+        "cli --token --verbose",
+        "o token expira; a sessão é renovada",
+    ];
+
+    #[test]
+    fn cada_formato_e_mascarado() {
+        for (texto, segredo) in FORMATOS {
+            let m = mascarar(texto);
+            assert!(!m.contains(segredo), "{texto} -> {m}");
+            assert!(m.contains('<'), "{texto} -> {m}");
+        }
+        for texto in INTACTOS {
+            assert_eq!(mascarar(texto), texto);
+        }
+        // O que vem depois do valor entre aspas continua legível.
+        assert_eq!(
+            mascarar(r#"{"password":"a b","user":"x"}"#),
+            r#"{"password=<segredo>,"user":"x"}"#
+        );
+    }
+
+    #[test]
+    fn chaves_com_sufixo() {
+        for k in [
+            "AWS_SECRET_ACCESS_KEY",
+            "secretAccessKey",
+            "client-secret-2",
+            "db_pass",
+            "Authorization",
+        ] {
+            assert!(chave_secreta(k), "{k}");
+        }
+        for k in ["max_tokens", "key", "bypass", "user", "", "_1"] {
+            assert!(!chave_secreta(k), "{k}");
         }
     }
 

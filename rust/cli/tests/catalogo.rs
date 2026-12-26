@@ -481,3 +481,29 @@ fn skill_desligada_nao_volta_pela_heranca() {
         "{texto}"
     );
 }
+
+#[test]
+fn segredo_na_descricao_da_biblioteca_nao_sai() {
+    let c = Casa::novo();
+    c.config(json!({"fontes": ["dotcontext"]}));
+    let base = c.projeto().join(".context");
+    escrever(
+        &base.join("skills/deploy/SKILL.md"),
+        "---\nname: deploy\ndescription: usa --password hunter2fake no deploy\n---\ncorpo\n",
+    );
+    escrever(
+        &base.join("agents/ops.md"),
+        "---\ntype: agent\nname: Ops\ndescription: entra com a senha é hunter2fake\n---\ncorpo\n",
+    );
+    let bruto = c.rodar(&["catalogo", "--json"], None, None);
+    assert!(!bruto.contains("hunter2fake"), "{bruto}");
+    let cat: Value = serde_json::from_str(&bruto).unwrap();
+    assert!(cat["skills"]["deploy"]
+        .as_str()
+        .unwrap()
+        .contains("<segredo>"));
+    assert!(cat["especialistas"]["Ops"]
+        .as_str()
+        .unwrap()
+        .contains("<segredo>"));
+}
