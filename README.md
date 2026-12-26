@@ -141,12 +141,13 @@ FIM
   tarefa; `parcial` e `bloqueada` a mantêm aberta. Salvar de novo atualiza o mesmo arquivo.
 - Tipos: `correcao`, `funcionalidade`, `pesquisa` (o segundo tópico vira `## O que foi descoberto`)
   e `operacao`.
-- Consulta: `/relatorios listar [--dias 30] [--tipo correcao]`, `/relatorios buscar <palavras>` e
-  `/relatorios mostrar T-…`, ou os mesmos comandos em `roteador relatorio`.
+- Consulta: `/relatorios listar [--dias 30] [--tipo correcao]`, `/relatorios buscar '<palavras>'` (as
+  aspas protegem apóstrofo e parênteses) e `/relatorios mostrar T-…`, ou os mesmos comandos em `roteador relatorio`.
 - Se a tarefa mudou o repositório e a sessão vai parar sem relatório, ele é pedido uma única vez.
   A comparação é com a pasta do projeto: mudança feita só em outro worktree não aciona o lembrete.
   `"lembrete": false` desliga.
 - O texto integral de cada subagente fica em `relatorios/brutos/`, mascarado, por 30 dias.
+  Sem o roteador no projeto, ou com o modo `off`, nada é gravado.
 
 | Chave | Padrão | Para quê |
 |---|---|---|

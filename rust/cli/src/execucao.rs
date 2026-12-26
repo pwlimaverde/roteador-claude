@@ -487,7 +487,6 @@ fn aplicar_passo(
 }
 
 // ------------------------------------------------------------- verificação
-/// Roda um comando com prazo: (código, stdout sem espaços nas pontas). 127 se não iniciou.
 /// Saída de um comando git (sem travas opcionais, para não atrapalhar quem está usando o
 /// repositório); `None` em erro, fora de um repositório ou depois de `timeout_s`.
 pub(crate) fn git(pasta: &Path, args: &[&str], timeout_s: u64) -> Option<String> {
@@ -497,6 +496,7 @@ pub(crate) fn git(pasta: &Path, args: &[&str], timeout_s: u64) -> Option<String>
     (codigo == 0).then(|| saida.trim_end().to_string())
 }
 
+/// Roda um comando com prazo: (código, stdout sem espaços nas pontas). 127 se não iniciou.
 fn rodar(comando: &[&str], cwd: &Path, timeout_s: u64) -> (i32, String) {
     let Some((programa, args)) = comando.split_first() else {
         return (127, String::new());
