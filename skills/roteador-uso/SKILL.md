@@ -45,10 +45,10 @@ modelo e passe o contexto.
 - `#rapido`, `#padrao`, `#profundo` forçam o nível; `$<skill>` força a skill (o nome
   curto basta: `$pdf`).
 - `>>` no início pula o roteador (a tarefa corrente continua).
-- `/roteador on|skills|off|status` troca o modo; `/tarefas` lista as tarefas abertas;
-  `/relatorios` lista e busca os relatórios.
-- `/roteador compactar <tokens|auto>` muda o limite de compactação da sessão coordenadora;
-  `/roteador direto <tokens|on|off>`, até que tamanho ela responde perguntas simples sozinha.
+- `/roteador:roteador on|skills|off|status` troca o modo; `/roteador:tarefas` lista as tarefas abertas;
+  `/roteador:relatorios` lista e busca os relatórios.
+- `/roteador:roteador compactar <tokens|auto>` muda o limite de compactação da sessão coordenadora;
+  `/roteador:roteador direto <tokens|on|off>`, até que tamanho ela responde perguntas simples sozinha.
 
 `roteador catalogo` mostra as skills e os agentes que o roteador achou e o que ficou de fora.
 
