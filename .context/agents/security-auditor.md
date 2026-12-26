@@ -11,24 +11,22 @@ scaffoldVersion: "2.0.0"
 
 ## Responsibilities
 
-- Auditar isolamento multi-tenant: policies RLS e filtros `tenant_id` em todas as queries.
-- Verificar validação de assinatura/origem no `messaging_gateway`.
+- Verificar que a chave do classificador só vai para o endereço permitido e nunca aparece em saída ou log.
+- Verificar o mascaramento de segredos (`rust/nucleo/src/mascarar.rs`) antes de gravar ou enviar texto.
+- Verificar que configuração de repositório clonado não desvia a chave nem executa comando.
 - Garantir que nenhum segredo está hardcoded.
-- Verificar que o `local_engine` não expõe dados de outros tenants via FFI.
-- Verificar que logs não incluem dados sensíveis de clientes.
 
 ## Security Checklist
 
-- [ ] Policies RLS em todas as tabelas de domínio
-- [ ] `tenant_id` obrigatório em todas as queries (além do RLS)
-- [ ] Validação de assinatura no webhook do Evolution Go
-- [ ] Segredos somente em variáveis de ambiente
-- [ ] `local_engine` sem acesso a dados de outros tenants
-- [ ] Logs sem PII ou conteúdo de mensagens
-- [ ] HTTPS/TLS no proxy reverso
+- [ ] `.env` fora do git e com permissão restrita
+- [ ] Segredos somente em variáveis de ambiente ou `.env`
+- [ ] Logs e estado sem segredos
+- [ ] Entradas dos ganchos tratadas como não confiáveis
+- [ ] Caminhos de arquivo validados
+- [ ] HTTPS/TLS nas chamadas externas
 
 ## Available Skills
 
 | Skill | Description |
 |-------|-------------|
-| [security-audit](./../skills/security-audit/SKILL.md) | Revisar vulnerabilidades e isolamento multi-tenant |
+| [security-audit](./../skills/security-audit/SKILL.md) | Revisar vulnerabilidades |

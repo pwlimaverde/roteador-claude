@@ -11,11 +11,10 @@ scaffoldVersion: "2.0.0"
 
 ## Responsibilities
 
-- Manter `.context/docs/` atualizado com decisões arquiteturais e mudanças de domínio.
-- Documentar novos casos de uso com `///` doc comments em português.
-- Manter o planejamento em `doc_dev/planejamento/`.
-- Atualizar `CLAUDE.md` quando convenções ou arquitetura mudarem.
-- Documentar regras de domínio críticas com exemplos concretos.
+- Manter `docs/` atualizado com decisões (`docs/decisoes.md`) e planos (`docs/planejamento/`).
+- Documentar funções públicas com `///` em português.
+- Atualizar `README.md` e `CHANGELOG.md` quando comandos ou comportamento mudarem.
+- Documentar regras críticas do roteador com exemplos concretos.
 
 ## Language Convention
 
@@ -26,5 +25,5 @@ scaffoldVersion: "2.0.0"
 
 | Skill | Description |
 |-------|-------------|
-| [commit-message](./../skills/commit-message/SKILL.md) | Mensagens de commit em inglês, sem auto-referências |
+| [commit-message](./../skills/commit-message/SKILL.md) | Mensagens de commit, sem auto-referências |
 | [documentation](./../skills/documentation/SKILL.md) | Gerar e atualizar documentação técnica |

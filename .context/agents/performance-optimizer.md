@@ -11,21 +11,17 @@ scaffoldVersion: "2.0.0"
 
 ## Responsibilities
 
-- Identificar gargalos no `worker` (tempo de processamento por evento, fila crescente).
-- Otimizar queries PostgreSQL com índices em `(tenant_id, <campo>)`.
-- Monitorar Redis Streams: consumer lag, throughput de eventos.
-- Otimizar debounce: ajustar janela de acumulação de rajadas por contato.
-- Garantir que o cache local do `local_engine` reduz acessos ao servidor.
+- Identificar gargalos no gancho (tempo por mensagem e partida do binário).
+- Controlar o tamanho do binário (abaixo de 6 MB) e do payload enviado ao classificador.
+- Evitar releitura repetida de catálogo, transcrição e estado.
 
 ## Key Bottlenecks
 
-- **ia_engine**: a chamada à LLM domina o pipeline (200–5000ms); o transporte gRPC é desprezível. Escalar por N réplicas do `ia_engine` (vence o GIL) em vez de otimizar o transporte.
-- **pgvector RAG**: busca de embeddings pode ser lenta sem índice HNSW/IVFFlat.
-- **Download de mídia**: Evolution Go com retry/backoff pode bloquear o worker.
-- **Debounce**: lock por contato pode serializar excessivamente sob alta carga.
+- **Classificador**: a chamada de rede domina o tempo do gancho; respeitar o tempo limite configurado.
+- **Catálogo**: descoberta de skills e agentes a cada mensagem.
+- **Arquivos de estado**: travas e logs que crescem.
 
 ## Quality Checks
 
-- `cargo bench` para casos de uso críticos.
-- Query explain para `message` e `ticket` por `tenant_id`.
-- Índice pgvector configurado (`CREATE INDEX USING hnsw` na coluna `embedding`).
+- `roteador-ferramentas medir` (no CI) para partida e tempo.
+- Tamanho do binário conferido no job `binarios`.

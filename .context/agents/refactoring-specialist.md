@@ -11,18 +11,17 @@ scaffoldVersion: "2.0.0"
 
 ## Responsibilities
 
-- Mover regras de domínio espalhadas em handlers para casos de uso em `crates/application/`.
-- Identificar duplicação entre crates `domain_*` e extrair para `crates/contracts`.
-- Manter `crates/domain_*` sem dependências de infraestrutura.
-- Identificar lógica multi-tenant sensível que tenha vazado para `local_engine`.
-- Simplificar handlers dos binários `apps/*` — devem apenas orquestrar.
+- Mover regras espalhadas nos comandos para `rust/nucleo`.
+- Identificar duplicação entre `rust/cli` e `rust/ferramentas`.
+- Manter `rust/nucleo` sem I/O.
+- Simplificar os comandos de `rust/cli` — devem apenas orquestrar.
 
 ## Key Smells to Watch
 
-- Handler de webhook com lógica de negócio → mover para `application/use_cases/`.
-- Import de `infrastructure_*` dentro de `domain_*` → extrair para port/adapter.
-- Lógica de `tenant_id` em múltiplos lugares → centralizar em `contracts::TenantEnvelope`.
-- Código duplicado entre `LocalEngineFFI` e `RemoteOnly` → extrair para trait compartilhado.
+- Gancho com regra de política → mover para `rust/nucleo`.
+- I/O dentro de `rust/nucleo` → devolver para `rust/cli`.
+- Leitura de JSON repetida → centralizar em um só lugar.
+- Código específico de plataforma espalhado → isolar.
 
 ## Available Skills
 

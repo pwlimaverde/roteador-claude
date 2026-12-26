@@ -11,27 +11,18 @@ scaffoldVersion: "2.0.0"
 
 ## Responsibilities
 
-- Garantir que o princípio central seja respeitado: **webhook nunca executa regra pesada**.
-- Guardar a **arquitetura modular por contrato**: apps de negócio nunca importam `infrastructure_*`; dados só via RPC aos serviços `data_*` (`Envelope` + `transport`).
-- Manter separação entre `application`/`domain_*` (regras) e `infrastructure_*` (adaptadores, exclusivos dos `data_*`).
-- Validar que o crate `local_engine` só contém lógica válida offline/cache — nada multi-tenant sensível.
-- Transporte worker ↔ `ia_engine`: **gRPC** (decisão fechada — §13.1; FFI/PyO3 descartado). Flutter ↔ servidor: **contrato unificado D7** (FlatBuffers padrão; gRPC fallback; Server Streaming) — fechado. Estratégia de conflito de sync offline permanece em aberto.
-- Revisar o design da camada `DataSource` para garantir port Web limpo (sem FFI).
-- Documentar decisões em `doc_dev/` e atualizar `.context/docs/architecture.md`.
+- Guardar a separação entre `rust/nucleo` (política, máscara, tarefas e configuração, sem I/O) e `rust/cli` (ganchos, arquivos, rede e processos).
+- Manter o contrato de `corpus/casos.json` ao mudar política ou ganchos.
+- Documentar decisões em `docs/decisoes.md` e `docs/planejamento/`.
 
 ## Key Files & Context
 
-- `doc_dev/planejamento/00-planejamento-inicial.md` — visão arquitetural completa
-- `.context/docs/architecture.md` — snapshot de arquitetura
-- `server/crates/contracts/` — schemas `.proto`/`.fbs`, `Envelope` e `TenantEnvelope<T>`
-- `server/crates/transport/` — codecs, canais UDS/TCP/WS e `transport::bus`
-- `server/apps/data_*` — únicos donos das libs `infrastructure_*`
-- `clients/packages/api_client/` — interface `DataSource` abstrata (`RemoteOnly` / `LocalEngineFFI`) *(planejado)*
-- `ia_engine/` — serviço Python gRPC (núcleo `FeaturesCompose` herdado da v1) *(planejado)*
+- `docs/planejamento/` — planos do roteador
+- `docs/decisoes.md` — registro de decisões
+- `rust/nucleo/`, `rust/cli/`, `rust/ferramentas/` — os três crates
+- `hooks/` — registro dos eventos do plugin
 
 ## Quality Checks
 
-- Toda mudança arquitetural documentada em `.context/docs/architecture.md`.
-- Nenhum app de negócio importa `infrastructure_*`; nenhum `domain_*` depende de infra.
-- `local_engine` não contém lógica que exija `tenant_id` de múltiplos tenants.
-- Interface `DataSource` compila sem FFI (modo `RemoteOnly` para Web).
+- Toda mudança arquitetural documentada em `docs/decisoes.md`.
+- `rust/nucleo` sem I/O.
