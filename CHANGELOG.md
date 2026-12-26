@@ -3,6 +3,16 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
+## [0.7.0] — 2026-12-26
+
+### Acrescentado
+- Compactação automática da sessão coordenadora: `/roteador on` grava o limite do Claude Code para o
+  Haiku (130 mil tokens), se a pessoa ainda não escolheu um. `/roteador compactar <tokens|auto>` muda.
+- Resposta direta: no modo `on`, pergunta simples com a sessão pequena e já no modelo do nível é
+  respondida nela mesma, sem subagente. `/roteador direto <tokens|on|off>` controla.
+- Gancho `PreCompact`: o resumo da compactação preserva as tarefas abertas e os `agent_id`.
+- Seção `economia` na configuração; `/roteador status` mostra os dois controles.
+
 ## [0.6.0] — 2026-12-25
 
 ### Acrescentado

@@ -1,0 +1,436 @@
+//! Economia de tokens da sessão coordenadora, sem comando manual:
+//!
+//! - **Compactação por tamanho:** grava o limite do Claude Code no mesmo lugar do `/autocompact`
+//!   (`modelSettings.<modelo>.autoCompactWindow` do `settings.json` do usuário).
+//! - **Resumo que preserva as tarefas:** no `PreCompact`, a saída vira instrução do resumo.
+//! - **Resposta direta:** pergunta simples com a sessão ainda pequena e no modelo do nível é
+//!   respondida nela mesma (o `>>` automático); abrir um subagente custaria mais.
+
+use crate::armazem::{gravar_json, gravar_json_recuo, ler_json};
+use crate::caminhos::Caminhos;
+use crate::{status, tarefas};
+use roteador_nucleo::json::{campo, texto_simples};
+use serde_json::{json, Map, Value};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// Dispara uns 33 mil tokens antes: perto de 97 mil, abaixo da faixa cara do Haiku (100 mil).
+const COMPACTAR_PADRAO: u64 = 130_000;
+const DIRETO_PADRAO: u64 = 100_000;
+/// Abaixo disso nem a abertura da sessão cabe; pega também `80` escrito no lugar de `80k`.
+const DIRETO_MINIMO: u64 = 10_000;
+const MODELO_PADRAO: &str = "claude-haiku-5-5";
+/// Limites aceitos pelo Claude Code.
+const JANELA: std::ops::RangeInclusive<u64> = 100_000..=1_000_000;
+/// O Claude Code corta as instruções do resumo em 10 mil caracteres.
+const TAREFAS_NO_RESUMO: usize = 20;
+const CAUDA: u64 = 1 << 20;
+const ARQUIVO: &str = "economia.json";
+const AMBIENTE: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+
+fn da_config<'a>(config: &'a Value, chave: &str) -> &'a Value {
+    campo(campo(config, "economia"), chave)
+}
+
+/// `130k`, `1M`, `130000` ou `130` (milhares), como o `/autocompact`.
+fn ler_tokens(texto: &str) -> Option<u64> {
+    let t = texto.trim().to_lowercase();
+    let (numero, fator) = match (t.strip_suffix('k'), t.strip_suffix('m')) {
+        (Some(n), _) => (n, 1_000),
+        (_, Some(n)) => (n, 1_000_000),
+        _ => (t.as_str(), 1),
+    };
+    let n: u64 = numero.parse().ok()?;
+    let fator = if fator == 1 && (100..=1000).contains(&n) {
+        1_000
+    } else {
+        fator
+    };
+    n.checked_mul(fator)
+}
+
+fn modelo_coordenador(config: &Value) -> &str {
+    da_config(config, "modelo_coordenador")
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .unwrap_or(MODELO_PADRAO)
+}
+
+// ---------------------------------------------------------------- compactação
+
+/// `settings.json` do usuário; um link simbólico é seguido, para a troca atômica não o desfazer.
+fn arquivo_usuario(c: &Caminhos) -> PathBuf {
+    let p = c.claude_usuario.join("settings.json");
+    fs::canonicalize(&p).unwrap_or(p)
+}
+
+fn janela_salva(c: &Caminhos, modelo: &str) -> Option<Value> {
+    let ajustes = ler_json(&arquivo_usuario(c))?;
+    let v = campo(
+        campo(campo(&ajustes, "modelSettings"), modelo),
+        "autoCompactWindow",
+    );
+    (!v.is_null()).then(|| v.clone())
+}
+
+/// Ajustes lidos, com a janela trocada. Um arquivo ilegível nunca é trocado por um novo: ele
+/// guarda os ajustes da pessoa.
+fn com_janela(texto: &str, modelo: &str, valor: &Value) -> Result<Value, String> {
+    let mut ajustes = if texto.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(texto).map_err(|e| format!("não é um JSON válido ({e})"))?
+    };
+    ajustes
+        .as_object_mut()
+        .and_then(|a| {
+            a.entry("modelSettings")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+        })
+        .and_then(|m| m.entry(modelo).or_insert_with(|| json!({})).as_object_mut())
+        .ok_or("`modelSettings` fora do formato")?
+        .insert("autoCompactWindow".into(), valor.clone());
+    Ok(ajustes)
+}
+
+fn gravar_janela(c: &Caminhos, modelo: &str, valor: Value) -> Result<(), String> {
+    let arquivo = arquivo_usuario(c);
+    let erro = |e: String| format!("{}: {e}", arquivo.display());
+    let ler = || match fs::read_to_string(&arquivo) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        outro => outro.map_err(|e| erro(e.to_string())),
+    };
+    // O Claude Code grava no mesmo arquivo: se ele mudou desde a leitura, refaz sobre o novo.
+    let mut texto = ler()?;
+    for _ in 0..5 {
+        let ajustes = com_janela(&texto, modelo, &valor).map_err(erro)?;
+        let agora = ler()?;
+        if agora == texto {
+            return gravar_json_recuo(&arquivo, &ajustes, 2).map_err(|e| erro(e.to_string()));
+        }
+        texto = agora;
+    }
+    Err(erro("mudou durante a gravação; tente de novo".into()))
+}
+
+fn descrever(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::Number(n)) => format!("{n} tokens"),
+        Some(v) => texto_simples(v),
+        None => "padrão do Claude Code".into(),
+    }
+}
+
+/// Ao ligar o modo `on`: aplica o limite da configuração, se a pessoa ainda não escolheu um.
+pub fn ao_ligar(c: &Caminhos, config: &Value) {
+    let alvo = match da_config(config, "compactar_em") {
+        Value::Null => COMPACTAR_PADRAO,
+        v => match v.as_u64().filter(|n| JANELA.contains(n)) {
+            Some(n) => n,
+            None => {
+                if v.as_u64() != Some(0) {
+                    eprintln!(
+                        "economia.compactar_em ignorado ({v}): use de 100000 a 1000000, ou 0 para não mexer"
+                    );
+                }
+                return;
+            }
+        },
+    };
+    let modelo = modelo_coordenador(config);
+    if janela_salva(c, modelo).is_some() {
+        return;
+    }
+    match gravar_janela(c, modelo, json!(alvo)) {
+        Ok(()) => println!(
+            "Compactação automática de {modelo}: limite de {alvo} tokens (mude com `/roteador compactar <tokens|auto>`)."
+        ),
+        Err(e) => eprintln!("compactação automática não configurada: {e}"),
+    }
+}
+
+/// `modo compactar <tokens|auto>`.
+pub fn compactar(c: &Caminhos, config: &Value, valor: Option<&str>) -> i32 {
+    let modelo = modelo_coordenador(config);
+    if let Some(texto) = valor {
+        let novo = if texto.eq_ignore_ascii_case("auto") {
+            json!("auto")
+        } else {
+            match ler_tokens(texto).filter(|n| JANELA.contains(n)) {
+                Some(n) => json!(n),
+                None => {
+                    eprintln!("erro: use `auto` ou de 100k a 1M (ex.: 130k)");
+                    return 1;
+                }
+            }
+        };
+        if let Err(e) = gravar_janela(c, modelo, novo) {
+            eprintln!("erro: {e}");
+            return 1;
+        }
+    }
+    println!("{}", linha_compactar(c, config));
+    0
+}
+
+fn linha_compactar(c: &Caminhos, config: &Value) -> String {
+    let modelo = modelo_coordenador(config);
+    let aviso = match std::env::var(AMBIENTE) {
+        Ok(v) if !v.trim().is_empty() => format!(" (a variável {AMBIENTE}={v} prevalece)"),
+        _ => String::new(),
+    };
+    format!(
+        "compactar: {} em {modelo}{aviso}",
+        descrever(janela_salva(c, modelo).as_ref())
+    )
+}
+
+// ------------------------------------------------------------ resposta direta
+
+fn teto_da_config(config: &Value) -> u64 {
+    da_config(config, "direto_ate_tokens")
+        .as_u64()
+        .unwrap_or(DIRETO_PADRAO)
+}
+
+/// Teto da sessão para responder direto; 0 desliga. O `/roteador direto` vale sobre a config.
+fn teto_direto(c: &Caminhos, config: &Value) -> u64 {
+    ler_json(&c.estado.join(ARQUIVO))
+        .and_then(|v| campo(&v, "direto_ate_tokens").as_u64())
+        .unwrap_or_else(|| teto_da_config(config))
+}
+
+/// `modo direto <tokens|on|off>`.
+pub fn direto(c: &Caminhos, config: &Value, valor: Option<&str>) -> i32 {
+    if let Some(texto) = valor {
+        let novo = match texto.to_lowercase().as_str() {
+            "off" | "0" => json!(0),
+            // Volta ao valor da configuração; se ela desliga, ao padrão.
+            "on" if teto_da_config(config) > 0 => Value::Null,
+            "on" => json!(DIRETO_PADRAO),
+            t => json!(ler_tokens(t).filter(|n| (DIRETO_MINIMO..=*JANELA.end()).contains(n))),
+        };
+        let valido = !novo.is_null() || texto.eq_ignore_ascii_case("on");
+        if !valido {
+            eprintln!("erro: use `on`, `off` ou de 10k a 1M (ex.: 80k)");
+            return 1;
+        }
+        if let Err(e) = gravar_json(&c.estado.join(ARQUIVO), &json!({"direto_ate_tokens": novo})) {
+            eprintln!("erro: {e}");
+            return 1;
+        }
+    }
+    println!("{}", linha_direto(c, config));
+    0
+}
+
+fn linha_direto(c: &Caminhos, config: &Value) -> String {
+    match teto_direto(c, config) {
+        0 => "direto: desligado".into(),
+        n => format!("direto: perguntas simples com a sessão até {n} tokens"),
+    }
+}
+
+pub fn linhas_status(c: &Caminhos, config: &Value) -> String {
+    format!(
+        "{}\n{}",
+        linha_compactar(c, config),
+        linha_direto(c, config)
+    )
+}
+
+/// Modelo e tokens de contexto da sessão, pelo fim da transcrição.
+fn uso(transcricao: &Path) -> Option<(String, u64)> {
+    let mut arquivo = File::open(transcricao).ok()?;
+    let tamanho = arquivo.metadata().ok()?.len();
+    arquivo
+        .seek(SeekFrom::Start(tamanho.saturating_sub(CAUDA)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    arquivo.take(CAUDA).read_to_end(&mut bytes).ok()?;
+    let texto = String::from_utf8_lossy(&bytes);
+    let mut compactado = None;
+    for linha in texto.lines().rev() {
+        // `/model` depois da última resposta: o modelo em uso já não é o registrado.
+        if linha.contains("<command-name>/model</command-name>") {
+            return None;
+        }
+        let eh_uso = linha.contains("\"usage\"");
+        if !eh_uso && !linha.contains("compact_boundary") {
+            continue;
+        }
+        let Ok(r) = serde_json::from_str::<Value>(linha) else {
+            continue;
+        };
+        if campo(&r, "isSidechain").as_bool() == Some(true) {
+            continue;
+        }
+        if campo(&r, "subtype").as_str() == Some("compact_boundary") {
+            // Depois de compactar, o uso da resposta anterior não vale mais.
+            let depois = campo(campo(&r, "compactMetadata"), "postTokens").as_u64()?;
+            compactado = compactado.or(Some(depois));
+            continue;
+        }
+        let mensagem = campo(&r, "message");
+        let u = campo(mensagem, "usage");
+        let modelo = campo(mensagem, "model").as_str().unwrap_or("");
+        // `<synthetic>`: mensagem de erro do próprio Claude Code, com uso zerado.
+        if campo(&r, "type").as_str() != Some("assistant")
+            || !u.is_object()
+            || modelo.starts_with('<')
+        {
+            continue;
+        }
+        let soma = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "output_tokens",
+        ]
+        .iter()
+        .filter_map(|k| campo(u, k).as_u64())
+        .sum();
+        return Some((modelo.to_string(), compactado.unwrap_or(soma)));
+    }
+    None
+}
+
+/// Vale responder na própria sessão? Só pergunta (entregável em texto) de nível simples, sem
+/// subagente a retomar, com a sessão pequena e já no modelo do nível. Sem saber o uso, delega.
+pub fn vale_direto(
+    c: &Caminhos,
+    config: &Value,
+    entrada: &Value,
+    d: &Map<String, Value>,
+    tarefa: Option<&Value>,
+) -> bool {
+    let teto = teto_direto(c, config);
+    let texto = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("");
+    let tem_subagente = tarefa
+        .and_then(|t| campo(t, "subagentes").as_array())
+        .is_some_and(|l| !l.is_empty());
+    if teto == 0
+        || tem_subagente
+        || texto("nivel_final") != "simples"
+        || d.get("entregavel_texto") != Some(&json!(true))
+        || d.get("falha")
+            .is_some_and(roteador_nucleo::json::verdadeiro)
+    {
+        return false;
+    }
+    campo(entrada, "transcript_path")
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .and_then(|t| uso(Path::new(t)))
+        .is_some_and(|(modelo, tokens)| {
+            let alvo = texto("modelo");
+            !alvo.is_empty() && modelo.contains(alvo) && tokens <= teto
+        })
+}
+
+// ------------------------------------------------------------------ PreCompact
+
+/// Instruções do resumo: o que a coordenadora precisa para continuar as tarefas.
+pub fn instrucoes_do_resumo(c: &Caminhos, config: &Value, entrada: &Value) -> String {
+    let sid = campo(entrada, "session_id").as_str().unwrap_or("");
+    // Com `agent_id`, quem compacta é um subagente: a lista de tarefas não é dele.
+    if status::ler_modo(c, config) == "off" || !campo(entrada, "agent_id").is_null() {
+        return String::new();
+    }
+    let mut linhas = vec![
+        "Preserve no resumo: pedidos do usuário ainda sem resposta, decisões e restrições dadas por \
+         ele, arquivos alterados, pendências e o resultado final de cada subagente. Dispense saídas \
+         de ferramentas e relatórios intermediários."
+            .to_string(),
+    ];
+    let abertas = if sid.is_empty() {
+        Vec::new()
+    } else {
+        tarefas::listar(&c.tarefas, Some(sid), false)
+    };
+    let total = abertas.len();
+    if !abertas.is_empty() {
+        linhas.push("Tarefas abertas nesta sessão (mantenha os identificadores exatos):".into());
+    }
+    for t in abertas.iter().take(TAREFAS_NO_RESUMO) {
+        let id = texto_simples(campo(t, "id"));
+        let completa = tarefas::ler(&c.tarefas, &id).unwrap_or(Value::Null);
+        let agentes: Vec<String> = campo(&completa, "subagentes")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter_map(|s| {
+                let agente = campo(s, "agent_id").as_str()?;
+                Some(format!(
+                    "{agente} ({})",
+                    campo(s, "estado").as_str().unwrap_or("?")
+                ))
+            })
+            .take(3)
+            .collect();
+        let agentes = if agentes.is_empty() {
+            String::new()
+        } else {
+            format!(" · subagentes (agent_id): {}", agentes.join(", "))
+        };
+        linhas.push(format!(
+            "- {id}: {}{agentes}",
+            campo(t, "titulo").as_str().unwrap_or("")
+        ));
+    }
+    if total > TAREFAS_NO_RESUMO {
+        linhas.push(format!(
+            "- e mais {} (as mais antigas); a lista completa sai em `/tarefas`.",
+            total - TAREFAS_NO_RESUMO
+        ));
+    }
+    linhas.join("\n")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn tokens() {
+        assert_eq!(ler_tokens("130k"), Some(130_000));
+        assert_eq!(ler_tokens("1M"), Some(1_000_000));
+        assert_eq!(ler_tokens("200"), Some(200_000));
+        assert_eq!(ler_tokens("130000"), Some(130_000));
+        assert_eq!(ler_tokens("x"), None);
+        assert_eq!(ler_tokens("99999999999999999999k"), None);
+    }
+
+    #[test]
+    fn uso_ignora_subagente_e_respeita_compactacao() {
+        let p = std::env::temp_dir().join(format!("roteador-uso-{}.jsonl", std::process::id()));
+        let fala = |modelo: &str, n: u64, lateral: bool| {
+            json!({"type": "assistant", "isSidechain": lateral,
+                "message": {"model": modelo, "usage": {"input_tokens": 1, "cache_read_input_tokens": n}}})
+        };
+        let grava = |l: &[Value]| {
+            let t: Vec<String> = l.iter().map(Value::to_string).collect();
+            fs::write(&p, t.join("\n")).unwrap();
+        };
+        let principal = fala("claude-haiku-5-5", 299, false);
+        grava(&[
+            principal.clone(),
+            fala("claude-opus-5-6", 5, true),
+            fala("<synthetic>", 0, false),
+        ]);
+        assert_eq!(uso(&p), Some(("claude-haiku-5-5".into(), 300)));
+        let corte = json!({"type": "system", "subtype": "compact_boundary",
+            "compactMetadata": {"preTokens": 300, "postTokens": 40}});
+        grava(&[principal, corte]);
+        assert_eq!(uso(&p), Some(("claude-haiku-5-5".into(), 40)));
+        let troca = json!({"type": "user", "message":
+            {"content": "<command-name>/model</command-name>"}});
+        grava(&[fala("claude-haiku-5-5", 299, false), troca]);
+        assert_eq!(uso(&p), None);
+        let _ = fs::remove_file(&p);
+    }
+}

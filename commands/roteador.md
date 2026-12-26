@@ -1,7 +1,7 @@
 ---
-description: "Liga, desliga ou mostra o roteador (on | skills | off | status)"
+description: "Liga, desliga ou mostra o roteador e controla a economia de tokens"
 disable-model-invocation: true
-argument-hint: on | skills | off | status
+argument-hint: on | skills | off | status | compactar <tokens|auto> | direto <tokens|on|off>
 allowed-tools: Bash(roteador:*)
 ---
 
