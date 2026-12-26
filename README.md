@@ -91,6 +91,10 @@ bin/roteador catalogo --json
 - **Nível mais certeiro no seu projeto:** `classificador.exemplos` soma até 8 exemplos por nível aos
   neutros da pergunta, como `{"dificil": ["change to the billing contract"]}`. Meça com
   `roteador avaliar` antes e depois.
+- **Modelo mínimo por agente:** o modelo sai do nível da tarefa e vence o campo `model` do arquivo do
+  agente. `modelo_minimo` no `config.json` dá um piso por especialista: `{"meu-revisor": "<modelo>"}`,
+  em que `<modelo>` é o de um dos `niveis`. O piso só sobe o modelo, não muda o nível, e o nível pedido na mensagem
+  (`#rapido`) o vence. Agente fora do mapa segue como antes; `roteador validar` acusa nome errado.
 - **Primeira mensagem:** a lista da sessão só aparece na transcrição depois dela; vale então a última
   vista no projeto, somada à descoberta em disco.
 - **Privacidade:** nomes, descrições e até 700 caracteres do `SKILL.md` das finalistas vão para a
