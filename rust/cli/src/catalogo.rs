@@ -227,7 +227,7 @@ impl CatalogoArquivos {
                 let manual = descoberta::so_manual(&meta);
                 saida.push(Achado {
                     nome,
-                    descricao: descricao.into(),
+                    descricao: mascarar(descricao),
                     origem: "biblioteca".into(),
                     caminho: Some(caminho),
                     ferramenta: false,
@@ -252,7 +252,7 @@ impl CatalogoArquivos {
                 }
                 let nome = t("name").to_string();
                 if !nome.is_empty() && !saida.iter().any(|(n, _)| *n == nome) {
-                    saida.push((nome, (t("description").to_string(), caminho)));
+                    saida.push((nome, (mascarar(t("description")), caminho)));
                 }
             }
         }

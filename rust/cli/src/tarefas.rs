@@ -108,6 +108,8 @@ pub struct OpcoesCriar<'a> {
     pub tarefa_id: Option<&'a str>,
     pub estado: Option<&'a str>,
     pub execucao_slug: Option<&'a str>,
+    /// Foto do repositório ao nascer (`roteador::foto_do_repositorio`).
+    pub repositorio: Option<Value>,
 }
 
 /// Cria a tarefa com o próximo ID do dia (ou o ID dado, na migração).
@@ -166,6 +168,9 @@ pub fn criar(
     tarefa.insert("decisao".into(), decisao);
     tarefa.insert("subagentes".into(), json!([]));
     tarefa.insert("execucao_slug".into(), json!(opcoes.execucao_slug));
+    if let Some(r) = opcoes.repositorio {
+        tarefa.insert("repositorio".into(), r);
+    }
     tarefa.insert("historico".into(), json!([]));
     evento(&mut tarefa, "criada", &[]);
     let tarefa = Value::Object(tarefa);
@@ -337,8 +342,10 @@ pub fn ligar_subagente(
             });
             match existente.and_then(Value::as_object_mut) {
                 Some(s) => {
+                    // O `SubagentStop` pode chegar antes deste evento: parado não volta a rodar.
+                    let parado = campo_de(s, "estado") == Some("completed");
                     for (k, v) in dados.as_object().into_iter().flatten() {
-                        if !v.is_null() {
+                        if !v.is_null() && !(parado && k == "estado") {
                             s.insert(k.clone(), v.clone());
                         }
                     }
@@ -360,8 +367,19 @@ pub fn ligar_subagente(
     })
 }
 
-/// `SubagentStop`: estado `completed` e os primeiros 500 caracteres da última mensagem.
-pub fn parar_subagente(pasta: &Path, id: &str, agent_id: &str, resumo: &str) -> io::Result<bool> {
+fn campo_de<'a>(m: &'a Map<String, Value>, chave: &str) -> Option<&'a str> {
+    m.get(chave).and_then(Value::as_str)
+}
+
+/// O subagente entregou ou parou: estado `completed`, os primeiros 500 caracteres do relatório
+/// e o caminho do texto integral. `false` se a tarefa não tem esse subagente.
+pub fn parar_subagente(
+    pasta: &Path,
+    id: &str,
+    agent_id: &str,
+    resumo: &str,
+    relatorio: Option<&str>,
+) -> io::Result<bool> {
     let mut achou = false;
     atualizar(pasta, id, |t| {
         if let Some(lista) = t.get_mut("subagentes").and_then(Value::as_array_mut) {
@@ -376,6 +394,9 @@ pub fn parar_subagente(pasta: &Path, id: &str, agent_id: &str, resumo: &str) -> 
                                 "resumo".into(),
                                 json!(fatiar(&mascarado, LIMITE_RESUMO_SUBAGENTE)),
                             );
+                        }
+                        if let Some(r) = relatorio {
+                            m.insert("relatorio".into(), json!(r));
                         }
                     }
                     achou = true;
@@ -402,6 +423,82 @@ pub fn tarefa_do_subagente(pasta: &Path, agent_id: &str, sessao: Option<&str>) -
             })
         })
         .map(str::to_string)
+}
+
+/// O que a retenção faz com uma tarefa.
+pub enum Destino {
+    Manter,
+    /// `abandonada`: sai da lista, mas dá para retomar.
+    Abandonar,
+    Apagar,
+}
+
+/// Aplica a retenção às tarefas do índice, sob a trava (sem espera). Os contadores ficam. Uma
+/// tarefa que não dá para gravar ou apagar fica para a próxima vez, sem deter as outras: o índice
+/// precisa ser gravado com o que já mudou.
+pub fn limpar(pasta: &Path, decidir: impl Fn(&str, &Value) -> Destino) -> io::Result<()> {
+    if !pasta.join("indice.json").is_file() {
+        return Ok(());
+    }
+    let _trava = travar(&pasta.join("indice.lock"), Duration::ZERO)?;
+    let mut indice = ler_indice(pasta);
+    let ids: Vec<String> = indice
+        .get("tarefas")
+        .and_then(Value::as_object)
+        .map(|t| t.keys().filter(|id| valido(id)).cloned().collect())
+        .unwrap_or_default();
+    let mut mudou = false;
+    for id in ids {
+        let (Some(arq), Some(mut tarefa)) = (arquivo(pasta, &id), ler(pasta, &id)) else {
+            continue;
+        };
+        if !std::fs::symlink_metadata(&arq).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        match decidir(&id, &tarefa) {
+            Destino::Manter => continue,
+            Destino::Abandonar => {
+                if let Some(t) = tarefa.as_object_mut() {
+                    let de = t.get("estado").cloned().unwrap_or(Value::Null);
+                    let dados = [("de", de), ("motivo", json!("sem_atividade"))];
+                    evento(t, "abandonada", &dados);
+                    t.insert("estado".into(), json!("abandonada"));
+                    // O prazo para apagar conta daqui.
+                    t.insert("atualizada_em".into(), json!(escrever_iso(agora())));
+                }
+                if gravar(pasta, &mut indice, &tarefa).is_err() {
+                    continue;
+                }
+            }
+            Destino::Apagar => {
+                if std::fs::remove_file(&arq).is_err() {
+                    continue;
+                }
+                if let Some(t) = indice.get_mut("tarefas").and_then(Value::as_object_mut) {
+                    t.shift_remove(&id);
+                }
+            }
+        }
+        mudou = true;
+    }
+    if mudou {
+        gravar_indice(pasta, &mut indice)?;
+    }
+    Ok(())
+}
+
+/// Marca que o relatório já foi pedido; `false` se já estava marcado ou se não deu para gravar.
+pub fn marcar_lembrete(pasta: &Path, id: &str) -> bool {
+    const CHAVE: &str = "relatorio_pedido_em";
+    let mut marcou = false;
+    let gravou = atualizar(pasta, id, |t| {
+        if t.get(CHAVE).is_none_or(Value::is_null) {
+            t.insert(CHAVE.into(), json!(escrever_iso(agora())));
+            marcou = true;
+        }
+        Ok(())
+    });
+    marcou && matches!(gravou, Ok(Some(_)))
 }
 
 /// A tarefa ganha `execucao_slug`.

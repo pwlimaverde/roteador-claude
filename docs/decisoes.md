@@ -81,3 +81,11 @@ omisso ou deixou de valer com a extração para repositório próprio.
 | D67 | 0.6 | Skill escolhida em duas etapas: todas com descrição curta e, depois, as 3 finalistas com a descrição completa e o começo do `SKILL.md`, mais uma pergunta de sim ou não por finalista | Guia do TypeSafe para 194 skills (`docs.typesafe.ai/cookbooks/skill_suggestion`): menos da metade das indicações erradas. Custa cerca de 0,2 s por mensagem que tenha candidata |
 | D68 | 0.6 | Aceite da skill: "nenhuma" abaixo de 0,5 e encaixe de 0,65 ou mais; ou chance inicial de 0,75 ou mais com encaixe de 0,3 ou mais | Medido em 57 casos com o Jev real: as escolhas certas ficaram em 0,77 ou mais, exceto a mensagem curta "pode commitar" |
 | D69 | 0.6 | Sem cache do catálogo em disco (saiu `catalogo.json`) | A assinatura por data não via arquivo apagado nem trocado por um mais antigo; ler só o começo dos arquivos custa poucos milissegundos |
+| D70 | 0.8 | Versão 0.8.0, com uma branch só e um commit por tarefa, feita em worktree separado | Há funcionalidade nova sem quebra; as tarefas mexem nos mesmos arquivos; a pasta principal é o plugin ativo das sessões |
+| D71 | 0.8 | Atualização automática (F22) fica para a 0.9.0; a 0.8.0 só avisa a diferença de versões | Baixa e executa código sozinha: precisa de assinatura e de testes prévios |
+| D72 | 0.8 | Relatórios em `.claude/roteador/relatorios/`, fora do git | Podem citar clientes e servidores, e a máscara não é infalível |
+| D73 | 0.8 | Tarefa parada vira `abandonada`, em vez de ser apagada; só 90 dias depois ela sai | É reversível |
+| D74 | 0.8 | `quota_auto_resume_stale` e `_disabled` não mudam a situação: só reagendam o verificador | A documentação lista os tipos sem explicar o significado |
+| D75 | 0.8 | O lembrete de relatório usa `decision: block`, uma única vez, com a marca gravada antes da resposta | Funciona em todas as versões do Claude Code; se a gravação falhar, é melhor não pedir do que repetir |
+| D76 | 0.8 | "a senha é X" só é mascarada quando X tem dígito, símbolo ou aspas | "a senha é obrigatória" precisa ficar legível para o classificador |
+| D77 | 0.8 | Exemplos neutros na pergunta de nível | Medido com o Jev real em 40 casos, 7 rodadas antes e 8 depois: acerto médio de nível de 37,7 e 37,8. "pode commitar" segue oscilando no corte de encaixe da D68 |

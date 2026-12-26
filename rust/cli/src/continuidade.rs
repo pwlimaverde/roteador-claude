@@ -6,6 +6,7 @@
 //! agendador (`verificar`) fica em `verificador.rs`, sobre este mesmo estado.
 
 use crate::armazem::{acrescentar_linha, gravar_atomico, nome_do_erro, travar};
+use crate::brutos::{self, Origem};
 use crate::caminhos::{real, Caminhos};
 use crate::relogio::{agora, hora_local, reset_do_texto};
 use crate::{execucao, roteador, tarefas};
@@ -255,6 +256,8 @@ pub struct Continuidade<'a> {
     pub c: &'a Caminhos,
     pub maquina: String,
     pub origem: Option<String>,
+    /// Pedido de relatório a fazer nesta parada: (tarefa, texto).
+    relatorio_pendente: Option<(String, String)>,
     notificacoes: Vec<(Map<String, Value>, String)>,
 }
 
@@ -263,6 +266,7 @@ impl<'a> Continuidade<'a> {
         Continuidade {
             c,
             maquina: crate::caminhos::maquina(),
+            relatorio_pendente: None,
             origem: std::env::var(ENV_ORIGEM).ok().filter(|v| !v.is_empty()),
             notificacoes: Vec::new(),
         }
@@ -1163,26 +1167,59 @@ impl<'a> Continuidade<'a> {
                 ],
             );
         }
+        // O subagente pode ter entregado antes de este evento dizer de qual tarefa ele é.
+        if let Some(agent_id) = texto_cheio(campo(despacho, "agent_id")) {
+            if brutos::ler(self.c, agent_id).is_some() {
+                self.concluir_subagente(s, &tid, agent_id, "");
+            }
+        }
     }
 
-    fn subagente_parou(&self, s: &Map<String, Value>, entrada: &Value) {
-        let Some(agent_id) = texto_cheio(campo(entrada, "agent_id")) else {
+    /// Relatório do subagente: pela ferramenta de entrega ou pela última mensagem, ao parar.
+    fn subagente_entregou(
+        &self,
+        s: &Map<String, Value>,
+        agent_id: &Value,
+        texto: &Value,
+        origem: Origem,
+    ) {
+        let Some(agent_id) = texto_cheio(agent_id).filter(|a| brutos::id_valido(a)) else {
             return;
         };
         if !self.no_projeto_ou_cwd(s) {
             return;
         }
+        let texto = texto.as_str().unwrap_or("");
+        // O gancho roda em todos os projetos: sem o roteador, ou desligado, nada é escrito.
+        let ligado = roteador::carregar_config(self.c)
+            .is_ok_and(|cfg| roteador::ler_modo(self.c, &cfg) != "off");
+        if ligado {
+            if let Err(e) = brutos::guardar(self.c, agent_id, texto, origem) {
+                self.registrar_log(
+                    "erro_relatorio_subagente",
+                    &[
+                        ("agent_id", json!(agent_id)),
+                        ("erro", json!(crate::armazem::nome_do_erro(&e))),
+                    ],
+                );
+            }
+        }
         let sid = s.get("sid").and_then(Value::as_str);
-        let tid = tarefas::tarefa_do_subagente(&self.c.tarefas, agent_id, sid)
-            .or_else(|| self.tarefa_corrente_do_roteador(s));
-        let Some(tid) = tid else {
-            return;
+        // Sem tarefa conhecida, o texto fica guardado e o `PostToolUse` do `Agent` o liga depois.
+        if let Some(tid) = tarefas::tarefa_do_subagente(&self.c.tarefas, agent_id, sid) {
+            self.concluir_subagente(s, &tid, agent_id, texto);
+        }
+    }
+
+    /// Junta à tarefa o resumo e o caminho do relatório guardado; `reserva` é o texto do evento,
+    /// para quando não deu para guardar.
+    fn concluir_subagente(&self, s: &Map<String, Value>, tid: &str, agent_id: &str, reserva: &str) {
+        let bruto = brutos::ler(self.c, agent_id);
+        let (texto, caminho) = match &bruto {
+            Some(b) => (b.texto.as_str(), Some(b.caminho.as_str())),
+            None => (reserva, None),
         };
-        let resumo = match campo(entrada, "last_assistant_message") {
-            v if !verdadeiro(v) => String::new(),
-            v => texto_simples(v),
-        };
-        if let Ok(true) = tarefas::parar_subagente(&self.c.tarefas, &tid, agent_id, &resumo) {
+        if let Ok(true) = tarefas::parar_subagente(&self.c.tarefas, tid, agent_id, texto, caminho) {
             self.registrar_log(
                 "subagente_parado",
                 &[
@@ -1192,6 +1229,60 @@ impl<'a> Continuidade<'a> {
                 ],
             );
         }
+    }
+
+    /// Tarefa corrente que mudou o repositório e ficou sem relatório, com o texto do pedido. Roda
+    /// antes da trava do estado, que é de todas as sessões: o git pode levar até 1 s.
+    fn relatorio_que_falta(&self, entrada: &Value) -> Option<(String, String)> {
+        let trabalhando = campo(entrada, "background_tasks")
+            .as_array()
+            .is_some_and(|l| {
+                l.iter().any(|t| {
+                    matches!(
+                        campo(t, "type").as_str(),
+                        Some("subagent" | "teammate" | "workflow")
+                    )
+                })
+            });
+        if self.origem.is_some() || trabalhando || verdadeiro(campo(entrada, "stop_hook_active")) {
+            return None;
+        }
+        let tid = roteador::tarefa_corrente(self.c, campo(entrada, "session_id").as_str()?)?;
+        let tarefa = tarefas::ler(&self.c.tarefas, &tid)?;
+        let antes = tarefa.get("repositorio")?;
+        if campo(&tarefa, "estado").as_str() != Some("em_andamento")
+            || verdadeiro(campo(&tarefa, "relatorio_pedido_em"))
+            || verdadeiro(campo(&tarefa, "relatorio"))
+        {
+            return None;
+        }
+        let config = roteador::carregar_config(self.c).ok()?;
+        if !roteador::lembrete_ligado(&config)
+            || roteador::ler_modo(self.c, &config) == "off"
+            || roteador::foto_do_repositorio(self.c)? == *antes
+        {
+            return None;
+        }
+        let texto = roteador::pedido_de_relatorio(&config, &tid);
+        Some((tid, texto))
+    }
+
+    /// O pedido vale para esta parada? Marca a tarefa antes de responder: ele não se repete.
+    fn pedir_relatorio(&self, s: &Map<String, Value>, tid: &str) -> bool {
+        // Retomada ou despertar: o turno não é do usuário. `concluida` conta: a volta de um
+        // subagente em segundo plano abre outro turno sem mudar a situação.
+        let automatico = matches!(
+            s.get("situacao").and_then(Value::as_str),
+            Some("retomando" | "acordada")
+        );
+        if automatico
+            || !self.no_projeto_ou_cwd(s)
+            || !tarefas::marcar_lembrete(&self.c.tarefas, tid)
+        {
+            return false;
+        }
+        self.registrar_log("relatorio_pedido", &[("tarefa_id", json!(tid))]);
+        true
     }
 
     // ------------------------------------------------------------ evento
@@ -1208,6 +1299,9 @@ impl<'a> Continuidade<'a> {
         let sid = texto_simples(sid_valor);
         let cfg = self.carregar_config();
         let origem = self.origem.clone();
+        if evento == "Stop" {
+            self.relatorio_pendente = self.relatorio_que_falta(entrada);
+        }
         self.com_estado(true, |eu, estado| {
             let mut s = eu.sessao_do_evento(estado, &sid, origem.as_deref());
             s.insert(
@@ -1263,7 +1357,13 @@ impl<'a> Continuidade<'a> {
             .cloned();
         if let Some(pai) = pai {
             // Sessão nova criada pela retomada com --fork-session.
-            for chave in ["pedido", "pedido_em", "primeira_deteccao", "tentativas"] {
+            for chave in [
+                "pedido",
+                "pedido_em",
+                "primeira_deteccao",
+                "ultimo_reset",
+                "tentativas",
+            ] {
                 s.insert(chave.into(), campo(&pai, chave).clone());
             }
             let tentativas = ou(s.get("tentativas").unwrap_or(&Value::Null), &json!(0)).clone();
@@ -1329,6 +1429,7 @@ impl<'a> Continuidade<'a> {
                     s.insert("tentativas".into(), json!(0));
                     s.insert("limite".into(), Value::Null);
                     s.insert("primeira_deteccao".into(), Value::Null);
+                    s.shift_remove("ultimo_reset");
                     s.shift_remove("despertar_em");
                     // "ok", "continue", "sim": não apagam o pedido que descreve a tarefa.
                     if tamanho(strip(prompt)) >= 20
@@ -1354,6 +1455,13 @@ impl<'a> Continuidade<'a> {
                     self.registrar_log("assumida", &[("sessao", curto(&json!(sid)))]);
                 }
                 let cwd = s.get("cwd").cloned().unwrap_or(Value::Null);
+                // Num subagente (`agent_id`), o contexto da sessão principal continua inteiro.
+                if matches!(campo(entrada, "source").as_str(), Some("compact" | "clear"))
+                    && !verdadeiro(campo(entrada, "agent_id"))
+                    && self.no_projeto(&cwd)
+                {
+                    roteador::esquecer_skills(self.c, sid);
+                }
                 let regras = self.regras_da_sessao(sid, &cwd, campo(entrada, "source"));
                 if origem.is_none() {
                     contexto = self.para_a_original(estado, cfg, sid, s, tamanho(&regras));
@@ -1362,6 +1470,11 @@ impl<'a> Continuidade<'a> {
                 contexto = juntar(&[&regras, &contexto, &execucoes]);
             }
             "Stop" => {
+                if let Some((tid, texto)) = self.relatorio_pendente.take() {
+                    if self.pedir_relatorio(s, &tid) {
+                        contexto = texto;
+                    }
+                }
                 let confirmados = self.confirmar_relatorios(estado, sid);
                 let acordada = s.get("situacao").and_then(Value::as_str) == Some("acordada");
                 if !confirmados.is_empty() {
@@ -1381,10 +1494,13 @@ impl<'a> Continuidade<'a> {
                     s.shift_remove("despertar_ids");
                     s.shift_remove("despertar_em");
                 }
-                if matches!(
-                    s.get("situacao").and_then(Value::as_str),
-                    Some("em_andamento" | "retomando" | "acordada")
-                ) {
+                // Com o pedido de relatório, a sessão segue trabalhando.
+                if contexto.is_empty()
+                    && matches!(
+                        s.get("situacao").and_then(Value::as_str),
+                        Some("em_andamento" | "retomando" | "acordada")
+                    )
+                {
                     s.insert("situacao".into(), json!("concluida"));
                 }
             }
@@ -1446,12 +1562,24 @@ impl<'a> Continuidade<'a> {
                     }
                 }
             }
-            "PreToolUse" | "PostToolUse" => {
-                if matches!(campo(entrada, "tool_name").as_str(), Some("Agent" | "Task")) {
-                    self.registrar_despacho(s, entrada);
-                }
-            }
-            "SubagentStop" => self.subagente_parou(s, entrada),
+            "PreToolUse" | "PostToolUse" => match campo(entrada, "tool_name").as_str() {
+                Some("Agent" | "Task") => self.registrar_despacho(s, entrada),
+                Some("SubagentHandback") if evento == "PostToolUse" => self.subagente_entregou(
+                    s,
+                    campo(entrada, "agent_id"),
+                    campo(campo(entrada, "tool_input"), "message"),
+                    Origem::Entrega,
+                ),
+                _ => {}
+            },
+            "SubagentStop" => self.subagente_entregou(
+                s,
+                campo(entrada, "agent_id"),
+                campo(entrada, "last_assistant_message"),
+                Origem::Parada {
+                    repetida: verdadeiro(campo(entrada, "stop_hook_active")),
+                },
+            ),
             "Notification"
                 if campo(entrada, "notification_type").as_str()
                     == Some("quota_auto_resume_fired")
@@ -1461,6 +1589,21 @@ impl<'a> Continuidade<'a> {
                 lista_mut(s, "historico")
                     .push(json!({"em": agora_iso(), "evento": "retomada_nativa"}));
                 self.registrar_log("retomada_nativa", &[("sessao", curto(&json!(sid)))]);
+            }
+            // A retomada nativa não vai acontecer (a documentação lista os tipos sem explicar a
+            // diferença): a sessão segue em `limite` e o verificador assume no horário certo.
+            "Notification" if s.get("situacao").and_then(Value::as_str) == Some("limite") => {
+                if let Some(tipo @ ("quota_auto_resume_stale" | "quota_auto_resume_disabled")) =
+                    campo(entrada, "notification_type").as_str()
+                {
+                    let proxima = iso(Some(self.calcular_proxima(s, cfg)));
+                    s.insert("proxima_verificacao".into(), proxima.clone());
+                    lista_mut(s, "historico").push(json!({"em": agora_iso(), "evento": tipo}));
+                    self.registrar_log(
+                        tipo,
+                        &[("sessao", curto(&json!(sid))), ("proxima", proxima)],
+                    );
+                }
             }
             _ => {}
         }
@@ -1474,6 +1617,10 @@ impl<'a> Continuidade<'a> {
             Ok(contexto) => {
                 if !contexto.is_empty() && evento.as_str() == Some("FileChanged") {
                     return (2, None, Some(contexto));
+                }
+                if !contexto.is_empty() && evento.as_str() == Some("Stop") {
+                    let saida = json!({"decision": "block", "reason": contexto});
+                    return (0, Some(saida), None);
                 }
                 let mut especifico = Map::new();
                 if !contexto.is_empty()

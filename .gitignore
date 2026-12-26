@@ -10,6 +10,10 @@ tarefas/
 modo
 status.txt
 catalogo.json
+catalogo_sessao/
+classificador.json
+retencao.json
+/.claude/roteador/relatorios/
 
 # Segredos e configuração local
 .env
