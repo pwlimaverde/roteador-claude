@@ -323,6 +323,11 @@ fn plugins(c: &Caminhos, habilitados: &Map<String, Value>) -> Vec<(PathBuf, Stri
     saida
 }
 
+/// A skill já tem um `skillOverrides` em alguma configuração.
+pub fn com_ajuste(c: &Caminhos, nome: &str) -> bool {
+    juntar(&configuracoes(c, &pastas_do_projeto(c)), "skillOverrides").contains_key(nome)
+}
+
 /// Tudo que o Claude Code carrega dos locais documentados. Em nome repetido vence a primeira
 /// ocorrência, na precedência dele: organização, usuário e projeto (nos agentes, o projeto vem
 /// antes do usuário); os plugins têm prefixo próprio.

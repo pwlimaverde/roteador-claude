@@ -12,11 +12,13 @@ mod caminhos;
 mod catalogo;
 mod classificador;
 mod compactador;
+mod consultas;
 mod continuidade;
 mod descoberta;
 mod despacho;
 mod economia;
 mod execucao;
+mod gastos;
 mod instalar;
 mod pausa;
 mod relatorio;
@@ -122,13 +124,42 @@ enum Comando {
         #[arg(long)]
         sem_chave: bool,
     },
+    /// Declarações de um arquivo de código e as linhas de cada uma, para ler só o trecho necessário.
+    Mapa { arquivo: PathBuf },
+    /// Tokens e custo por dia, modelo, agente e tarefa, lidos das transcrições locais.
+    Gastos {
+        #[arg(long, default_value_t = 7)]
+        dias: u32,
+        /// Todos os projetos desta máquina, e não só o atual.
+        #[arg(long)]
+        todos: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Por que uma skill foi ou não indicada nas últimas decisões.
+    Porque {
+        skill: String,
+        #[arg(long, default_value_t = 5)]
+        ultimas: usize,
+    },
     /// Calibração: roda casos com o classificador real e compara com o esperado. Não grava nada.
     Avaliar {
+        /// Compara as decisões do modo `sombra` com o que as sessões usaram, sem rede.
+        #[arg(long, conflicts_with = "casos")]
+        sombra: bool,
+        #[arg(long, default_value_t = 30, requires = "sombra")]
+        dias: u32,
         /// JSON com os casos (padrão: `corpus/avaliar_casos.json` do plugin).
         casos: Option<PathBuf>,
     },
     /// Mostra as skills e os agentes achados, de onde vieram e o que ficou de fora.
+    /// `catalogo enxugar` propõe esconder a descrição das skills sem uso.
     Catalogo {
+        #[arg(value_parser = ["enxugar"])]
+        acao: Option<String>,
+        /// Período sem uso considerado por `enxugar`.
+        #[arg(long, default_value_t = 30)]
+        dias: u32,
         #[arg(long)]
         json: bool,
     },
@@ -706,14 +737,37 @@ fn executar(cli: Cli) -> i32 {
                 Err(erro) => configuracao_invalida(erro),
             }
         }
-        Comando::Avaliar { casos } => {
+        Comando::Mapa { arquivo } => consultas::mapa(&arquivo),
+        Comando::Gastos { dias, todos, json } => {
+            let c = caminhos::resolver();
+            match roteador::carregar_config(&c) {
+                Ok(cfg) => gastos::comando(&c, &cfg, dias, todos, json),
+                Err(erro) => configuracao_invalida(erro),
+            }
+        }
+        Comando::Porque { skill, ultimas } => {
+            let c = caminhos::resolver();
+            match roteador::carregar_config(&c) {
+                Ok(cfg) => consultas::porque(&c, &cfg, &skill, ultimas),
+                Err(erro) => configuracao_invalida(erro),
+            }
+        }
+        Comando::Avaliar {
+            sombra: true, dias, ..
+        } => consultas::sombra(&caminhos::resolver(), dias),
+        Comando::Avaliar { casos, .. } => {
             let c = caminhos::resolver();
             match roteador::carregar_config(&c) {
                 Ok(cfg) => avaliar::comando(&c, &cfg, casos),
                 Err(erro) => configuracao_invalida(erro),
             }
         }
-        Comando::Catalogo { json } => {
+        Comando::Catalogo {
+            acao: Some(_),
+            dias,
+            ..
+        } => gastos::enxugar(&caminhos::resolver(), dias),
+        Comando::Catalogo { json, .. } => {
             let c = caminhos::resolver();
             match roteador::carregar_config(&c) {
                 Ok(cfg) => biblioteca::comando_catalogo(&c, &cfg, json),
