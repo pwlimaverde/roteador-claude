@@ -175,7 +175,7 @@ pub fn nivel_do_modelo(config: &Value, modelo: Option<&str>) -> Option<&'static 
 }
 
 /// Famílias de modelo, da menor para a maior.
-const FAMILIAS: [&str; 3] = ["haiku", "sonnet", "opus"];
+pub const FAMILIAS: [&str; 3] = ["haiku", "sonnet", "opus"];
 
 /// O modelo em uso (`claude-opus-5-6`) é o pedido (`haiku`) ou um superior? A ordem é a das famílias,
 /// não a de `niveis`: a sessão pode estar em um modelo que nenhum nível usa. Fora das famílias, só

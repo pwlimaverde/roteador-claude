@@ -68,13 +68,31 @@ fn arquivo_usuario(c: &Caminhos) -> PathBuf {
     fs::canonicalize(&p).unwrap_or(p)
 }
 
+/// A chave de `modelSettings` vale para o modelo? O Claude Code trata como a mesma entrada o
+/// apelido (`opus`), o sufixo `[1m]`, a data e o prefixo do provedor.
+fn chave_do_modelo(chave: &str, modelo: &str) -> bool {
+    let chave = chave.to_lowercase();
+    let base = chave.trim_end_matches("[1m]");
+    base.contains(modelo) || (politica::FAMILIAS.contains(&base) && modelo.contains(base))
+}
+
+/// Limite já escolhido que vale para o modelo: a chave dele, uma variante dela ou o limite geral,
+/// no topo do arquivo, nesta ordem.
 fn janela_salva(c: &Caminhos, modelo: &str) -> Option<Value> {
     let ajustes = ler_json(&arquivo_usuario(c))?;
-    let v = campo(
-        campo(campo(&ajustes, "modelSettings"), modelo),
-        "autoCompactWindow",
-    );
-    (!v.is_null()).then(|| v.clone())
+    let por_modelo = campo(&ajustes, "modelSettings");
+    let variantes = por_modelo
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| chave_do_modelo(k, modelo))
+        .map(|(_, v)| v);
+    std::iter::once(campo(por_modelo, modelo))
+        .chain(variantes)
+        .chain(std::iter::once(&ajustes))
+        .map(|v| campo(v, "autoCompactWindow"))
+        .find(|v| !v.is_null())
+        .cloned()
 }
 
 /// Ajustes lidos, com a janela trocada. Um arquivo ilegível nunca é trocado por um novo: ele

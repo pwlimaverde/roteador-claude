@@ -108,6 +108,33 @@ fn ligar_aplica_o_limite_sem_perder_ajustes() {
     assert_eq!(c.janela(), 300_000);
 }
 
+/// Limite geral ou em outra forma do nome do modelo também é escolha da pessoa.
+#[test]
+fn ligar_respeita_limite_geral_e_variantes_do_modelo() {
+    for antes in [
+        json!({"autoCompactWindow": 700_000}),
+        json!({"modelSettings": {"claude-opus-5-6[1m]": {"autoCompactWindow": 800_000}}}),
+        json!({"modelSettings": {"claude-opus-5-6-20261101": {"autoCompactWindow": 800_000}}}),
+        json!({"modelSettings": {"opus": {"autoCompactWindow": "auto"}}}),
+    ] {
+        let c = Casa::novo();
+        fs::write(c.ajustes(), antes.to_string()).unwrap();
+        assert_eq!(c.rodar(&["modo", "on"], "").0, 0);
+        let v: Value = serde_json::from_str(&fs::read_to_string(c.ajustes()).unwrap()).unwrap();
+        assert_eq!(v, antes);
+        // O pedido explícito continua gravando.
+        assert_eq!(c.rodar(&["modo", "compactar", "300k"], "").0, 0);
+        assert_eq!(c.janela(), 300_000, "{antes}");
+    }
+    // Variante sem limite, ou de outro modelo, não é escolha.
+    let c = Casa::novo();
+    let antes = json!({"modelSettings": {"claude-opus-5-6[1m]": {"effortLevel": "low"},
+        "sonnet": {"autoCompactWindow": 800_000}}});
+    fs::write(c.ajustes(), antes.to_string()).unwrap();
+    c.rodar(&["modo", "on"], "");
+    assert_eq!(c.janela(), 200_000);
+}
+
 #[test]
 fn ajustes_ilegiveis_ficam_intactos() {
     let c = Casa::novo();
