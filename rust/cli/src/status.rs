@@ -10,7 +10,8 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-pub const MODOS: [&str; 3] = ["on", "skills", "off"];
+/// `sombra`: decide e registra como o `on`, sem mostrar nada ao Claude.
+pub const MODOS: [&str; 4] = ["on", "skills", "sombra", "off"];
 
 fn sid_valido(sid: &str) -> bool {
     let mut chars = sid.chars();
@@ -86,6 +87,14 @@ fn duas_casas(v: &Value) -> Option<String> {
 
 /// Texto da linha de status.
 pub fn texto_status(config: &Value, raiz: &Path, decisao: Option<&Value>, modo: &str) -> String {
+    let texto = texto_da_decisao(config, raiz, decisao, modo);
+    if modo == "sombra" && decisao.is_some() {
+        return texto.replacen("roteador:", "roteador (sombra):", 1);
+    }
+    texto
+}
+
+fn texto_da_decisao(config: &Value, raiz: &Path, decisao: Option<&Value>, modo: &str) -> String {
     let copia_claude = raiz.join(".claude").join("skills").exists()
         && campo(campo(config, "catalogo"), "descoberta").as_bool() == Some(false)
         && !fontes_catalogo(config).iter().any(|f| f == "claude");

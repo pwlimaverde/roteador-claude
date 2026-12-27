@@ -4,6 +4,7 @@
 //! demais comandos são de uso manual ou do agente (`roteador --help`).
 
 mod armazem;
+mod atualizar;
 mod avaliar;
 mod biblioteca;
 mod brutos;
@@ -11,14 +12,19 @@ mod caminhos;
 mod catalogo;
 mod classificador;
 mod compactador;
+mod consultas;
 mod continuidade;
+mod cota;
 mod descoberta;
+mod despacho;
 mod economia;
 mod execucao;
+mod gastos;
 mod instalar;
 mod pausa;
 mod relatorio;
 mod relogio;
+mod reserva;
 mod retencao;
 mod roteador;
 mod segredos;
@@ -67,7 +73,7 @@ enum Comando {
         #[command(subcommand)]
         acao: Option<AcaoRelatorio>,
     },
-    /// Modo do roteador (on | skills | off), o estado atual ou os controles de economia:
+    /// Modo do roteador (on | skills | sombra | off), o estado atual ou os controles de economia:
     /// `compactar <tokens|auto>`, `compactador <jev|claude>` e `direto <tokens|on|off>`.
     Modo {
         acao: Option<String>,
@@ -106,6 +112,11 @@ enum Comando {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Atualização: `atualizar [--voltar | --estado | --adotar]`.
+    Atualizar {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Confere a biblioteca de skills e a configuração.
     Validar {
         /// Teto, em caracteres, das descrições enviadas ao classificador.
@@ -115,13 +126,42 @@ enum Comando {
         #[arg(long)]
         sem_chave: bool,
     },
+    /// Declarações de um arquivo de código e as linhas de cada uma, para ler só o trecho necessário.
+    Mapa { arquivo: PathBuf },
+    /// Tokens e custo por dia, modelo, agente e tarefa, lidos das transcrições locais.
+    Gastos {
+        #[arg(long, default_value_t = 7)]
+        dias: u32,
+        /// Todos os projetos desta máquina, e não só o atual.
+        #[arg(long)]
+        todos: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Por que uma skill foi ou não indicada nas últimas decisões.
+    Porque {
+        skill: String,
+        #[arg(long, default_value_t = 5)]
+        ultimas: usize,
+    },
     /// Calibração: roda casos com o classificador real e compara com o esperado. Não grava nada.
     Avaliar {
+        /// Compara as decisões do modo `sombra` com o que as sessões usaram, sem rede.
+        #[arg(long, conflicts_with = "casos")]
+        sombra: bool,
+        #[arg(long, default_value_t = 30, requires = "sombra")]
+        dias: u32,
         /// JSON com os casos (padrão: `corpus/avaliar_casos.json` do plugin).
         casos: Option<PathBuf>,
     },
     /// Mostra as skills e os agentes achados, de onde vieram e o que ficou de fora.
+    /// `catalogo enxugar` propõe esconder a descrição das skills sem uso.
     Catalogo {
+        #[arg(value_parser = ["enxugar"])]
+        acao: Option<String>,
+        /// Período sem uso considerado por `enxugar`.
+        #[arg(long, default_value_t = 30)]
+        dias: u32,
         #[arg(long)]
         json: bool,
     },
@@ -408,11 +448,27 @@ fn instalar_guarda_de_panico(evento: &str) {
 /// diferentes: os ganchos chamam um motor que pode não conhecer o que o plugin espera.
 fn falta_atualizar_motor() -> Option<String> {
     let plugin = roteador::versao_plugin().filter(|v| v != VERSAO_MOTOR)?;
-    Some(format!(
-        "o motor é {VERSAO_MOTOR} e o plugin é {plugin}. Baixe o pacote da versão {plugin} nas \
-         releases do GitHub e troque o arquivo em `bin/` da pasta do plugin (ou atualize o \
-         plugin, se ele for o mais antigo); confira com `roteador versao`"
-    ))
+    Some(texto_de_versoes(VERSAO_MOTOR, &plugin))
+}
+
+fn texto_de_versoes(motor: &str, plugin: &str) -> String {
+    // O canal troca os dois juntos; o conserto à mão muda conforme o lado que ficou para trás.
+    let (antigo, conserto) = if atualizar::maior(motor, plugin) {
+        (
+            "plugin",
+            "atualize-o com `claude plugin update roteador@roteador-claude`".to_string(),
+        )
+    } else {
+        (
+            "motor",
+            format!("ponha em `bin/` da pasta do plugin o binário do pacote {plugin}, das releases do GitHub"),
+        )
+    };
+    format!(
+        "o motor é {motor} e o plugin é {plugin}: o {antigo} ficou para trás. Rode `roteador \
+         atualizar --adotar`, que passa a trocar os dois juntos, ou {conserto}. Confira com \
+         `roteador versao` e abra uma sessão nova"
+    )
 }
 
 /// Avisos ao usuário no início da sessão: sem a chave do classificador (o roteador só aplica
@@ -434,6 +490,7 @@ fn com_avisos_de_inicio(
     let avisos: Vec<String> = [segredos::falta(c, &cfg), falta_atualizar_motor()]
         .into_iter()
         .flatten()
+        .chain(atualizar::avisos(c))
         .map(|a| format!("roteador: {a}"))
         .collect();
     if avisos.is_empty() {
@@ -480,6 +537,16 @@ fn comando_hook() -> i32 {
         let saida_r = roteador::gancho(&c, &entrada, inicio());
         let (_, saida_c, _) = continuidade::Continuidade::nova(&c).gancho(&entrada);
         (0, juntar_saidas(&[saida_r, saida_c]), None)
+    } else if evento == "PreToolUse" {
+        let (saida_d, devolvido) = roteador::carregar_config(&c)
+            .map(|cfg| despacho::antes(&c, &cfg, &entrada))
+            .unwrap_or((None, false));
+        if devolvido {
+            (0, saida_d, None)
+        } else {
+            let (codigo, saida_c, aviso) = continuidade::Continuidade::nova(&c).gancho(&entrada);
+            (codigo, juntar_saidas(&[saida_d, saida_c]), aviso)
+        }
     } else {
         continuidade::Continuidade::nova(&c).gancho(&entrada)
     };
@@ -502,6 +569,7 @@ fn comando_hook() -> i32 {
         if let Ok(cfg) = roteador::carregar_config(&c) {
             if roteador::ler_modo(&c, &cfg) != "off" {
                 retencao::limpar(&c, &cfg);
+                atualizar::lancar_se_vencida(&c);
             }
         }
     }
@@ -629,7 +697,9 @@ fn executar(cli: Cli) -> i32 {
         }
         Comando::StatusLinha => {
             let c = caminhos::resolver();
-            println!("{}", status::status_linha(&c, &ler_stdin_json()));
+            let entrada = ler_stdin_json();
+            println!("{}", status::status_linha(&c, &entrada));
+            cota::guardar(&c, &entrada);
             0
         }
         Comando::Mascarar => {
@@ -657,6 +727,9 @@ fn executar(cli: Cli) -> i32 {
         Comando::Verificar { args } => {
             verificador::comando(&caminhos::resolver(), &args, desligado())
         }
+        Comando::Atualizar { args } => {
+            atualizar::comando(&caminhos::resolver(), &args, desligado())
+        }
         Comando::Instalar { args } => instalar::main(&args),
         Comando::Validar {
             teto_payload,
@@ -668,14 +741,37 @@ fn executar(cli: Cli) -> i32 {
                 Err(erro) => configuracao_invalida(erro),
             }
         }
-        Comando::Avaliar { casos } => {
+        Comando::Mapa { arquivo } => consultas::mapa(&arquivo),
+        Comando::Gastos { dias, todos, json } => {
+            let c = caminhos::resolver();
+            match roteador::carregar_config(&c) {
+                Ok(cfg) => gastos::comando(&c, &cfg, dias, todos, json),
+                Err(erro) => configuracao_invalida(erro),
+            }
+        }
+        Comando::Porque { skill, ultimas } => {
+            let c = caminhos::resolver();
+            match roteador::carregar_config(&c) {
+                Ok(cfg) => consultas::porque(&c, &cfg, &skill, ultimas),
+                Err(erro) => configuracao_invalida(erro),
+            }
+        }
+        Comando::Avaliar {
+            sombra: true, dias, ..
+        } => consultas::sombra(&caminhos::resolver(), dias),
+        Comando::Avaliar { casos, .. } => {
             let c = caminhos::resolver();
             match roteador::carregar_config(&c) {
                 Ok(cfg) => avaliar::comando(&c, &cfg, casos),
                 Err(erro) => configuracao_invalida(erro),
             }
         }
-        Comando::Catalogo { json } => {
+        Comando::Catalogo {
+            acao: Some(_),
+            dias,
+            ..
+        } => gastos::enxugar(&caminhos::resolver(), dias),
+        Comando::Catalogo { json, .. } => {
             let c = caminhos::resolver();
             match roteador::carregar_config(&c) {
                 Ok(cfg) => biblioteca::comando_catalogo(&c, &cfg, json),
@@ -694,6 +790,20 @@ fn executar(cli: Cli) -> i32 {
 
 fn main() -> ExitCode {
     let _ = inicio();
-    let codigo = executar(Cli::parse());
+    let codigo = atualizar::como_lancador().unwrap_or_else(|| executar(Cli::parse()));
     ExitCode::from(u8::try_from(codigo.clamp(0, 255)).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::texto_de_versoes;
+
+    #[test]
+    fn aviso_diz_qual_lado_ficou_para_tras_e_como_corrigir() {
+        let t = texto_de_versoes("0.9.0", "0.10.0");
+        assert!(t.contains("o motor ficou para trás") && t.contains("pacote 0.10.0"));
+        let t = texto_de_versoes("0.10.0", "0.9.0");
+        assert!(t.contains("o plugin ficou para trás") && t.contains("claude plugin update"));
+        assert!(t.contains("roteador atualizar --adotar"));
+    }
 }

@@ -9,7 +9,7 @@ use crate::armazem::{acrescentar_linha, gravar_atomico, nome_do_erro, travar};
 use crate::brutos::{self, Origem};
 use crate::caminhos::{real, Caminhos};
 use crate::relogio::{agora, hora_local, reset_do_texto};
-use crate::{execucao, roteador, tarefas};
+use crate::{cota, execucao, relatorio, roteador, tarefas};
 use roteador_nucleo::formato;
 use roteador_nucleo::interno::PREFIXOS_RETORNO_INTERNO;
 use roteador_nucleo::json::{
@@ -75,6 +75,10 @@ fn padrao() -> Map<String, Value> {
         "max_retomadas_paralelas": 2,
         "retomada_destacada": "auto",
         "oom_score_adj_trabalhador": 900,
+        "pausa_cota_pct": 90,
+        "retomada_limpa": true,
+        "retomada_limpa_min": 60,
+        "retomada_limpa_tokens": 150_000,
     });
     v.as_object().cloned().unwrap_or_default()
 }
@@ -1009,11 +1013,18 @@ impl<'a> Continuidade<'a> {
         cfg: &Map<String, Value>,
         erro: &Value,
         texto: &str,
+        reset_da_cota: Option<i64>,
     ) {
         let detectado = agora();
-        let (mut reset, tipo) =
-            self.reset_do_transcript(s.get("transcript").unwrap_or(&Value::Null));
-        let mut fonte = reset.map(|_| "transcript");
+        // Pausa pela cota: não houve erro, e a transcrição pode ter o de uma janela anterior.
+        let (mut reset, tipo) = match reset_da_cota {
+            Some(r) => (Some(r), Value::Null),
+            None => self.reset_do_transcript(s.get("transcript").unwrap_or(&Value::Null)),
+        };
+        let mut fonte = reset.map(|_| match reset_da_cota {
+            Some(_) => "cota",
+            None => "transcript",
+        });
         if reset.is_none() && !texto.is_empty() {
             reset = reset_do_texto(texto, detectado);
             fonte = reset.map(|_| "texto");
@@ -1231,20 +1242,68 @@ impl<'a> Continuidade<'a> {
         }
     }
 
+    /// Perto do fim da cota: pede para salvar o ponto e parar, uma vez por sessão e por janela.
+    fn avisar_cota(&self, s: &mut Map<String, Value>, cfg: &Map<String, Value>) -> String {
+        if self.origem.is_some() || !self.no_projeto_ou_cwd(s) {
+            return String::new();
+        }
+        let Some(janela) = cota::no_fim(self.c, cfg) else {
+            return String::new();
+        };
+        let reset = iso(Some(janela.reset));
+        if campo(s.get("cota").unwrap_or(&Value::Null), "reset_em") == &reset {
+            return String::new();
+        }
+        let Ok(config) = roteador::carregar_config(self.c) else {
+            return String::new();
+        };
+        if matches!(
+            roteador::ler_modo(self.c, &config).as_str(),
+            "off" | "sombra"
+        ) {
+            return String::new();
+        }
+        let relatar = self
+            .tarefa_corrente_do_roteador(s)
+            .map(|tid| roteador::pedido_do_ponto(&config, &tid));
+        s.insert(
+            "cota".into(),
+            json!({"reset_em": reset, "avisada_em": agora_iso(), "pausar": true}),
+        );
+        self.registrar_log(
+            "cota_no_fim",
+            &[
+                ("sessao", curto(s.get("sid").unwrap_or(&Value::Null))),
+                ("usado", json!(janela.usado)),
+                ("reset_em", reset),
+            ],
+        );
+        cota::texto(&janela, relatar.as_deref())
+    }
+
+    /// A sessão parou a pedido do aviso de cota, com o ponto salvo? Devolve a reabertura.
+    fn pausa_pela_cota(&self, s: &Map<String, Value>, entrada: &Value) -> Option<i64> {
+        let aviso = s.get("cota")?;
+        let reset = de_iso(campo(aviso, "reset_em")).filter(|r| *r > agora())?;
+        if !verdadeiro(campo(aviso, "pausar")) || subagentes_trabalhando(entrada) {
+            return None;
+        }
+        let tid = self.tarefa_corrente_do_roteador(s)?;
+        let tarefa = tarefas::ler(&self.c.tarefas, &tid)?;
+        if campo(&tarefa, "estado").as_str() != Some("em_andamento") {
+            return None;
+        }
+        relatorio::ponto_salvo(self.c, &tid, de_iso(campo(aviso, "avisada_em"))?)?;
+        Some(reset)
+    }
+
     /// Tarefa corrente que mudou o repositório e ficou sem relatório, com o texto do pedido. Roda
     /// antes da trava do estado, que é de todas as sessões: o git pode levar até 1 s.
     fn relatorio_que_falta(&self, entrada: &Value) -> Option<(String, String)> {
-        let trabalhando = campo(entrada, "background_tasks")
-            .as_array()
-            .is_some_and(|l| {
-                l.iter().any(|t| {
-                    matches!(
-                        campo(t, "type").as_str(),
-                        Some("subagent" | "teammate" | "workflow")
-                    )
-                })
-            });
-        if self.origem.is_some() || trabalhando || verdadeiro(campo(entrada, "stop_hook_active")) {
+        if self.origem.is_some()
+            || subagentes_trabalhando(entrada)
+            || verdadeiro(campo(entrada, "stop_hook_active"))
+        {
             return None;
         }
         let tid = roteador::tarefa_corrente(self.c, campo(entrada, "session_id").as_str()?)?;
@@ -1258,7 +1317,10 @@ impl<'a> Continuidade<'a> {
         }
         let config = roteador::carregar_config(self.c).ok()?;
         if !roteador::lembrete_ligado(&config)
-            || roteador::ler_modo(self.c, &config) == "off"
+            || matches!(
+                roteador::ler_modo(self.c, &config).as_str(),
+                "off" | "sombra"
+            )
             || roteador::foto_do_repositorio(self.c)? == *antes
         {
             return None;
@@ -1360,6 +1422,7 @@ impl<'a> Continuidade<'a> {
             for chave in [
                 "pedido",
                 "pedido_em",
+                "mensagem_em",
                 "primeira_deteccao",
                 "ultimo_reset",
                 "tentativas",
@@ -1431,6 +1494,12 @@ impl<'a> Continuidade<'a> {
                     s.insert("primeira_deteccao".into(), Value::Null);
                     s.shift_remove("ultimo_reset");
                     s.shift_remove("despertar_em");
+                    // O usuário decidiu seguir: o aviso já dado não pausa mais a tarefa.
+                    if let Some(c) = s.get_mut("cota").and_then(Value::as_object_mut) {
+                        c.insert("pausar".into(), json!(false));
+                    }
+                    // De qualquer tamanho: um ponto salvo antes dela não a contém.
+                    s.insert("mensagem_em".into(), agora_iso());
                     // "ok", "continue", "sim": não apagam o pedido que descreve a tarefa.
                     if tamanho(strip(prompt)) >= 20
                         || !verdadeiro(s.get("pedido").unwrap_or(&Value::Null))
@@ -1442,6 +1511,7 @@ impl<'a> Continuidade<'a> {
                 if origem.is_none() {
                     contexto = self.para_a_original(estado, cfg, sid, s, 0);
                 }
+                contexto = juntar(&[&contexto, &self.avisar_cota(s, cfg)]);
             }
             "SessionStart" => {
                 if campo(entrada, "source").as_str() == Some("resume")
@@ -1501,7 +1571,19 @@ impl<'a> Continuidade<'a> {
                         Some("em_andamento" | "retomando" | "acordada")
                     )
                 {
-                    s.insert("situacao".into(), json!("concluida"));
+                    match self.pausa_pela_cota(s, entrada) {
+                        Some(reset) => self.registrar_limite(
+                            estado,
+                            s,
+                            cfg,
+                            &json!("cota no fim"),
+                            "",
+                            Some(reset),
+                        ),
+                        None => {
+                            s.insert("situacao".into(), json!("concluida"));
+                        }
+                    }
                 }
             }
             "StopFailure" => {
@@ -1539,7 +1621,7 @@ impl<'a> Continuidade<'a> {
                     s.insert("situacao".into(), json!("concluida"));
                 } else if retomaveis {
                     devolver(self, estado);
-                    self.registrar_limite(estado, s, cfg, &erro, &texto);
+                    self.registrar_limite(estado, s, cfg, &erro, &texto, None);
                 } else {
                     devolver(self, estado);
                     s.insert("situacao".into(), json!("falha"));
@@ -1563,7 +1645,13 @@ impl<'a> Continuidade<'a> {
                 }
             }
             "PreToolUse" | "PostToolUse" => match campo(entrada, "tool_name").as_str() {
-                Some("Agent" | "Task") => self.registrar_despacho(s, entrada),
+                Some("Agent" | "Task") => {
+                    self.registrar_despacho(s, entrada);
+                    // Num subagente o pedido não cabe: quem para é a sessão.
+                    if evento == "PostToolUse" && !verdadeiro(campo(entrada, "agent_id")) {
+                        contexto = self.avisar_cota(s, cfg);
+                    }
+                }
                 Some("SubagentHandback") if evento == "PostToolUse" => self.subagente_entregou(
                     s,
                     campo(entrada, "agent_id"),
@@ -1624,7 +1712,10 @@ impl<'a> Continuidade<'a> {
                 }
                 let mut especifico = Map::new();
                 if !contexto.is_empty()
-                    && matches!(evento.as_str(), Some("UserPromptSubmit" | "SessionStart"))
+                    && matches!(
+                        evento.as_str(),
+                        Some("UserPromptSubmit" | "SessionStart" | "PostToolUse")
+                    )
                 {
                     especifico.insert("additionalContext".into(), json!(contexto));
                 }
@@ -1682,6 +1773,19 @@ pub fn juntar(partes: &[&str]) -> String {
         .copied()
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn subagentes_trabalhando(entrada: &Value) -> bool {
+    campo(entrada, "background_tasks")
+        .as_array()
+        .is_some_and(|l| {
+            l.iter().any(|t| {
+                matches!(
+                    campo(t, "type").as_str(),
+                    Some("subagent" | "teammate" | "workflow")
+                )
+            })
+        })
 }
 
 fn despertar_recente(s: &Map<String, Value>) -> bool {

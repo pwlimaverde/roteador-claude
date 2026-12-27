@@ -6,7 +6,8 @@
     "url": "https://api.typesafe.ai/v1/systemone",
     "modelo_env": "ROTEADOR_JEV_MODELO",
     "timeout_s": 4.0,
-    "chave_env": "TYPESAFE_API_KEY"
+    "chave_env": "TYPESAFE_API_KEY",
+    "reserva": true
   },
   "projeto": "<descrição curta do projeto para o classificador: stack, domínio e onde fica o quê>",
   "niveis": {
@@ -49,11 +50,19 @@
   },
   "janela_tarefa_anterior_min": 120,
   "log_max_bytes": 5242880,
+  "subagentes": {
+    "avisar_apos": 12,
+    "fixar_modelo": true,
+    "conferir_pedido": true
+  },
   "economia": {
     "modelo_coordenador": "claude-opus-5-6",
     "compactar_em": 200000,
+    "compactar_subagentes_em": 200000,
+    "saida_de_comando_max": 12000,
     "compactador": "jev",
-    "direto_ate_tokens": 200000
+    "direto_ate_tokens": 200000,
+    "sessao_nova_acima_de": 100000
   },
   "relatorios": {
     "pasta": null,

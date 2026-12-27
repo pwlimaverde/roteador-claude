@@ -2,10 +2,12 @@
 //!
 //! A mesma entrada dá sempre a mesma saída, conferida caso a caso pelo corpus de contrato.
 
+mod comandos;
 pub mod config;
 pub mod formato;
 pub mod interno;
 pub mod json;
+pub mod mapa;
 pub mod mascarar;
 pub mod politica;
 pub mod relatorio;

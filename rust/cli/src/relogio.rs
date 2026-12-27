@@ -36,6 +36,17 @@ pub fn hora_local(segundos: Option<i64>) -> String {
         .unwrap_or_else(|| "?".into())
 }
 
+/// Dia do calendário local, `AAAA-MM-DD`; vazio se o instante não couber no calendário.
+pub fn dia_local(segundos: i64) -> String {
+    Timestamp::from_second(segundos)
+        .map(|t| {
+            t.to_zoned_datetime(fuso_local().clone())
+                .strftime("%Y-%m-%d")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 fn regex_reset() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| {

@@ -10,13 +10,15 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Servidor local que falha (503) ou responde vazio, contando as conexões.
 struct Servidor {
     url: String,
     conexoes: Arc<AtomicUsize>,
     falha: Arc<AtomicBool>,
+    /// Último pedido recebido, com o cabeçalho.
+    pedido: Arc<Mutex<String>>,
 }
 
 fn servidor() -> Servidor {
@@ -25,8 +27,10 @@ fn servidor() -> Servidor {
         url: format!("http://{}/v1", escuta.local_addr().unwrap()),
         conexoes: Arc::default(),
         falha: Arc::new(AtomicBool::new(true)),
+        pedido: Arc::default(),
     };
     let (conexoes, falha) = (s.conexoes.clone(), s.falha.clone());
+    let recebido = s.pedido.clone();
     std::thread::spawn(move || {
         for conexao in escuta.incoming() {
             let mut conexao = conexao.unwrap();
@@ -48,6 +52,7 @@ fn servidor() -> Servidor {
                     break;
                 }
             }
+            *recebido.lock().unwrap() = String::from_utf8_lossy(&pedido).into_owned();
             let status = if falha.load(Ordering::SeqCst) {
                 503
             } else {
@@ -132,4 +137,51 @@ fn agentes_alem_do_limite_aparecem_como_cortados() {
     let log = fs::read_to_string(p.estado().join("decisoes.jsonl")).unwrap();
     let ultima: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!(ultima["agentes_cortados"], n);
+}
+
+/// Os exemplos do projeto vão ao classificador depois dos neutros, só no nível deles: até 8, sem
+/// vazios e cortados em 120 caracteres.
+#[test]
+fn exemplos_do_projeto_chegam_ao_classificador() {
+    let s = servidor();
+    s.falha.store(false, Ordering::SeqCst);
+    let p = Projeto::novo()
+        .variavel("ROTEADOR_CLASSIFICADOR", "")
+        .variavel("ROTEADOR_JEV_URL", &s.url);
+    let mut dificil = vec![
+        json!("  exemplo-0  "),
+        json!(" "),
+        json!(7),
+        json!("ç".repeat(200)),
+    ];
+    dificil.extend((2..12).map(|i| json!(format!("exemplo-{i}"))));
+    p.config(|c| c["classificador"]["exemplos"] = json!({ "dificil": dificil }));
+    p.mensagem("cria o endpoint de exportação de pedidos");
+
+    let pedido = s.pedido.lock().unwrap().clone();
+    let corpo: Value = serde_json::from_str(pedido.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let mut listas = Vec::new();
+    juntar_exemplos(&corpo, &mut listas);
+    let com: Vec<_> = listas
+        .iter()
+        .filter(|l| l.iter().any(|e| e.contains("exemplo-")))
+        .collect();
+    assert_eq!(com.len(), 1, "só o nível `dificil`");
+    let inicio = com[0].iter().position(|e| e == "exemplo-0").unwrap();
+    assert!(inicio > 0, "os neutros vêm antes");
+    let mut esperado = vec!["exemplo-0".to_string(), "ç".repeat(120)];
+    esperado.extend((2..8).map(|i| format!("exemplo-{i}")));
+    assert_eq!(com[0][inicio..], esperado);
+}
+
+/// Todas as listas `examples` do pedido.
+fn juntar_exemplos(v: &Value, listas: &mut Vec<Vec<String>>) {
+    if let Some(l) = v.get("examples").and_then(Value::as_array) {
+        listas.push(l.iter().filter_map(|e| Some(e.as_str()?.into())).collect());
+    }
+    match v {
+        Value::Object(m) => m.values().for_each(|x| juntar_exemplos(x, listas)),
+        Value::Array(l) => l.iter().for_each(|x| juntar_exemplos(x, listas)),
+        _ => {}
+    }
 }

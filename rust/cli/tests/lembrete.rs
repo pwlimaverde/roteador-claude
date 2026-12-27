@@ -83,8 +83,10 @@ fn nao_pede_fora_de_hora() {
     assert_eq!(parar(&p, json!({"stop_hook_active": true})), None);
     let rodando = json!({"background_tasks": [{"type": "subagent", "status": "running"}]});
     assert_eq!(parar(&p, rodando), None);
-    fs::write(p.estado().join("modo"), "off").unwrap();
-    assert_eq!(parar(&p, json!({})), None);
+    for modo in ["off", "sombra"] {
+        fs::write(p.estado().join("modo"), modo).unwrap();
+        assert_eq!(parar(&p, json!({})), None, "{modo}");
+    }
     fs::write(p.estado().join("modo"), "on").unwrap();
     p.config(|c| c["relatorios"]["lembrete"] = json!(false));
     assert_eq!(parar(&p, json!({})), None);

@@ -194,6 +194,13 @@ fn comando_execucao(config: &Value) -> &str {
         .unwrap_or("roteador execucao")
 }
 
+/// Pedido para gravar o ponto da tarefa antes de pausar.
+pub fn pedido_do_ponto(config: &Value, tarefa: &str) -> String {
+    como_relatar(config)
+        .replace("T-…", tarefa)
+        .replace("concluida|parcial|bloqueada", "parcial")
+}
+
 /// Os quatro tópicos e quem grava: quem executou a tarefa.
 fn como_relatar(config: &Value) -> String {
     let comando = campo(config, "comando_relatorio")
@@ -267,7 +274,7 @@ pub fn instrucao_retomada(config: &Value) -> String {
     let exec = comando_execucao(config);
     format!(
         "[retomada] Esta mensagem é a retomada automática depois de um limite de uso, não um \
-pedido novo. Continue a tarefa da decisão acima: retome o subagente existente com \
+pedido novo. Continue a tarefa da decisão acima: se havia subagente, retome-o com \
 SendMessage; se ele não responder, abra um novo com o mesmo especialista e modelo e passe \
 o estado da execução. Antes de qualquer ação com efeito externo (push, merge, rerun, \
 branch), rode `{exec} pendentes` e `{exec} verificar <slug>` e continue do próximo passo, \
@@ -460,7 +467,7 @@ fn texto_regras(c: &Caminhos, config: &Value) -> String {
 }
 
 pub fn regras_de_inicio(config: &Value, modo: &str) -> String {
-    if modo == "off" {
+    if matches!(modo, "off" | "sombra") {
         return String::new();
     }
     let mut partes =
@@ -485,7 +492,7 @@ pub fn regras_para_sessao(c: &Caminhos, sid: &str, source: &Value) -> String {
         return String::new();
     };
     let modo = ler_modo(c, &config);
-    if !regras_no_inicio(&config) || modo == "off" {
+    if !regras_no_inicio(&config) || matches!(modo.as_str(), "off" | "sombra") {
         return String::new();
     }
     let texto = regras_de_inicio(&config, &modo);
@@ -520,7 +527,7 @@ pub fn ler_sessao(c: &Caminhos, sid: Option<&str>) -> Option<Value> {
 }
 
 /// Lê, aplica `mudar` e grava a sessão sob a trava. Erro de E/S é ignorado.
-fn atualizar_sessao<F>(c: &Caminhos, sid: Option<&str>, mudar: F)
+pub fn atualizar_sessao<F>(c: &Caminhos, sid: Option<&str>, mudar: F)
 where
     F: FnOnce(&mut Map<String, Value>),
 {
@@ -1181,7 +1188,13 @@ fn decisao_de_continuidade_base(
     } else {
         Value::Null
     };
+    // `#rapido` e afins vencem o piso, também na retomada.
+    let nivel_pedido =
+        nivel_anterior.is_some() && campo(&anterior_v, "escalada").as_str() == Some("manual");
     let mut d = Map::new();
+    if nivel_pedido {
+        d.insert("escalada".into(), json!("manual"));
+    }
     if let Some(desp) = despacho.filter(|x| verdadeiro(campo(x, "subagent_type"))) {
         let do_despacho = politica::nivel_do_modelo(config, campo(desp, "model").as_str());
         let nivel = nivel_anterior
@@ -1209,6 +1222,7 @@ fn decisao_de_continuidade_base(
                 d.insert("nivel_final".into(), json!(n));
                 d.insert("modelo".into(), modelo_do_nivel(config, n)?);
             }
+            None if nivel_pedido => {}
             _ => d = com_piso,
         }
         d.insert("skill".into(), skill_ant);
@@ -1239,7 +1253,9 @@ fn decisao_de_continuidade_base(
             campo(a, "entregavel_texto").clone(),
         );
         d.insert("herdou_de".into(), campo(a, "horario").clone());
-        politica::aplicar_modelo_minimo(config, &mut d);
+        if !nivel_pedido {
+            politica::aplicar_modelo_minimo(config, &mut d);
+        }
         return Ok(d);
     }
     d.insert("nivel_final".into(), json!(nivel_em_falha));
@@ -1275,6 +1291,12 @@ fn decisao_de_continuidade(
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        // O nível pedido numa mensagem de outra tarefa, ou já trocado, não vale para esta.
+        let mesma = base.get("tarefa_id") == Some(campo(tarefa, "id"))
+            && base.get("nivel_final") == da_tarefa.get("nivel_final");
+        if !mesma {
+            base.remove("escalada");
+        }
         for (k, val) in da_tarefa {
             if verdadeiro(&val) {
                 base.insert(k, val);
@@ -1448,7 +1470,7 @@ fn com_regras_se_faltam(
     registro: &mut Map<String, Value>,
     contexto: String,
 ) -> String {
-    if !regras_no_inicio(config) || modo == "off" || contexto.is_empty() {
+    if !regras_no_inicio(config) || matches!(modo, "off" | "sombra") || contexto.is_empty() {
         return contexto;
     }
     let sessao = ler_sessao(c, Some(sid)).unwrap_or(Value::Null);
@@ -1742,8 +1764,49 @@ fn juntar(
     r
 }
 
-/// Decide para uma mensagem: (registro, additionalContext).
+/// Decide para uma mensagem: (registro, additionalContext). No modo `sombra`, a decisão completa
+/// vai só para o registro (`injetado: sombra`), para o `avaliar --sombra` comparar depois.
 pub fn processar(
+    c: &Caminhos,
+    entrada: &Value,
+    config: &Value,
+    inicio: Instant,
+) -> Result<(Map<String, Value>, String), Interno> {
+    let (mut registro, contexto) = decidir_mensagem(c, entrada, config, inicio)?;
+    if registro.get("modo").and_then(Value::as_str) != Some("sombra") {
+        return Ok((registro, contexto));
+    }
+    if registro.contains_key("injetado") {
+        registro.insert("injetado".into(), json!("sombra"));
+    }
+    Ok((registro, String::new()))
+}
+
+/// Assunto novo em conversa grande: sugere outra sessão, uma vez por sessão.
+fn aviso_de_sessao_nova(c: &Caminhos, config: &Value, entrada: &Value, sid: &str) -> String {
+    let avisada =
+        ler_sessao(c, Some(sid)).is_some_and(|s| verdadeiro(campo(&s, "sessao_nova_avisada_em")));
+    if avisada {
+        return String::new();
+    }
+    let Some(tokens) = economia::conversa_grande(config, entrada) else {
+        return String::new();
+    };
+    atualizar_sessao(c, Some(sid), |s| {
+        s.insert(
+            "sessao_nova_avisada_em".into(),
+            json!(escrever_iso(agora())),
+        );
+    });
+    format!(
+        "\n[sessão] Assunto novo em uma conversa de {} mil tokens, relidos a cada resposta. Faça o \
+pedido normalmente e, no fim, sugira ao usuário em uma linha abrir outra sessão para este assunto \
+(`/clear` ou uma sessão nova). Este aviso não se repete.",
+        tokens / 1000
+    )
+}
+
+fn decidir_mensagem(
     c: &Caminhos,
     entrada: &Value,
     config: &Value,
@@ -2066,6 +2129,13 @@ pub fn processar(
         }
     };
 
+    // Sem classificador e sem outra origem para a skill: as palavras da mensagem decidem.
+    if falha.is_some() && s(&d, "skill_motivo") == "falha" && crate::reserva::ligada(config) {
+        if let Some(skill) = crate::reserva::escolher(&texto, &elegiveis) {
+            d.insert("skill".into(), json!(skill));
+            d.insert("skill_motivo".into(), json!("reserva"));
+        }
+    }
     tirar_skill_indisponivel(config, &mut d);
 
     let ja = modo == "skills"
@@ -2085,7 +2155,9 @@ pub fn processar(
             };
         }
     }
-    let direta = modo == "on" && economia::vale_direto(c, config, entrada, &d);
+    // Na sombra também: o registro mostra o que o `on` faria.
+    let direta =
+        matches!(modo.as_str(), "on" | "sombra") && economia::vale_direto(c, config, entrada, &d);
     for (k, val) in aplicar_tarefa(
         c,
         config,
@@ -2143,7 +2215,16 @@ pub fn processar(
         }
     }
     let contexto = anexar_entrega_continua(c, contexto, &d, &mut registro, config);
-    let contexto = com_regras_se_faltam(c, config, &modo, &sid, &mut registro, contexto);
+    let mut contexto = com_regras_se_faltam(c, config, &modo, &sid, &mut registro, contexto);
+    // `corrente`: a primeira tarefa da sessão não é mudança de assunto.
+    if modo != "sombra"
+        && corrente.is_some()
+        && falha.is_none()
+        && escolha.tarefa.is_none()
+        && escolha.motivo.as_str() == Some("nova")
+    {
+        contexto += &aviso_de_sessao_nova(c, config, entrada, &sid);
+    }
     Ok((registro, contexto))
 }
 
@@ -2255,6 +2336,34 @@ mod testes {
         };
         assert_eq!(modelo("revisor"), Some(json!("c")));
         assert_eq!(modelo("outro"), Some(json!("a")));
+    }
+
+    /// `#rapido` fica gravado como `escalada: manual` e vence o piso também na retomada.
+    #[test]
+    fn retomada_mantem_o_nivel_pedido() {
+        let config = json!({"niveis": {"simples": {"modelo": "a"}, "dificil": {"modelo": "c"}},
+                            "modelo_minimo": {"revisor": "c"}});
+        let ant = json!({"nivel_final": "simples", "especialista": "revisor",
+                         "escalada": "manual", "tarefa_id": "T-1"});
+        let tarefa = |id: &str| json!({"id": id, "decisao": {"nivel": "simples", "especialista": "revisor"}});
+        let desp = json!({"subagent_type": "revisor", "model": null, "agent_id": "x"});
+        let (esta, outra) = (tarefa("T-1"), tarefa("T-2"));
+        for (despacho, tarefa, modelo) in [
+            (None, None, "a"),
+            (Some(&desp), None, "a"),
+            (None, Some(&esta), "a"),
+            // Pedido feito em outra tarefa: vale o piso.
+            (None, Some(&outra), "c"),
+        ] {
+            let d = decisao_de_continuidade(&config, Some(ant.clone()), despacho, tarefa)
+                .ok()
+                .unwrap_or_default();
+            assert_eq!(
+                d.get("modelo"),
+                Some(&json!(modelo)),
+                "{despacho:?} {tarefa:?}"
+            );
+        }
     }
 
     #[test]
