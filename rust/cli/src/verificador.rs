@@ -1512,6 +1512,9 @@ impl<'a> Verificador<'a> {
         s.insert("retomada_iniciada_em".into(), agora_iso());
         s.insert("retomada_pid".into(), json!(std::process::id()));
         s.insert("retomada_fork".into(), json!(fork));
+        // Vira `true` quando o relatório entra na fila; até lá, um trabalhador morto não deixou nada.
+        s.insert("retomada_relatorio".into(), json!(false));
+        s.shift_remove("retomada_causa");
         lista_mut(&mut s, "historico")
             .push(json!({"em": agora_iso(), "evento": "retomando", "fork": fork, "limpa": ponto.is_some()}));
         let aviso = format!(
@@ -1723,6 +1726,33 @@ impl<'a> Verificador<'a> {
                     nome_v,
                 );
             }
+            let causa = if verdadeiro(&r("limite")) {
+                "limite de uso de novo".to_string()
+            } else if ok {
+                "terminou sem texto".to_string()
+            } else if verdadeiro(&r("motivo")) {
+                texto_simples(&r("motivo"))
+            } else if verdadeiro(&r("subtype")) {
+                texto_simples(&r("subtype"))
+            } else {
+                format!("código {}", texto_simples(&r("codigo")))
+            };
+            if let Some(alvo) = &entregar_a {
+                let original = if alvo == sid {
+                    Some(&mut s)
+                } else {
+                    objeto_mut(estado, "sessoes")
+                        .get_mut(alvo)
+                        .and_then(Value::as_object_mut)
+                };
+                if let Some(m) = original {
+                    if guardado.is_some() {
+                        m.insert("retomada_relatorio".into(), json!(true));
+                    } else {
+                        m.insert("retomada_causa".into(), json!(causa));
+                    }
+                }
+            }
             let situacao = |m: &Map<String, Value>| {
                 m.get("situacao")
                     .and_then(Value::as_str)
@@ -1770,6 +1800,8 @@ impl<'a> Verificador<'a> {
                     s.insert("situacao".into(), json!("concluida"));
                 }
             }
+            // Este processo ainda vive, mas a retomada acabou: ela não conta mais como em curso.
+            s.shift_remove("retomada_pid");
             objeto_mut(estado, "sessoes").insert(sid.to_string(), Value::Object(s.clone()));
             if let (Some(chave), Some(d)) = (&destino_chave, &destino) {
                 objeto_mut(estado, "sessoes").insert(chave.clone(), Value::Object(d.clone()));
@@ -1835,13 +1867,6 @@ impl<'a> Verificador<'a> {
                     hora_alvo()
                 )
             } else {
-                let causa = if verdadeiro(&r("motivo")) {
-                    texto_simples(&r("motivo"))
-                } else if verdadeiro(&r("subtype")) {
-                    texto_simples(&r("subtype"))
-                } else {
-                    format!("código {}", texto_simples(&r("codigo")))
-                };
                 format!(
                     "retomada da sessão {} falhou ({causa}): {texto}. Sem nova tentativa \
                      automática; retome à mão (`claude --resume {sid}`).",
@@ -1850,7 +1875,12 @@ impl<'a> Verificador<'a> {
             };
             let cwd = proj(&s).clone();
             cont.avisar(estado, cfg, &cwd, msg, true);
-            Ok(guardado.is_some())
+            let mut chamar = guardado.is_some();
+            if let Some(alvo) = &entregar_a {
+                cont.avisar_fim(estado, alvo, &texto_simples(&cwd));
+                chamar |= cont.destinos_de_recados(estado, cfg).contains(alvo);
+            }
+            Ok(chamar)
         })?;
         let acordar = verdadeiro(cfg.get("acordar_sessao").unwrap_or(&Value::Null));
         if let (true, true, Some(alvo)) = (guardado, acordar, &entregar_a) {

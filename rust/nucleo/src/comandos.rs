@@ -86,7 +86,7 @@ fn opcao_redis() -> Option<&'static Regex> {
 
 pub(crate) fn mascarar_sshpass(texto: &str) -> String {
     match (sshpass(), opcao_mysql()) {
-        (Some(comando), Some(opcao)) => mascarar(texto, comando, opcao, valor_separado),
+        (Some(comando), Some(opcao)) => mascarar(texto, comando, opcao, valor_sshpass),
         _ => texto.to_string(),
     }
 }
@@ -269,6 +269,41 @@ fn valor_separado(
     abertas.avancar(b, inicio);
     let fim = fim_do_valor(texto, inicio, &abertas.pilha, aspa);
     (fim > inicio).then_some((inicio, fim))
+}
+
+/// Palavras que, depois de "use sshpass -p", continuam a frase.
+const LIGACAO: [&str; 20] = [
+    "para", "pra", "e", "ou", "é", "não", "com", "sem", "em", "no", "na", "porque", "quando", "to",
+    "and", "or", "is", "with", "for", "when",
+];
+
+/// `sshpass -p para passar a senha` é uma frase; `sshpass -p para ssh x`, um comando.
+fn valor_sshpass(
+    texto: &str,
+    opcao: usize,
+    fim_da_opcao: usize,
+    abertas: &mut Abertas,
+) -> Option<(usize, usize)> {
+    let (inicio, fim) = valor_separado(texto, opcao, fim_da_opcao, abertas)?;
+    let separado = texto
+        .get(fim_da_opcao..inicio)?
+        .chars()
+        .all(|c| matches!(c, ' ' | '\t'))
+        && inicio > fim_da_opcao;
+    let resto = texto.get(fim..)?.lines().next().unwrap_or_default();
+    let seguinte = resto
+        .strip_prefix(' ')
+        .and_then(|r| r.split_whitespace().next());
+    let programa = |p: &str| {
+        let nome = p.rsplit('/').next().unwrap_or(p);
+        ["ssh", "scp", "sftp", "rsync", "sudo", "autossh", "git"]
+            .iter()
+            .any(|c| nome.trim_start_matches(['"', '\'', '\\']).starts_with(c))
+    };
+    let prosa = separado
+        && LIGACAO.contains(&texto.get(inicio..fim)?)
+        && seguinte.is_some_and(|p| !programa(p));
+    (!prosa).then_some((inicio, fim))
 }
 
 fn valor_curl(
@@ -523,6 +558,25 @@ mod testes {
                 r#"{"cmd":"sshpass -p <segredo>","user":"ana"}"#,
             ),
             ("sshpass -p\nls", "sshpass -p\nls"),
+            (
+                "use sshpass -p para passar a senha",
+                "use sshpass -p para passar a senha",
+            ),
+            (
+                "sshpass -p ou -e, nunca os dois",
+                "sshpass -p ou -e, nunca os dois",
+            ),
+            // Seguida do programa, no fim ou junto da opção, a mesma palavra é a senha.
+            ("sshpass -p para ssh x", "sshpass -p <segredo> ssh x"),
+            (
+                "sshpass -p para /usr/bin/scp a x:",
+                "sshpass -p <segredo> /usr/bin/scp a x:",
+            ),
+            ("sshpass -p para", "sshpass -p <segredo>"),
+            (
+                "sshpass -ppara passar a senha",
+                "sshpass -p<segredo> passar a senha",
+            ),
         ] {
             assert_eq!(mascarar_sshpass(texto), esperado);
         }
