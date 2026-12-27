@@ -1435,7 +1435,9 @@ impl<'a> Continuidade<'a> {
                 }
                 if inicio.starts_with(MARCA) {
                     s.insert("situacao".into(), json!("retomando"));
+                    abrir_turno_de_recado(s);
                 } else {
+                    s.shift_remove("turnos_de_recado");
                     s.insert("situacao".into(), json!("em_andamento"));
                     s.insert("tentativas".into(), json!(0));
                     s.insert("limite".into(), Value::Null);
@@ -1514,6 +1516,7 @@ impl<'a> Continuidade<'a> {
                 }
                 // Com o pedido de relatório, a sessão segue trabalhando.
                 if contexto.is_empty() {
+                    fechar_turno_de_recado(s);
                     s.shift_remove("continuacao_em");
                 }
                 // Quem conclui a retomada em fork é o trabalhador, não um turno da original.
@@ -1528,6 +1531,7 @@ impl<'a> Continuidade<'a> {
                 }
             }
             "StopFailure" => {
+                fechar_turno_de_recado(s);
                 self.devolver_recados(estado, sid);
                 let erro = ou(campo(entrada, "error"), &json!("unknown")).clone();
                 let texto = ["last_assistant_message", "error_details"]
@@ -1590,6 +1594,9 @@ impl<'a> Continuidade<'a> {
                             if contexto.is_empty() {
                                 contexto = self.texto_despertar(estado, cfg, s);
                             }
+                            if !contexto.is_empty() {
+                                abrir_turno_de_recado(s);
+                            }
                         }
                     }
                 }
@@ -1609,7 +1616,7 @@ impl<'a> Continuidade<'a> {
                 }
                 Some("SendMessage") if evento == "PreToolUse" => {
                     contexto = self
-                        .mensagem_em_worktree_ocupado(estado, entrada, sid)
+                        .mensagem_recusada(estado, entrada, sid)
                         .unwrap_or_default();
                 }
                 Some("Agent" | "Task") => self.registrar_despacho(s, entrada),
@@ -1742,9 +1749,53 @@ pub fn juntar(partes: &[&str]) -> String {
 }
 
 /// A tarefa está com o trabalhador de uma retomada em fork; esta é a sessão original.
-fn retomada_em_fork(s: &Map<String, Value>) -> bool {
+pub(crate) fn retomada_em_fork(s: &Map<String, Value>) -> bool {
     s.get("situacao").and_then(Value::as_str) == Some("retomando")
         && verdadeiro(s.get("retomada_fork").unwrap_or(&Value::Null))
+}
+
+/// Turnos que o roteador abriu nesta sessão (recado, relatório, retomada) guardados por vez.
+const TURNOS_DE_RECADO: usize = 10;
+
+/// O turno que começa agora é do roteador, não do dono: a fala dele não prova que alguém
+/// continuou a tarefa.
+fn abrir_turno_de_recado(s: &mut Map<String, Value>) {
+    fechar_turno_de_recado(s);
+    let lista = lista_mut(s, "turnos_de_recado");
+    lista.push(json!({"de": agora_iso(), "ate": null}));
+    let sobra = lista.len().saturating_sub(TURNOS_DE_RECADO);
+    lista.drain(..sobra);
+}
+
+/// Fim do turno aberto, se houver.
+pub(crate) fn fechar_turno_de_recado(s: &mut Map<String, Value>) {
+    if !s.contains_key("turnos_de_recado") {
+        return;
+    }
+    for t in lista_mut(s, "turnos_de_recado").iter_mut() {
+        if let Some(m) = t
+            .as_object_mut()
+            .filter(|m| !m.get("ate").is_some_and(verdadeiro))
+        {
+            m.insert("ate".into(), agora_iso());
+        }
+    }
+}
+
+/// Início e fim de cada turno do roteador. Sem fim, a sessão morreu nele ou ainda está nele:
+/// quem a retoma à mão passa por `UserPromptSubmit` ou `SessionStart`, que mudam a situação.
+pub(crate) fn turnos_de_recado(s: &Map<String, Value>) -> Vec<(i64, i64)> {
+    // A última linha do turno pode ser gravada logo depois do gancho `Stop`.
+    const FOLGA_S: i64 = 5;
+    s.get("turnos_de_recado")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let ate = de_iso(campo(t, "ate")).map_or(i64::MAX, |a| a + FOLGA_S);
+            Some((de_iso(campo(t, "de"))?, ate))
+        })
+        .collect()
 }
 
 fn despertar_recente(s: &Map<String, Value>) -> bool {

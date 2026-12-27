@@ -14,8 +14,8 @@
 use crate::armazem::{nome_do_erro, travar};
 use crate::caminhos::Caminhos;
 use crate::continuidade::{
-    agora_iso, curto, de_iso, iso, minutos, norm, num, processo_vivo, proj, resumo, Continuidade,
-    Falha, ENV_ORIGEM, MARCA,
+    agora_iso, curto, de_iso, iso, minutos, norm, num, processo_vivo, proj, resumo,
+    turnos_de_recado, Continuidade, Falha, ENV_ORIGEM, MARCA,
 };
 use crate::relogio::{agora, hora_local, reset_do_texto};
 use crate::{execucao, tarefas};
@@ -207,7 +207,7 @@ fn curto_s(sid: &str) -> String {
 }
 
 /// `int(s.get("retomada_pid") or 0)`, com 0 para o que não for número.
-fn pid_de(s: &Value) -> i64 {
+pub(crate) fn pid_de(s: &Value) -> i64 {
     match campo(s, "retomada_pid") {
         Value::Number(n) => n
             .as_i64()
@@ -261,8 +261,9 @@ fn carimbo(segundos: i64) -> String {
         .collect()
 }
 
-/// Há mensagem de conversa (não erro de API) no transcript depois de `desde`?
-fn transcript_avancou(caminho: &Value, desde: i64) -> bool {
+/// Há conversa posterior a `desde` que não seja erro da API nem turno aberto pelo próprio
+/// roteador (`recados`)?
+fn transcript_avancou(caminho: &Value, desde: i64, recados: &[(i64, i64)]) -> bool {
     let Some(caminho) = caminho.as_str() else {
         return false;
     };
@@ -279,7 +280,10 @@ fn transcript_avancou(caminho: &Value, desde: i64) -> bool {
         if quando <= desde {
             return false;
         }
-        if !verdadeiro(campo(&dado, "isApiErrorMessage")) {
+        let do_recado = recados
+            .iter()
+            .any(|(de, ate)| (*de..=*ate).contains(&quando));
+        if !do_recado && !verdadeiro(campo(&dado, "isApiErrorMessage")) {
             return true;
         }
     }
@@ -1308,7 +1312,12 @@ impl<'a> Verificador<'a> {
             return None;
         }
         // Alguém já continuou (usuário, auto-continue nativo): há conversa nova no transcript.
-        if transcript_avancou(s.get("transcript").unwrap_or(&Value::Null), detectado + 120) {
+        // A fala da sessão sobre um recado, ou numa retomada que morreu no meio, não conta.
+        if transcript_avancou(
+            s.get("transcript").unwrap_or(&Value::Null),
+            detectado + 120,
+            &turnos_de_recado(&s),
+        ) {
             escrever(&format!(
                 "continuidade: {} -> já continuada por outro meio",
                 curto_s(sid)

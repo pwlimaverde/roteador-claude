@@ -108,6 +108,34 @@ impl Cena {
         .unwrap();
     }
 
+    /// Liga o subagente à chamada de `Agent` que o lançou.
+    fn chamada_de(&self, id: &str, chamada: &str) {
+        fs::write(
+            self.p
+                .base()
+                .join(format!("s1/subagents/agent-{id}.meta.json")),
+            json!({"agentType": "x", "toolUseId": chamada}).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// Linha de conversa da sessão principal, escrita `ha` segundos atrás.
+    fn falar(&self, ha: i64) {
+        let linha = json!({"type": "assistant", "timestamp": iso(agora() - ha),
+            "message": {"content": [{"type": "text", "text": "O limite reabriu; sigo."}]}});
+        let mut texto = fs::read_to_string(self.transcript()).unwrap();
+        texto += &format!("{linha}\n");
+        fs::write(self.transcript(), texto).unwrap();
+    }
+
+    fn mandar(&self, para: &str) -> String {
+        self.evento(
+            "PreToolUse",
+            json!({"tool_name": "SendMessage", "tool_input": {"to": para, "message": "siga"}}),
+        )
+        .1
+    }
+
     fn worktree(&self) -> PathBuf {
         let w = self.p.base().join("wt");
         fs::create_dir_all(&w).unwrap();
@@ -318,24 +346,86 @@ fn segundo_agente_no_mesmo_worktree_e_recusado() {
     c.subagente(AGENTE, &[c.editando(), limite(60)], 60);
     let saida = c.lancar(&pedido);
     assert!(saida.contains("deny") && saida.contains(AGENTE), "{saida}");
-    // Citar o worktree só para proibir não o ocupa.
-    assert_eq!(c.lancar(&format!("Não mexa em `{}`.", w.display())), "");
 }
 
 #[test]
 fn mensagem_nao_acorda_agente_em_worktree_ocupado() {
     let c = Cena::nova();
     c.subagente("parado", &[c.editando(), limite(60)], 60);
-    let mandar = || {
+    assert_eq!(c.mandar("parado"), "");
+    c.subagente(AGENTE, &[c.editando()], 5);
+    assert!(c.mandar("parado").contains("deny"));
+}
+
+/// O que terminou só lendo não tem worktree na transcrição: vale o do lançamento.
+#[test]
+fn mensagem_nao_acorda_quem_so_leu_com_o_worktree_dele_ocupado() {
+    let c = Cena::nova();
+    let pedido = format!("Trabalhe em `{}`.", c.worktree().display());
+    assert_eq!(c.lancar_como("toolu_1", &pedido), "");
+    let lendo = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Read", "input": {"file_path": "/x"}}]}});
+    let entrega = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {}}]}});
+    c.subagente("leitor", &[lendo, entrega], 5);
+    c.chamada_de("leitor", "toolu_1");
+    assert_eq!(c.mandar("leitor"), "", "worktree livre");
+    c.subagente(AGENTE, &[c.editando()], 5);
+    let saida = c.mandar("leitor");
+    assert!(saida.contains("deny") && saida.contains(AGENTE), "{saida}");
+}
+
+/// Com a retomada em fork no ar, a original não recebe ordem de retomar nem consegue fazê-lo.
+#[test]
+fn com_o_fork_no_ar_a_original_nao_retoma_o_subagente() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    em_retomada(&c, std::process::id());
+    // Quem parou antes do fork é assunto dele: nada de recado mandando retomar aqui.
+    c.verificar();
+    assert_eq!(c.acordar(), "");
+    let mut v = c.estado();
+    v["recados"] = json!([{"em": iso(agora()), "destino": "s1", "assunto": "inicio",
+        "texto": "Início: Não retome a mesma tarefa aqui.", "pasta": c.p.raiz(), "entregue_em": null}]);
+    fs::write(c.p.base().join("continuidade/estado.json"), v.to_string()).unwrap();
+    c.verificar();
+    let texto = c.acordar();
+    assert!(
+        texto.contains(AGENTE) && texto.contains("não retome aqui"),
+        "{texto}"
+    );
+    assert!(!texto.contains("PODE RETOMAR"), "{texto}");
+    assert!(c.mandar(AGENTE).contains("retomada automática"));
+    // Uma mensagem do dono muda a situação, mas o trabalhador continua no ar.
+    c.evento("UserPromptSubmit", json!({"prompt": "e aí?"}));
+    assert!(c.mandar(AGENTE).contains("retomada automática"));
+    // Acabou o fork: a mensagem volta a passar.
+    c.mudar(|s| s["retomada_pid"] = json!(pid_morto()));
+    assert_eq!(c.mandar(AGENTE), "");
+}
+
+/// O fork abre o substituto no worktree do que parou por limite na original.
+#[test]
+fn fork_substitui_o_parado_da_original() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(60)], 60);
+    let mut v = c.estado();
+    v["sessoes"]["f1"] = json!({"origem": "s1", "situacao": "retomando"});
+    fs::write(c.p.base().join("continuidade/estado.json"), v.to_string()).unwrap();
+    let lancar = || {
         c.evento(
             "PreToolUse",
-            json!({"tool_name": "SendMessage", "tool_input": {"to": "parado", "message": "siga"}}),
+            json!({"session_id": "f1", "tool_name": "Agent", "tool_use_id": "t",
+                "transcript_path": c.p.base().join("f1.jsonl"),
+                "tool_input": {"subagent_type": "x",
+                    "prompt": format!("Trabalhe em {}", c.worktree().display())}}),
         )
         .1
     };
-    assert_eq!(mandar(), "");
+    assert_eq!(lancar(), "");
+    // Trabalhando, continua dono do worktree.
     c.subagente(AGENTE, &[c.editando()], 5);
-    assert!(mandar().contains("deny"));
+    assert!(lancar().contains("deny"));
 }
 
 #[test]
@@ -393,32 +483,58 @@ fn turno_do_aviso_nao_conclui_a_retomada_em_fork() {
     }
 }
 
+/// Citar um worktree ocupado basta para a recusa; só a linha `somente leitura:` a dispensa.
 #[test]
-fn restricao_na_mesma_linha_nao_anula_a_trava() {
+fn worktree_ocupado_citado_e_recusado_salvo_somente_leitura() {
     let c = Cena::nova();
     let w = c.worktree().display().to_string();
     c.subagente(AGENTE, &[c.editando()], 5);
     for pedido in [
         format!("Trabalhe em {w}. Não edite a produção."),
-        format!("Trabalhe em `{w}`, mas não mexa na main."),
-        format!("Não edite a produção; trabalhe em {w}."),
-        format!("Não mexa em /outro, trabalhe em {w}"),
+        format!("Corrija o defeito. Não edite nada fora de {w}."),
+        format!("Não crie outro worktree, o seu é {w}"),
+        format!("Fix the bug. Do not edit anything outside {w}"),
         format!("Não pare até editar {w}/a.rs"),
         format!("worktree: {w}\nNunca faça merge."),
-        format!("Não faça merge.\n- {w}"),
+        format!("Não faça merge.\n- [{w}]"),
+        format!("Não mexa em `{w}`."),
+        format!("Isto não é somente leitura: trabalhe em {w}"),
+        format!("somente leitura: /outro\nTrabalhe em {w}"),
     ] {
-        assert!(c.lancar(&pedido).contains("deny"), "{pedido}");
+        let saida = c.lancar(&pedido);
+        assert!(saida.contains("deny"), "{pedido}");
+        assert!(saida.contains("somente leitura: "), "{saida}");
     }
     for pedido in [
-        format!("Não mexa em {w}."),
-        format!("Corrija o README. Não altere, edite ou toque em `{w}`."),
-        format!("Não mexa em /outro nem em {w}"),
-        format!("O worktree {w} é de outro agente, não mexa nele."),
-        format!("Corrija o README. {w} (não editar)"),
-        format!("Não mexa em:\n- /outro\n- {w}"),
+        format!("Corrija o README. Não mexa em `{w}`.\nsomente leitura: {w}"),
+        format!("Revise {w}/a.rs.\n- Somente leitura: `{w}`."),
+        "Corrija o README.".to_string(),
     ] {
         assert_eq!(c.lancar(&pedido), "", "{pedido}");
     }
+    assert!(c.estado()["reservas_worktree"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
+}
+
+/// Pedido que cita dois worktrees: o outro fica livre quando se sabe em qual o agente trabalha.
+#[test]
+fn reserva_do_worktree_so_citado_cai_quando_o_agente_trabalha_em_outro() {
+    let c = Cena::nova();
+    let w = c.worktree();
+    let outro = c.p.base().join("wt2");
+    fs::create_dir_all(&outro).unwrap();
+    fs::write(outro.join(".git"), "gitdir: y").unwrap();
+    let pedido = format!(
+        "Trabalhe em {}; {} é de outro.",
+        w.display(),
+        outro.display()
+    );
+    assert_eq!(c.lancar_como("toolu_1", &pedido), "");
+    c.subagente(AGENTE, &[c.editando()], 5);
+    c.chamada_de(AGENTE, "toolu_1");
+    assert!(c.lancar(&format!("em {}", w.display())).contains("deny"));
+    assert_eq!(c.lancar(&format!("em {}", outro.display())), "");
 }
 
 #[test]
@@ -438,12 +554,7 @@ fn reserva_dura_enquanto_o_agente_que_so_leu_esta_vivo() {
     };
     let gravar = |linhas: &[Value]| {
         c.subagente(AGENTE, linhas, 5);
-        fs::write(
-            c.p.base()
-                .join(format!("s1/subagents/agent-{AGENTE}.meta.json")),
-            json!({"agentType": "x", "toolUseId": "toolu_1"}).to_string(),
-        )
-        .unwrap();
+        c.chamada_de(AGENTE, "toolu_1");
     };
     gravar(std::slice::from_ref(&lendo));
     envelhecer();
@@ -497,6 +608,66 @@ fn sessao_que_morre_na_continuacao_volta_a_ser_retomada() {
     );
     fs::remove_file(c.p.base().join("usuario/sessions/1.json")).unwrap();
     assert!(c.verificar().contains("retomar (no lugar)"));
+}
+
+/// A sessão falou sobre o recado, mais de dois minutos depois do limite, e morreu: isso não é
+/// alguém ter continuado.
+#[test]
+fn fala_do_recado_nao_conta_como_continuacao() {
+    // Morre no meio da continuação.
+    let c = Cena::nova();
+    c.evento("StopFailure", json!({"error": "rate_limit"}));
+    c.mudar(|s| {
+        s["proxima_verificacao"] = json!(iso(agora() - 60));
+        s["limite"]["detectado_em"] = json!(iso(agora() - 900));
+    });
+    c.verificar();
+    assert!(c.acordar().contains("O limite de uso reabriu"));
+    c.falar(0);
+    fs::remove_file(c.p.base().join("usuario/sessions/1.json")).unwrap();
+    let saida = c.verificar();
+    assert!(saida.contains("retomar (no lugar)"), "{saida}");
+
+    // O trabalhador do fork morre depois do aviso de início.
+    let c = Cena::nova();
+    c.evento("StopFailure", json!({"error": "rate_limit"}));
+    c.mudar(|s| {
+        s["proxima_verificacao"] = json!(iso(agora() - 60));
+        s["limite"]["detectado_em"] = json!(iso(agora() - 900));
+        s["limite"]["chamada_em"] = json!(iso(agora() - 700));
+    });
+    assert!(c.verificar().contains("retomar (fork)"));
+    c.mudar(|s| {
+        s["situacao"] = json!("retomando");
+        s["retomada_pid"] = json!(pid_morto());
+        s["retomada_iniciada_em"] = json!(iso(agora() - 120));
+    });
+    assert!(c.acordar().contains("Início:"));
+    c.falar(0);
+    c.evento("Stop", json!({}));
+    let saida = c.verificar();
+    assert!(saida.contains("retomar (fork)"), "{saida}");
+}
+
+/// Conversa fora dos turnos do roteador continua valendo como continuação do dono.
+#[test]
+fn conversa_do_dono_depois_do_recado_conta_como_continuacao() {
+    let c = Cena::nova();
+    c.evento("StopFailure", json!({"error": "rate_limit"}));
+    c.mudar(|s| {
+        s["proxima_verificacao"] = json!(iso(agora() - 60));
+        s["limite"]["detectado_em"] = json!(iso(agora() - 900));
+        s["limite"]["chamada_em"] = json!(iso(agora() - 700));
+        s["turnos_de_recado"] = json!([{"de": iso(agora() - 600), "ate": iso(agora() - 500)}]);
+    });
+    c.falar(550);
+    assert!(c
+        .p
+        .rodar(&["verificar", "--seco"], "")
+        .1
+        .contains("retomar (fork)"));
+    c.falar(300);
+    assert!(c.verificar().contains("já continuada"));
 }
 
 #[test]

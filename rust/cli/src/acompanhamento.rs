@@ -7,8 +7,12 @@
 
 use crate::armazem::ler_json;
 use crate::caminhos::Caminhos;
-use crate::continuidade::{cauda, curto, de_iso, minutos, proj, resumo, Continuidade};
+use crate::continuidade::{
+    cauda, curto, de_iso, fechar_turno_de_recado, minutos, processo_vivo, proj, resumo,
+    retomada_em_fork, Continuidade,
+};
 use crate::relogio::{agora, hora_local, reset_do_texto};
+use crate::verificador::pid_de;
 use crate::{execucao, tarefas};
 use roteador_nucleo::json::{campo, lista_mut, objeto_mut, texto_simples, verdadeiro};
 use roteador_nucleo::mascarar::mascarar;
@@ -70,6 +74,8 @@ pub struct Agente {
     pub transcript: PathBuf,
     /// Chamada de `Agent` que o lançou; vazio se desconhecida.
     pub chamada: String,
+    /// Retomada em fork que assumiu o trabalho dele: `Some(true)` se ela ainda roda.
+    pub no_fork: Option<bool>,
 }
 
 /// Sessão com processo vivo.
@@ -153,6 +159,7 @@ pub fn analisar(transcript: &Path, id: &str, sessao: &str) -> Option<Agente> {
         reset: None,
         transcript: transcript.to_path_buf(),
         chamada: String::new(),
+        no_fork: None,
     };
     let calado = agora() - atividade;
     let mut entregou = false;
@@ -306,81 +313,57 @@ fn ids_dos_forks(estado: &Map<String, Value>, sid: &str) -> Vec<String> {
         .collect()
 }
 
+/// Worktrees que o lançamento de `a` reservou.
+fn reservas_de(reservas: Option<&Vec<Value>>, a: &Agente) -> Vec<PathBuf> {
+    reservas
+        .into_iter()
+        .flatten()
+        .filter(|r| da_chamada(r, a))
+        .filter_map(|r| campo(r, "raiz").as_str().map(PathBuf::from))
+        .collect()
+}
+
+/// Início da última retomada de `sid`, se ela foi em fork.
+fn inicio_do_fork(estado: &Map<String, Value>, sid: &str) -> Option<i64> {
+    let s = campo(estado.get("sessoes")?, sid);
+    verdadeiro(campo(s, "retomada_fork"))
+        .then(|| de_iso(campo(s, "retomada_iniciada_em")))
+        .flatten()
+}
+
 /// O subagente `a` saiu do lançamento que fez a reserva `r`?
 fn da_chamada(r: &Value, a: &Agente) -> bool {
     !a.chamada.is_empty() && campo(r, "chamada").as_str() == Some(&a.chamada)
 }
 
-/// Caminhos em que o pedido manda trabalhar; os citados só para proibir ficam de fora.
-///
-/// Vale o último verbo antes do caminho, na mesma frase: "Trabalhe em /a. Não edite a
-/// produção." é trabalho em `/a`; "não mexa em /b" não é em `/b`.
-fn caminhos_de_trabalho(texto: &str) -> Vec<String> {
-    const NEGACAO: &str =
-        r"\b(?:n[ãa]o|nunca|jamais|nem|sem|do not|don't|never)\s+(?:[\w-]+\s+){0,2}";
-    const VERBO: &str = r"\b(?:mex|toqu|toc|alter[ae]|edit|us[ea]r?\b|entrar|trabalh|corrij|corrig|implement|cri[ea]|fa[çc]a|rod[ea]|grav|continu[ea]r?\b|work(?:ing)?\b|touch|modif|chang)\w*";
-    let (Some(caminho), Some(verbo), Some(negado), Some(fim), Some(emenda), Some(depois)) = (
-        regex(r#"(?:[A-Za-z]:[\\/]|/)[^\s`"'<>|*?,;()]+"#),
-        regex(&format!("(?i){VERBO}")),
-        regex(&format!("(?i){NEGACAO}$")),
-        regex(r"[.;!?](?:\s|$)"),
-        regex(r"(?i)^\s*,?\s*(?:ou|e|or|and)?\s*$"),
-        // "/b é de outro agente, não mexa nele" e "/b (não editar)".
-        regex(&format!(
-            r"(?i)^[^#]*{NEGACAO}{VERBO}\s+(?:n?el[ea]s?|ness[ea]s?|nisso|lá|ali|it|there)\b|^[\s`(:,–—-]*{NEGACAO}{VERBO}\s*(?:[.;,)]|$)"
-        )),
+/// Worktrees que o pedido cita. Interpretar em texto livre se é para mexer ou não falha nos dois
+/// sentidos, então citar basta. Fica de fora só o declarado na linha `somente leitura: <caminho>`.
+fn worktrees_citados(texto: &str) -> Vec<PathBuf> {
+    let (Some(caminho), Some(leitura)) = (
+        regex(r#"(?:[A-Za-z]:[\\/]|/)[^\s`"'<>|*?,;()\[\]]+"#),
+        regex(r"(?i)^[\s>*-]*somente leitura\s*:"),
     ) else {
         return Vec::new();
     };
-    // Último verbo do trecho e se está negado; "não altere ou mexa" nega os dois.
-    let ordem = |trecho: &str| {
-        let mut anterior: Option<bool> = None;
-        let mut ate = 0;
-        for v in verbo.find_iter(trecho) {
-            let vao = &trecho[ate..v.start()];
-            let nega = negado
-                .find(vao)
-                .is_some_and(|n| !n.as_str().to_lowercase().contains("até"));
-            anterior = Some(nega || (anterior == Some(true) && emenda.is_match(vao)));
-            ate = v.end();
-        }
-        anterior
-    };
-    let mut lista = Vec::new();
-    // Título de lista ("Não mexa em:") vale para os itens abaixo dele.
-    let mut titulo = None;
+    let mut citados = Vec::new();
+    let mut so_leitura = Vec::new();
     for linha in texto.lines() {
-        let achados: Vec<(usize, &str)> = caminho
-            .find_iter(linha)
-            .map(|m| (m.start(), m.as_str().trim_end_matches(['.', ':', '!'])))
-            .collect();
-        // Os caminhos viram `#`: um verbo dentro deles não conta.
-        let mut limpa = linha.to_string();
-        for (i, c) in &achados {
-            limpa.replace_range(*i..i + c.len(), &"#".repeat(c.len()));
-        }
-        let item = linha.trim_start().starts_with(['-', '*', '•', '/', '`'])
-            || linha.trim_start().starts_with(|c: char| c.is_ascii_digit());
-        if !item && !linha.trim().is_empty() {
-            titulo = None;
-        }
-        for (i, c) in &achados {
-            let antes = &limpa[..*i];
-            let frase = fim.find_iter(antes).last().map_or(0, |m| m.end());
-            let proibido = match ordem(&antes[frase..]).or(titulo) {
-                Some(nega) => nega,
-                None => depois.is_match(&limpa[i + c.len()..]),
-            };
-            if !proibido {
-                lista.push(c.to_string());
-            }
-        }
-        if limpa.trim_end().ends_with(':') {
-            let frase = fim.find_iter(&limpa).last().map_or(0, |m| m.end());
-            titulo = ordem(&limpa[frase..]);
-        }
+        let destino = if leitura.is_match(linha) {
+            &mut so_leitura
+        } else {
+            &mut citados
+        };
+        destino.extend(
+            caminho
+                .find_iter(linha)
+                .filter_map(|m| raiz_git(Path::new(m.as_str().trim_end_matches(['.', ':', '!']))))
+                .filter(|r| ligado(r)),
+        );
     }
-    lista
+    citados.sort();
+    citados.dedup();
+    citados.retain(|r| !so_leitura.contains(r));
+    citados
 }
 
 /// O que há a dizer à sessão principal sobre um subagente parado.
@@ -411,6 +394,12 @@ impl Continuidade<'_> {
         if let Some(t) = transcricao(self.c, estado, sid) {
             lista.extend(da_sessao(&t, sid));
         }
+        if let Some(inicio) = inicio_do_fork(estado, sid) {
+            let rodando = self.fork_em_curso(estado, sid);
+            for a in &mut lista {
+                a.no_fork = (a.atividade <= inicio).then_some(rodando);
+            }
+        }
         for fork in ids_dos_forks(estado, sid) {
             if self.sessao_viva(&fork).is_some() {
                 if let Some(t) = transcricao(self.c, estado, &fork) {
@@ -424,6 +413,17 @@ impl Continuidade<'_> {
             }
         }
         lista
+    }
+
+    /// A retomada em fork de `sid` ainda roda? O processo do trabalhador responde antes de a
+    /// sessão nova se registrar.
+    fn fork_em_curso(&self, estado: &Map<String, Value>, sid: &str) -> bool {
+        let s = campo(estado.get("sessoes").unwrap_or(&Value::Null), sid);
+        s.as_object().is_some_and(retomada_em_fork)
+            || (verdadeiro(campo(s, "retomada_fork")) && processo_vivo(pid_de(s)))
+            || ids_dos_forks(estado, sid)
+                .iter()
+                .any(|f| self.sessao_viva(f).is_some())
     }
 
     /// Quem trabalha em `raiz` agora, ou parou nela por limite e pode ser retomado. `menos` tira
@@ -447,14 +447,16 @@ impl Continuidade<'_> {
                 }
             }
         }
-        let nome = raiz.to_string_lossy();
         let reservas = estado.get("reservas_worktree").and_then(Value::as_array);
         // Quem só leu até aqui ainda não mexeu no worktree, mas foi lançado para ele.
         let reservou = |a: &Agente| {
-            reservas.is_some_and(|l| {
-                l.iter()
-                    .any(|r| campo(r, "raiz").as_str() == Some(&*nome) && da_chamada(r, a))
-            })
+            let dele = reservas_de(reservas, a);
+            // O pedido citava mais de um worktree e ele já trabalha em outro deles.
+            let em_outro = a
+                .worktree
+                .as_ref()
+                .is_some_and(|w| w != raiz && dele.contains(w));
+            !em_outro && dele.iter().any(|r| r == raiz)
         };
         lista.retain(|a| {
             matches!(a.situacao, Situacao::Ativo | Situacao::Limite)
@@ -608,7 +610,9 @@ impl Continuidade<'_> {
                     continue;
                 };
                 let marca = json!(format!("{fase} {}", a.atividade));
-                if *campo(&antes, &a.id) != marca {
+                // O fork assumiu o trabalho dele: mandar retomar aqui o duplicaria.
+                let no_fork = fase != "limite" && a.no_fork.is_some();
+                if !no_fork && *campo(&antes, &a.id) != marca {
                     let texto = match fase {
                         "calado" => format!(
                             "Um subagente parou de dar sinal sem entregar o relatório. Confira e avise o dono.\n{}",
@@ -814,6 +818,7 @@ impl Continuidade<'_> {
             };
             if perdida {
                 s.shift_remove("continuacao_em");
+                fechar_turno_de_recado(s);
                 s.insert("situacao".into(), json!("limite"));
                 s.insert("proxima_verificacao".into(), json!(escrever_iso(momento)));
                 self.registrar_log("continuacao_perdida", &[("sessao", curto(&json!(sid)))]);
@@ -885,6 +890,15 @@ impl Continuidade<'_> {
                 .map(|p| format!("`{p}` da execução"))
         });
         let proximo = match (a.situacao, a.reset) {
+            (Situacao::Limite | Situacao::Falhou | Situacao::Calado, _)
+                if a.no_fork == Some(true) =>
+            {
+                "a retomada automática faz o trabalho dele em outra sessão; não retome aqui".into()
+            }
+            (Situacao::Limite | Situacao::Falhou | Situacao::Calado, _) if a.no_fork.is_some() => {
+                "a retomada automática já tratou dele; confira o relatório dela antes de retomar"
+                    .into()
+            }
             (Situacao::Limite, Some(r)) if r > agora() => format!(
                 "retomar com SendMessage para `{}` depois de {}",
                 a.id,
@@ -954,13 +968,7 @@ impl Continuidade<'_> {
             return None;
         }
         let texto = campo(pedido, "prompt").as_str().unwrap_or("");
-        let mut raizes: Vec<PathBuf> = caminhos_de_trabalho(texto)
-            .iter()
-            .filter_map(|c| raiz_git(Path::new(c)))
-            .filter(|r| ligado(r))
-            .collect();
-        raizes.sort();
-        raizes.dedup();
+        let raizes = worktrees_citados(texto);
         let momento = agora();
         // A reserva dura enquanto o subagente lançado existir na sessão viva. Antes da
         // transcrição dele, ou se o lançamento não vingou, vale por um prazo curto.
@@ -984,19 +992,26 @@ impl Continuidade<'_> {
             .filter_map(|r| campo(r, "raiz").as_str().map(str::to_string))
             .collect();
         let eu = campo(entrada, "agent_id").as_str().unwrap_or(sid);
+        let sessoes = estado.get("sessoes").unwrap_or(&Value::Null);
+        let origem = campo(campo(sessoes, sid), "origem")
+            .as_str()
+            .map(str::to_string);
         for raiz in &raizes {
             let nome = raiz.to_string_lossy().into_owned();
             let donos: Vec<Agente> = self
                 .ocupantes(estado, raiz, &[eu, sid])
                 .into_iter()
                 .filter(|a| !texto.contains(&format!("substitui: {}", a.id)))
+                // A retomada em fork substitui os que pararam por limite na sessão original.
+                .filter(|a| a.situacao != Situacao::Limite || origem.as_deref() != Some(&a.sessao))
                 .collect();
             if let Some(a) = donos.first() {
                 return Some(format!(
                     "[continuidade] O worktree {nome} já tem um agente: `{}` ({}, {}, sessão {}). Nunca dois agentes no \
                      mesmo worktree. Se ele é desta sessão, continue com SendMessage para `{}`; se não é, espere-o \
-                     terminar ou use outro worktree. Só se ele não puder ser retomado, e depois de encerrado, repita o \
-                     pedido com a linha `substitui: {}`.",
+                     terminar ou use outro worktree. Se o pedido não altera nada nesse worktree (só lê, ou o cita para \
+                     proibir), repita-o com a linha `somente leitura: {nome}`. Só se o agente não puder ser retomado, \
+                     e depois de encerrado, repita o pedido com a linha `substitui: {}`.",
                     a.id,
                     a.tipo,
                     a.situacao.rotulo(),
@@ -1008,7 +1023,8 @@ impl Continuidade<'_> {
             if reservadas.contains(&nome) {
                 return Some(format!(
                     "[continuidade] Outro agente acabou de ser lançado no worktree {nome}. Nunca dois agentes no mesmo \
-                     worktree: use outro ou passe o trabalho ao que foi lançado."
+                     worktree: use outro ou passe o trabalho ao que foi lançado. Se o pedido não altera nada nesse \
+                     worktree, repita-o com a linha `somente leitura: {nome}`."
                 ));
             }
         }
@@ -1022,25 +1038,39 @@ impl Continuidade<'_> {
         None
     }
 
-    /// `SendMessage` acorda um subagente parado: recusa se outro já está no worktree dele.
-    pub fn mensagem_em_worktree_ocupado(
+    /// `SendMessage` acorda um subagente parado: recusa se a retomada em fork já faz o trabalho
+    /// dele, ou se outro está no worktree dele.
+    pub fn mensagem_recusada(
         &self,
         estado: &Map<String, Value>,
         entrada: &Value,
         sid: &str,
     ) -> Option<String> {
         let para = campo(campo(entrada, "tool_input"), "to").as_str()?;
-        let t = transcricao(self.c, estado, sid)?;
-        let alvo = da_sessao(&t, sid).into_iter().find(|a| a.id == para)?;
+        let alvo = self
+            .agentes_de(estado, sid)
+            .into_iter()
+            .find(|a| a.id == para && a.sessao == sid)?;
         if alvo.situacao == Situacao::Ativo {
             return None;
         }
-        let raiz = alvo.worktree.filter(|r| ligado(r))?;
+        if alvo.no_fork == Some(true) && alvo.situacao != Situacao::Terminou {
+            return Some(format!(
+                "[continuidade] O trabalho de `{para}` está com a retomada automática, em outra sessão. Retomá-lo aqui \
+                 o duplicaria: espere o relatório dela. Andamento: `roteador subagentes --sessao {sid}`."
+            ));
+        }
+        let reservas = estado.get("reservas_worktree").and_then(Value::as_array);
+        // Quem só leu não tem worktree próprio: vale o que o lançamento reservou.
+        let mut raizes = reservas_de(reservas, &alvo);
+        raizes.extend(alvo.worktree);
         let eu = campo(entrada, "agent_id").as_str().unwrap_or(sid);
-        let dono = self
-            .ocupantes(estado, &raiz, &[para, eu, sid])
-            .into_iter()
-            .find(|a| a.situacao == Situacao::Ativo)?;
+        let (raiz, dono) = raizes.iter().filter(|r| ligado(r)).find_map(|r| {
+            self.ocupantes(estado, r, &[para, eu, sid])
+                .into_iter()
+                .find(|a| a.situacao == Situacao::Ativo)
+                .map(|a| (r, a))
+        })?;
         Some(format!(
             "[continuidade] O worktree {} está em uso pelo agente `{}` ({}, sessão {}). Nunca dois agentes no mesmo \
              worktree: espere-o terminar antes de retomar `{para}`.",
