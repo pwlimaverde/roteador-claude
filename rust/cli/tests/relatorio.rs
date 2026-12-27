@@ -242,3 +242,58 @@ fn num_worktree_valem_a_branch_e_os_commits_dele() {
     let texto = fs::read_to_string(&arquivos(&p)[0]).unwrap();
     assert!(texto.contains("branch: feature/x\n"), "{texto}");
 }
+
+/// `/roteador:relatorios <argumentos>` roda a linha `!` do arquivo do comando, com o binário real.
+#[test]
+fn comando_do_plugin_lista_busca_e_mostra() {
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let comando = fs::read_to_string(raiz.join("commands/relatorios.md")).unwrap();
+    assert!(comando.contains("allowed-tools: Bash(roteador:*)"));
+    let linha = comando
+        .lines()
+        .find_map(|l| l.strip_prefix("!`roteador ")?.strip_suffix('`'))
+        .unwrap();
+    let p = Projeto::com_git();
+    let id = com_tarefa(&p);
+    let texto = "## Objetivo\nCorrigir a exportação.\n## O que foi feito\nFiltro novo.\n\
+                 ## Resultado\nFunciona.\n## Pendências\nNenhuma.\n";
+    let (codigo, _, erro) = salvar(&p, &id, "concluida", texto);
+    assert_eq!(codigo, 0, "{erro}");
+    for (args, esperado) in [
+        (vec!["listar", "--dias", "30"], id.as_str()),
+        (vec!["buscar", "exportacao"], id.as_str()),
+        (vec!["mostrar", id.as_str()], "Filtro novo."),
+    ] {
+        let mut linha: Vec<&str> = linha.split_whitespace().collect();
+        assert_eq!(linha.pop(), Some("$ARGUMENTS"));
+        linha.extend(args);
+        let (codigo, saida, erro) = p.rodar(&linha, "");
+        assert_eq!(codigo, 0, "{linha:?}: {erro}");
+        assert!(saida.contains(esperado), "{linha:?}: {saida}");
+    }
+}
+
+/// O nome curto de um comando do plugin chega ao modelo como texto comum: a documentação e as
+/// mensagens usam `/roteador:<comando>`.
+#[test]
+fn documentacao_cita_os_comandos_com_o_prefixo() {
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for arquivo in [
+        "README.md",
+        "skills/roteador-uso/SKILL.md",
+        "commands/relatorios.md",
+        "commands/roteador.md",
+        "commands/tarefas.md",
+        "modelos/regras.md",
+        "rust/cli/src/economia.rs",
+        "rust/cli/src/main.rs",
+    ] {
+        let texto = fs::read_to_string(raiz.join(arquivo)).unwrap();
+        for curto in ["/relatorios", "/tarefas", "/roteador"] {
+            for fim in ["`", " "] {
+                let forma = format!("`{curto}{fim}");
+                assert!(!texto.contains(&forma), "{arquivo}: {forma}");
+            }
+        }
+    }
+}

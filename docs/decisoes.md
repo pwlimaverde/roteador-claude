@@ -89,3 +89,10 @@ omisso ou deixou de valer com a extração para repositório próprio.
 | D75 | 0.8 | O lembrete de relatório usa `decision: block`, uma única vez, com a marca gravada antes da resposta | Funciona em todas as versões do Claude Code; se a gravação falhar, é melhor não pedir do que repetir |
 | D76 | 0.8 | "a senha é X" só é mascarada quando X tem dígito, símbolo ou aspas | "a senha é obrigatória" precisa ficar legível para o classificador |
 | D77 | 0.8 | Exemplos neutros na pergunta de nível | Medido com o Jev real em 40 casos, 7 rodadas antes e 8 depois: acerto médio de nível de 37,7 e 37,8. "pode commitar" segue oscilando no corte de encaixe da D68 |
+| D78 | 0.9 | Ativar uma versão é regravar o `marketplace.json` do canal, sem `claude plugin update` | Provado no Claude Code 2.1.358 com configuração descartável: a sessão seguinte já lê a pasta nova |
+| D79 | 0.9 | `--adotar` baixa a release assinada, em vez de copiar a pasta em uso | Um só caminho de entrada no canal, sempre conferido |
+| D80 | 0.9 | O lançador do canal é uma cópia do próprio binário | Funciona igual em Linux e Windows, sem script |
+| D81 | 0.9 | Assinatura errada e estouro do prazo no teste não bloqueiam a versão; reprovação no teste bloqueia | A release pode ser corrigida; um pacote íntegro e com defeito não muda |
+| D82 | 0.9 | O binário de depuração não atualiza sem pedido nem troca o agendador | Os testes rodam em máquinas com o roteador em uso |
+| D83 | 0.9 | A atualização só executa o `claude` do `.env` do usuário, do PATH ou de `~/.local/bin` | Um repositório clonado não escolhe o binário que a máquina executa |
+| D84 | 0.9 | Com `estado.json` ilegível, a maior versão em `versoes/` acima da ativa segue bloqueada | Falha fechada sem parar as próximas atualizações |

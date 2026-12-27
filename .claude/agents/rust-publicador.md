@@ -26,7 +26,7 @@ Confira que a árvore está limpa e atualizada, faça `git merge --no-ff`, envie
 
 O pedido precisa constar da tarefa e dizer que é para publicar. Sem ele, termine na `dev`. Aprovação de outro agente não substitui o pedido.
 
-1. Crie `release/X.Y.Z` a partir da `dev`. Altere só a versão (`.claude-plugin/plugin.json`, `rust/Cargo.toml` e os três pacotes em `rust/Cargo.lock`), o `CHANGELOG.md` e o `README.md`.
+1. Crie `release/X.Y.Z` a partir da `dev`. Altere só a versão (`.claude-plugin/plugin.json`, `rust/Cargo.toml` e os três pacotes em `rust/Cargo.lock`), o `CHANGELOG.md`, o `README.md` e, se for preciso, a documentação das skills do plugin (`skills/*/SKILL.md`), só o texto. Isso não autoriza mudança de código, configuração, ganchos ou agentes.
 2. Confira com `git diff --stat` que nada além desses arquivos mudou desde a `dev` aprovada. Espere o CI verde. Essa conferência substitui o SHA do `revisao.md`, que é o da feature.
 3. Faça o merge `--no-ff` na `main`, envie e espere o CI da `main` ficar verde.
 4. Crie a tag anotada `vX.Y.Z` nesse merge e envie só ela, nunca `--tags`.

@@ -1168,7 +1168,13 @@ fn decisao_de_continuidade_base(
     } else {
         Value::Null
     };
+    // `#rapido` e afins vencem o piso, também na retomada.
+    let nivel_pedido =
+        nivel_anterior.is_some() && campo(&anterior_v, "escalada").as_str() == Some("manual");
     let mut d = Map::new();
+    if nivel_pedido {
+        d.insert("escalada".into(), json!("manual"));
+    }
     if let Some(desp) = despacho.filter(|x| verdadeiro(campo(x, "subagent_type"))) {
         let do_despacho = politica::nivel_do_modelo(config, campo(desp, "model").as_str());
         let nivel = nivel_anterior
@@ -1196,6 +1202,7 @@ fn decisao_de_continuidade_base(
                 d.insert("nivel_final".into(), json!(n));
                 d.insert("modelo".into(), modelo_do_nivel(config, n)?);
             }
+            None if nivel_pedido => {}
             _ => d = com_piso,
         }
         d.insert("skill".into(), skill_ant);
@@ -1226,7 +1233,9 @@ fn decisao_de_continuidade_base(
             campo(a, "entregavel_texto").clone(),
         );
         d.insert("herdou_de".into(), campo(a, "horario").clone());
-        politica::aplicar_modelo_minimo(config, &mut d);
+        if !nivel_pedido {
+            politica::aplicar_modelo_minimo(config, &mut d);
+        }
         return Ok(d);
     }
     d.insert("nivel_final".into(), json!(nivel_em_falha));
@@ -1262,6 +1271,12 @@ fn decisao_de_continuidade(
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        // O nível pedido numa mensagem de outra tarefa, ou já trocado, não vale para esta.
+        let mesma = base.get("tarefa_id") == Some(campo(tarefa, "id"))
+            && base.get("nivel_final") == da_tarefa.get("nivel_final");
+        if !mesma {
+            base.remove("escalada");
+        }
         for (k, val) in da_tarefa {
             if verdadeiro(&val) {
                 base.insert(k, val);
@@ -2240,6 +2255,34 @@ mod testes {
         };
         assert_eq!(modelo("revisor"), Some(json!("c")));
         assert_eq!(modelo("outro"), Some(json!("a")));
+    }
+
+    /// `#rapido` fica gravado como `escalada: manual` e vence o piso também na retomada.
+    #[test]
+    fn retomada_mantem_o_nivel_pedido() {
+        let config = json!({"niveis": {"simples": {"modelo": "a"}, "dificil": {"modelo": "c"}},
+                            "modelo_minimo": {"revisor": "c"}});
+        let ant = json!({"nivel_final": "simples", "especialista": "revisor",
+                         "escalada": "manual", "tarefa_id": "T-1"});
+        let tarefa = |id: &str| json!({"id": id, "decisao": {"nivel": "simples", "especialista": "revisor"}});
+        let desp = json!({"subagent_type": "revisor", "model": null, "agent_id": "x"});
+        let (esta, outra) = (tarefa("T-1"), tarefa("T-2"));
+        for (despacho, tarefa, modelo) in [
+            (None, None, "a"),
+            (Some(&desp), None, "a"),
+            (None, Some(&esta), "a"),
+            // Pedido feito em outra tarefa: vale o piso.
+            (None, Some(&outra), "c"),
+        ] {
+            let d = decisao_de_continuidade(&config, Some(ant.clone()), despacho, tarefa)
+                .ok()
+                .unwrap_or_default();
+            assert_eq!(
+                d.get("modelo"),
+                Some(&json!(modelo)),
+                "{despacho:?} {tarefa:?}"
+            );
+        }
     }
 
     #[test]

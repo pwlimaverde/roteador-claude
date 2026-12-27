@@ -4,6 +4,7 @@
 //! demais comandos são de uso manual ou do agente (`roteador --help`).
 
 mod armazem;
+mod atualizar;
 mod avaliar;
 mod biblioteca;
 mod brutos;
@@ -103,6 +104,11 @@ enum Comando {
     },
     /// Verificador da continuidade: `verificar [--seco] [--sessao <sid>]`.
     Verificar {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Atualização: `atualizar [--voltar | --estado | --adotar]`.
+    Atualizar {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -408,11 +414,27 @@ fn instalar_guarda_de_panico(evento: &str) {
 /// diferentes: os ganchos chamam um motor que pode não conhecer o que o plugin espera.
 fn falta_atualizar_motor() -> Option<String> {
     let plugin = roteador::versao_plugin().filter(|v| v != VERSAO_MOTOR)?;
-    Some(format!(
-        "o motor é {VERSAO_MOTOR} e o plugin é {plugin}. Baixe o pacote da versão {plugin} nas \
-         releases do GitHub e troque o arquivo em `bin/` da pasta do plugin (ou atualize o \
-         plugin, se ele for o mais antigo); confira com `roteador versao`"
-    ))
+    Some(texto_de_versoes(VERSAO_MOTOR, &plugin))
+}
+
+fn texto_de_versoes(motor: &str, plugin: &str) -> String {
+    // O canal troca os dois juntos; o conserto à mão muda conforme o lado que ficou para trás.
+    let (antigo, conserto) = if atualizar::maior(motor, plugin) {
+        (
+            "plugin",
+            "atualize-o com `claude plugin update roteador@roteador-claude`".to_string(),
+        )
+    } else {
+        (
+            "motor",
+            format!("ponha em `bin/` da pasta do plugin o binário do pacote {plugin}, das releases do GitHub"),
+        )
+    };
+    format!(
+        "o motor é {motor} e o plugin é {plugin}: o {antigo} ficou para trás. Rode `roteador \
+         atualizar --adotar`, que passa a trocar os dois juntos, ou {conserto}. Confira com \
+         `roteador versao` e abra uma sessão nova"
+    )
 }
 
 /// Avisos ao usuário no início da sessão: sem a chave do classificador (o roteador só aplica
@@ -434,6 +456,7 @@ fn com_avisos_de_inicio(
     let avisos: Vec<String> = [segredos::falta(c, &cfg), falta_atualizar_motor()]
         .into_iter()
         .flatten()
+        .chain(atualizar::avisos(c))
         .map(|a| format!("roteador: {a}"))
         .collect();
     if avisos.is_empty() {
@@ -502,6 +525,7 @@ fn comando_hook() -> i32 {
         if let Ok(cfg) = roteador::carregar_config(&c) {
             if roteador::ler_modo(&c, &cfg) != "off" {
                 retencao::limpar(&c, &cfg);
+                atualizar::lancar_se_vencida(&c);
             }
         }
     }
@@ -657,6 +681,9 @@ fn executar(cli: Cli) -> i32 {
         Comando::Verificar { args } => {
             verificador::comando(&caminhos::resolver(), &args, desligado())
         }
+        Comando::Atualizar { args } => {
+            atualizar::comando(&caminhos::resolver(), &args, desligado())
+        }
         Comando::Instalar { args } => instalar::main(&args),
         Comando::Validar {
             teto_payload,
@@ -694,6 +721,20 @@ fn executar(cli: Cli) -> i32 {
 
 fn main() -> ExitCode {
     let _ = inicio();
-    let codigo = executar(Cli::parse());
+    let codigo = atualizar::como_lancador().unwrap_or_else(|| executar(Cli::parse()));
     ExitCode::from(u8::try_from(codigo.clamp(0, 255)).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::texto_de_versoes;
+
+    #[test]
+    fn aviso_diz_qual_lado_ficou_para_tras_e_como_corrigir() {
+        let t = texto_de_versoes("0.9.0", "0.10.0");
+        assert!(t.contains("o motor ficou para trás") && t.contains("pacote 0.10.0"));
+        let t = texto_de_versoes("0.10.0", "0.9.0");
+        assert!(t.contains("o plugin ficou para trás") && t.contains("claude plugin update"));
+        assert!(t.contains("roteador atualizar --adotar"));
+    }
 }

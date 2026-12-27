@@ -179,16 +179,42 @@ Sem um `bin/roteador` que rode na máquina, os ganchos saem sem erro e o início
 mostra um aviso com o comando para gerá-lo.
 
 Sem compilar: cada tag `vX.Y.Z` publica pacotes prontos do plugin, com `bin/` preenchido, para
-Linux (musl) e Windows. Se o motor e o plugin ficarem em versões diferentes, o início da sessão avisa. Baixe com `gh release download`, confira com `SHA256SUMS`, extraia e use a
-pasta extraída no `claude plugin marketplace add`.
+Linux (musl) e Windows. Baixe com `gh release download`, confira com `SHA256SUMS`, extraia, use a
+pasta extraída no `claude plugin marketplace add` e rode `bin/roteador atualizar --adotar`.
+Se o motor e o plugin ficarem em versões diferentes, o início da sessão diz qual ficou para trás.
 
 As regras injetadas nas sessões são as de `.claude/roteador/regras.md`, que nasce vazio: escreva-o
 e confira com `bin/roteador validar`, que avisa quando o projeto está sem regras.
 
 O estado do projeto fica em `.claude/roteador/` (só `config.json` e `regras.md` vão
-para o git) e o da continuidade em `~/.claude/roteador-continuidade/`. Depois de
-`claude plugin update`, rode o `instalar --agendador` de novo: o timer grava o caminho
-resolvido do plugin. Desligar: `/roteador:roteador off`.
+para o git) e o da continuidade em `~/.claude/roteador-continuidade/`. Sem o canal de
+atualização, rode o `instalar --agendador` de novo depois de `claude plugin update`: o timer grava o
+caminho resolvido do plugin. Desligar: `/roteador:roteador off`.
+
+### Atualização automática
+
+Uma vez por dia, no timer ou no início de uma sessão, o roteador procura uma release nova. Se houver,
+baixa, confere a assinatura e o SHA-256, testa e ativa. Vale para as próximas sessões; as abertas
+seguem na versão em que nasceram. Tudo fica em `~/.claude/roteador-plugin/`, o canal.
+
+| Comando | Efeito |
+|---|---|
+| `roteador atualizar --adotar` | Cria o canal, aponta o marketplace para ele e corrige o agendador que o instalador gerou |
+| `roteador atualizar` | Checa e atualiza agora |
+| `roteador atualizar --voltar` | Reativa a versão anterior e bloqueia a que saiu; só uma maior entra sozinha |
+| `roteador atualizar --estado` | Mostra a versão ativa, a anterior, a bloqueada, a última checagem e o último erro |
+
+- Antes do `--adotar`, e quando o plugin vem de outra pasta (o repositório de desenvolvimento), o
+  roteador só avisa que há versão nova. Nunca mexe nessa pasta.
+- `ROTEADOR_ATUALIZACAO=automatica|avisar|desligada`, no `~/.claude/roteador/.env`. Padrão: `automatica`.
+- A atualização executa o `claude` do PATH ou de `~/.local/bin`. Se ele estiver em outro lugar (o
+  timer tem um PATH curto), ponha `ROTEADOR_CONTINUIDADE_CLAUDE=/caminho/claude` no mesmo arquivo. O
+  `claude_bin` do projeto vale só para a retomada.
+- O repositório é privado: ponha em `ROTEADOR_GITHUB_TOKEN`, no mesmo arquivo, um token com leitura só
+  dele. Sem a variável, vale o `gh auth token`.
+- A chave que assina fica só no segredo `CHAVE_DE_ASSINATURA` do GitHub Actions; a pública vai no
+  binário (`rust/cli/src/chave-publica.bin`). Para trocá-la, publique antes uma versão que aceite as
+  duas. Quem controla o repositório ou o Actions consegue assinar: a assinatura não protege desse caso.
 
 Para desenvolver, sem o plugin instalado, aponte a raiz explicitamente com
 `ROTEADOR_PLUGIN=<raiz do repositório>` (o `CLAUDE_PLUGIN_ROOT` do Claude Code tem
