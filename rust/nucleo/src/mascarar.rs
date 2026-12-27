@@ -1,13 +1,14 @@
 //! Regras de segredo, aplicadas em ordem.
 
-use regex::Regex;
+use crate::comandos::{mascarar_curl, mascarar_mysql};
+use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::OnceLock;
 
 /// Nome de campo que guarda segredo, com sufixo opcional (`SECRET_ACCESS_KEY`, `password_2`).
 macro_rules! nome_secreto {
     () => {
-        r"[\w-]*(?i-u:api[_-]?key|private[_-]?key|token|secret|segredo|senha|password|passwd|passphrase|[_-]pass)(?:[_-]?(?:access|key|base|value|hash|old|new|prod|dev|test|id|\d+))*"
+        r"[\w-]*(?i-u:api[_-]?key|private[_-]?key|token|secret|segredo|senha|password|passwd|passphrase|[_-]pass|[_-]pwd)(?:[_-]?(?:access|key|base|value|hash|old|new|prod|dev|test|id|\d+))*"
     };
 }
 
@@ -19,13 +20,6 @@ macro_rules! entre_aspas {
     };
 }
 
-/// `usuario:senha` de linha de comando, com ou sem aspas.
-macro_rules! credencial {
-    () => {
-        r#"(?:\\?"[^":\n]+:[^"\n]+"?|'[^':\n]+:[^'\n]+'?|[^\s:"']+:(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"']+))"#
-    };
-}
-
 /// Padrão, texto de troca e condição necessária (barata) para o padrão casar.
 ///
 /// Compilar os regexes, com `\w`, `\b` e `\d` Unicode, custa alguns milissegundos por processo,
@@ -33,7 +27,7 @@ macro_rules! credencial {
 /// consequência direta do padrão, então o resultado não muda.
 type Regra = (&'static str, &'static str, fn(&str) -> bool);
 
-const REGRAS: [Regra; 19] = [
+const REGRAS: [Regra; 16] = [
     (
         r"-----BEGIN[\s\S]*?-----END[^-]*-----",
         "<chave-pem>",
@@ -79,34 +73,6 @@ const REGRAS: [Regra; 19] = [
         "<token>",
         |t| t.contains("eyJ"),
     ),
-    // `curl -u usuario:X` e o proxy (`-U`), sozinhos ou no fim de um grupo (`-su`). Sem o `curl`
-    // antes, `-u` é outra coisa (`docker run -u 1000:1000`).
-    (
-        concat!(
-            r"(\b[Cc]url\b(?:[^\n]|\\\r?\n)*?\s(?:-[A-Za-z0-9]*?u|--user)(?:\s*=?\s*))",
-            credencial!()
-        ),
-        "${1}<segredo>",
-        |t| contem(t, &["curl"]),
-    ),
-    (
-        concat!(
-            r"(\b[Cc]url\b(?:[^\n]|\\\r?\n)*?\s(?:-[A-Za-z0-9]*?U|--proxy-user)(?:\s*=?\s*))",
-            credencial!()
-        ),
-        "${1}<segredo>",
-        |t| contem(t, &["curl"]),
-    ),
-    // `mysql -pX`, sem espaço (com espaço, o cliente pergunta a senha).
-    (
-        concat!(
-            r"((?i-u:\b(?:mysql|mariadb)[\w-]*)(?:[^\n]|\\\r?\n)*?\s-p)(?:",
-            entre_aspas!(),
-            r"|\S+)"
-        ),
-        "${1}<segredo>",
-        |t| contem(t, &["mysql", "mariadb"]),
-    ),
     // Cabeçalho com esquema: cobre a credencial seja qual for o formato.
     (
         r#"(?i-u:\b(authorization)["'\\]{0,4}\s*[:=]\s*["'\\]{0,3}(basic|bearer|token)\s+)[^\s"'\\]+"#,
@@ -139,7 +105,7 @@ const REGRAS: [Regra; 19] = [
         concat!(
             r"(?i)\b((?i-u:senha|password|passwd|passphrase|token|secret|segredo)\s+(?i-u:d[eao]s?|n[ao]s?|em|para|of|for|on|from|to)(?:\s+[\w.@/-]+){1,4}[ \t]*[:=][ \t]*)(?:",
             entre_aspas!(),
-            r#"|[^\s"'/]\S*|/[^\s/]\S*)"#
+            r#"|(?P<valor>[^\s"'/]\S*)|/[^\s/]\S*)"#
         ),
         "${1}<segredo>",
         |t| t.contains([':', '=']) && tem_nome_secreto(t),
@@ -184,12 +150,38 @@ const REGRAS: [Regra; 19] = [
     }),
 ];
 
+/// Regras de `REGRAS` aplicadas antes das senhas de linha de comando: chave PEM, URLs e tokens.
+const ANTES_DOS_COMANDOS: usize = 5;
+
+/// Palavra de prosa depois de "senha do login:" não é senha ("o botão não funciona").
+const PROSA: [&str; 23] = [
+    "o", "a", "os", "as", "um", "uma", "e", "é", "eu", "ele", "ela", "isso", "não", "nao", "no",
+    "na", "ao", "de", "se", "que", "está", "the", "not",
+];
+
+fn aplicar(re: &Regex, texto: &str, troca: &str) -> String {
+    re.replace_all(texto, |c: &Captures| {
+        let prosa = c.name("valor").is_some_and(|v| {
+            let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
+            PROSA.contains(&palavra.to_lowercase().as_str())
+        });
+        let mut saida = String::new();
+        if prosa {
+            saida.push_str(&c[0]);
+        } else {
+            c.expand(troca, &mut saida);
+        }
+        saida
+    })
+    .into_owned()
+}
+
 /// O texto tem algum nome de campo secreto? Os nomes são comparados sem caixa e só em ASCII.
 fn tem_nome_secreto(texto: &str) -> bool {
     contem(
         texto,
         &[
-            "api", "private", "token", "secret", "segredo", "senha", "pass",
+            "api", "private", "token", "secret", "segredo", "senha", "pass", "pwd",
         ],
     )
 }
@@ -226,7 +218,7 @@ fn padrao(i: usize) -> Option<&'static Regex> {
 /// Chave de JSON cujo valor é segredo, seja qual for o formato dele. Os mesmos nomes do padrão
 /// `chave=valor`, com os mesmos sufixos.
 fn chave_secreta(chave: &str) -> bool {
-    const NOMES: [&str; 13] = [
+    const NOMES: [&str; 14] = [
         "api_key",
         "apikey",
         "private_key",
@@ -239,6 +231,7 @@ fn chave_secreta(chave: &str) -> bool {
         "passwd",
         "passphrase",
         "_pass",
+        "_pwd",
         "authorization",
     ];
     const SUFIXOS: [&str; 11] = [
@@ -284,13 +277,26 @@ pub fn mascarar_json(v: &Value) -> Value {
 
 /// Remove o que parece segredo antes de sair da máquina ou ir para o log.
 pub fn mascarar(texto: &str) -> String {
+    aplicar_regras(texto, true)
+}
+
+/// Sem o filtro, toda regra é aplicada; o resultado tem de ser o mesmo.
+fn aplicar_regras(texto: &str, filtrar: bool) -> String {
     let mut saida = texto.to_string();
     for (i, (_, troca, pode_casar)) in REGRAS.iter().enumerate() {
-        if !pode_casar(&saida) {
+        if i == ANTES_DOS_COMANDOS {
+            if !filtrar || contem(&saida, &["curl"]) {
+                saida = mascarar_curl(&saida);
+            }
+            if !filtrar || contem(&saida, &["mysql", "mariadb"]) {
+                saida = mascarar_mysql(&saida);
+            }
+        }
+        if filtrar && !pode_casar(&saida) {
             continue;
         }
         if let Some(re) = padrao(i) {
-            saida = re.replace_all(&saida, *troca).into_owned();
+            saida = aplicar(re, &saida, troca);
         }
     }
     saida
@@ -308,15 +314,6 @@ mod testes {
     /// O filtro barato não muda o resultado: compara com todos os padrões aplicados sempre.
     #[test]
     fn filtro_nao_muda_o_resultado() {
-        let sem_filtro = |texto: &str| {
-            let mut saida = texto.to_string();
-            for (i, (_, troca, _)) in REGRAS.iter().enumerate() {
-                if let Some(re) = padrao(i) {
-                    saida = re.replace_all(&saida, *troca).into_owned();
-                }
-            }
-            saida
-        };
         let longo = "a".repeat(45);
         let casos = [
             "texto comum sem nada",
@@ -333,12 +330,12 @@ mod testes {
         let formatos = FORMATOS.iter().map(|(t, _)| *t);
         let casos = casos.into_iter().chain(formatos).chain(INTACTOS);
         for caso in casos {
-            assert_eq!(mascarar(caso), sem_filtro(caso), "{caso}");
+            assert_eq!(mascarar(caso), aplicar_regras(caso, false), "{caso}");
         }
     }
 
     /// (texto, segredo fictício que não pode sobrar).
-    const FORMATOS: [(&str, &str); 52] = [
+    const FORMATOS: [(&str, &str); 66] = [
         ("Authorization: Basic dXNlcjpwYXNz", "dXNl"),
         (r#"{"Authorization": "Basic YTpi"}"#, "YTpi"),
         ("curl -H 'authorization: Bearer abc123' x", "abc123"),
@@ -391,9 +388,23 @@ mod testes {
         ("usa eyJhbGciOi.eyJzdWIiOi.c2VuaGE no header", "c2Vu"),
         ("senha=\\hunter", "hunter"),
         ("senha=<hunter", "hunter"),
+        ("MYSQL_PWD=hunter mysql loja", "hunter"),
+        ("export DB_PWD='duas palavras'", "palavras"),
+        ("mysql -u root \"-phunter\" loja", "hunter"),
+        ("mysql \"-pduas palavras\" loja", "palavras"),
+        ("mariadb '-pduas palavras' loja", "palavras"),
+        (r#"{"cmd": "mysql \"-phunter\" loja"}"#, "hunter"),
+        ("curl -u ana:abc -u eva:hunter x", "hunter"),
+        ("curl -u a:b -u c:d --user eva:hunter x", "hunter"),
+        ("curl -U a:b -U eva:hunter x", "hunter"),
+        ("senha do admin: hunter funciona", "hunter"),
+        ("senha do admin: ossos", "ossos"),
+        (r#"{"cmd":"mysql -phunter","user":"ana"}"#, "hunter"),
+        ("curl \"-uana:hunter\" x", "hunter"),
+        ("curl \"-u\" \"ana:hunter\" x", "hunter"),
     ];
 
-    const INTACTOS: [&str; 23] = [
+    const INTACTOS: [&str; 28] = [
         "trocar a senha do usuário",
         "a senha é obrigatória",
         "a senha é obrigatória, e o token é opcional.",
@@ -417,6 +428,11 @@ mod testes {
         "npm_config_registry",
         "user_id: 7",
         "o mysql parou",
+        "trocar a senha do login: o botão não funciona",
+        "o token da API: não está no cabeçalho",
+        "a senha do usuário no login: a tela trava",
+        "OLDPWD=/tmp e PWD=/root",
+        "mysql loja -e \"select 1\" \"-p\"",
     ];
 
     #[test]
@@ -440,6 +456,27 @@ mod testes {
             "curl -s -u <segredo> https://x.y"
         );
         assert_eq!(mascarar("mysql -phunter loja"), "mysql -p<segredo> loja");
+        assert_eq!(
+            mascarar("mysql \"-phunter\" loja"),
+            "mysql \"-p<segredo>\" loja"
+        );
+        assert_eq!(
+            mascarar("curl -u ana:hunter -u eva:hunter2 x"),
+            "curl -u <segredo> -u <segredo> x"
+        );
+    }
+
+    /// Muitos pares na mesma linha não multiplicam o tempo: o gancho tem prazo.
+    #[test]
+    fn muitos_pares_terminam_no_prazo() {
+        let par = "-u a:hunter ";
+        let vezes = 2 * 1024 * 1024 / par.len();
+        let inicio = std::time::Instant::now();
+        let m = mascarar(&format!("curl {}", par.repeat(vezes)));
+        let passou = inicio.elapsed();
+        assert!(!m.contains("hunter"));
+        assert_eq!(m.matches("<segredo>").count(), vezes);
+        assert!(passou.as_secs() < 60, "{passou:?}");
     }
 
     /// Um JSON com segredos em texto continua sendo JSON, também dentro de outro JSON.
@@ -447,11 +484,15 @@ mod testes {
     fn json_mascarado_continua_valido() {
         let dentro = r#"{"password": "x y", "api_secret_id": "a\"b", "user": "ana"}"#;
         let fora = serde_json::json!({ "corpo": dentro }).to_string();
-        for texto in [dentro, fora.as_str()] {
+        let mysql = r#"{"cmd":"mysql -phunter loja","password":"x y","user":"ana"}"#;
+        let mysql_no_fim = r#"{"password":"x y","cmd":"mysql -phunter","user":"ana"}"#;
+        let curl = r#"{"password":"x y","cmd":"curl -u ana:hunter","user":"ana"}"#;
+        for texto in [dentro, fora.as_str(), mysql, mysql_no_fim, curl] {
             let m = mascarar(texto);
             let v: Result<Value, _> = serde_json::from_str(&m);
             assert!(v.is_ok(), "{m}");
             assert!(m.contains("ana") && !m.contains("x y"), "{m}");
+            assert!(!m.contains("hunter"), "{m}");
         }
     }
 
@@ -462,6 +503,7 @@ mod testes {
             "secretAccessKey",
             "client-secret-2",
             "db_pass",
+            "MYSQL_PWD",
             "api_secret_id",
             "Authorization",
         ] {

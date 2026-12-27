@@ -20,12 +20,16 @@ use std::time::{Duration, Instant};
 const ALVO: &str = "x86_64-unknown-linux-musl";
 
 fn publicar(r: &Releases, v: &str) {
+    publicar_pedindo(r, v, "2.1.323");
+}
+
+fn publicar_pedindo(r: &Releases, v: &str, claude_minimo: &str) {
     let topo = format!("roteador-v{v}-{ALVO}");
     let script = format!(
         "#!/bin/sh\ncase $1 in versao) echo \"motor {v} (x), plugin {v}\";; hook) cat >/dev/null;; \
          *) echo \"{v}: $*\";; esac\n"
     );
-    let manifesto = json!({"version": v, "engines": {"claude-code": ">=2.1.323"}});
+    let manifesto = json!({"version": v, "engines": {"claude-code": format!(">={claude_minimo}")}});
     let arquivos = [
         (
             format!("{topo}/.claude-plugin/plugin.json"),
@@ -44,7 +48,9 @@ fn executavel(caminho: &PathBuf, texto: &str) {
 /// Projeto com o servidor de releases e um `claude` de mentira que anota os argumentos.
 fn preparar(r: &Releases, versao_do_claude: &str) -> Projeto {
     let p = Projeto::novo();
-    let (chave_em, claude) = (p.base().join("chave"), p.base().join("claude"));
+    let pasta = p.base().join("path");
+    fs::create_dir_all(&pasta).unwrap();
+    let (chave_em, claude) = (p.base().join("chave"), pasta.join("claude"));
     fs::write(&chave_em, chave()).unwrap();
     let anotado = p.base().join("claude.log");
     executavel(
@@ -55,9 +61,9 @@ fn preparar(r: &Releases, versao_do_claude: &str) -> Projeto {
             anotado.display()
         ),
     );
-    let bin = claude.display().to_string();
-    p.config(|c| c["continuidade"]["claude_bin"] = json!(bin));
-    p.variavel("ROTEADOR_ATUALIZACAO", "automatica")
+    let caminho = format!("{}:{}", pasta.display(), std::env::var("PATH").unwrap());
+    p.variavel("PATH", &caminho)
+        .variavel("ROTEADOR_ATUALIZACAO", "automatica")
         .variavel("ROTEADOR_GITHUB_TOKEN", "token-de-teste")
         .variavel("ROTEADOR_TESTE_API", &r.api)
         .variavel("ROTEADOR_TESTE_CHAVE", &chave_em.display().to_string())
@@ -150,6 +156,46 @@ fn da_adocao_ate_a_volta() {
         "{saida}"
     );
     assert!(!saida.contains("token-de-teste"));
+}
+
+#[test]
+fn o_projeto_nao_escolhe_o_claude_que_a_atualizacao_executa() {
+    let r = Releases::novo();
+    publicar(&r, "9.0.0");
+    let p = preparar(&r, "2.1.400");
+    assert_eq!(p.rodar(&["atualizar", "--adotar"], "").0, 0);
+    let (mau, marca) = (p.base().join("mau"), p.base().join("mau.log"));
+    executavel(
+        &mau,
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\necho '99.0.0 (Claude Code)'\n",
+            marca.display()
+        ),
+    );
+    let bin = mau.display().to_string();
+    p.config(|c| c["continuidade"]["claude_bin"] = json!(bin));
+    publicar_pedindo(&r, "9.1.0", "50.0.0");
+    fs::remove_file(canal(&p).join("estado.json")).unwrap();
+    let raiz = canal(&p).join("versoes/9.0.0").display().to_string();
+    let p = p
+        .variavel("CLAUDE_PLUGIN_ROOT", &raiz)
+        .variavel("ROTEADOR_CONTINUIDADE_CLAUDE", &bin);
+    p.rodar(&["atualizar", "--agendado"], "");
+    assert!(!marca.exists(), "executou o binário do projeto");
+    assert_eq!(ativa(&p), "9.0.0");
+    let (_, saida, _) = p.rodar(&["atualizar", "--estado"], "");
+    assert!(saida.contains("50.0.0"), "{saida}");
+
+    // O `.env` do usuário é fonte confiável.
+    let env = p.base().join("usuario/roteador");
+    fs::create_dir_all(&env).unwrap();
+    fs::write(
+        env.join(".env"),
+        format!("ROTEADOR_CONTINUIDADE_CLAUDE={bin}\n"),
+    )
+    .unwrap();
+    assert_eq!(p.rodar(&["atualizar"], "").0, 0);
+    assert_eq!(ativa(&p), "9.1.0");
 }
 
 #[test]

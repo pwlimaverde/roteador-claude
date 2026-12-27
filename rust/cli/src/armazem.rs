@@ -12,7 +12,15 @@ use std::time::{Duration, Instant};
 
 /// Trava exclusiva sobre um arquivo fixo; solta ao sair do escopo.
 pub struct Trava {
-    _arquivo: File,
+    arquivo: File,
+}
+
+impl Drop for Trava {
+    /// Fechar o arquivo não basta: um filho criado por outra thread herda o descritor até o
+    /// `exec`, e a trava ficaria presa nele.
+    fn drop(&mut self) {
+        let _ = self.arquivo.unlock();
+    }
 }
 
 fn opcoes_privadas() -> OpenOptions {
@@ -39,7 +47,7 @@ pub fn travar(caminho: &Path, espera: Duration) -> io::Result<Trava> {
     let limite = Instant::now() + espera;
     loop {
         match arquivo.try_lock() {
-            Ok(()) => return Ok(Trava { _arquivo: arquivo }),
+            Ok(()) => return Ok(Trava { arquivo }),
             Err(TryLockError::WouldBlock) if Instant::now() < limite => {
                 sleep(Duration::from_millis(20))
             }
@@ -172,5 +180,24 @@ pub fn nome_do_erro(erro: &io::Error) -> &'static str {
         io::ErrorKind::NotADirectory => "nao_e_uma_pasta",
         io::ErrorKind::InvalidData => "texto_invalido",
         _ => "erro_de_es",
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn trava_solta_mesmo_com_o_descritor_herdado() {
+        let pasta = roteador_ferramentas::corpus::Temporario::novo("roteador-trava-").unwrap();
+        let caminho = pasta.0.join("x.lock");
+        let trava = travar(&caminho, Duration::ZERO).unwrap();
+        assert!(travar(&caminho, Duration::ZERO).is_err());
+        let herdado = trava.arquivo.try_clone().unwrap();
+        drop(trava);
+        assert!(travar(&caminho, Duration::ZERO).is_ok());
+        drop(herdado);
     }
 }

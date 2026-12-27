@@ -38,9 +38,17 @@ plano 49 (uma por fase entregue).
 - `instalar --agendador` grava o lançador de caminho fixo, quando o canal de atualização existe.
 
 ### Corrigido
-- A máscara de segredos cobre `senha do admin: X`, `curl -u usuario:X` (e o proxy), `mysql -pX`,
-  chaves terminadas em `_id` (`api_secret_id`), tokens `npm_…` e JWT de partes curtas. Um JSON com
-  segredos em texto continua válido depois de mascarado.
+- A máscara de segredos cobre `senha do admin: X`, `curl -u usuario:X` (e o proxy, inclusive
+  repetidos ou com a opção entre aspas), `mysql -pX` (também `"-pX"`), `MYSQL_PWD=X` e demais nomes
+  terminados em `_pwd`, chaves terminadas em `_id` (`api_secret_id`), tokens `npm_…` e JWT de partes
+  curtas. Um JSON com segredos em texto continua válido depois de mascarado, e "senha do login: o
+  botão" fica intacto.
+- A atualização não executa o `claude_bin` da configuração do projeto: usa o `claude` do PATH ou de
+  `~/.local/bin`, ou o `ROTEADOR_CONTINUIDADE_CLAUDE` do `.env` do usuário.
+- `estado.json` do canal ilegível é copiado e avisado, e a versão que saiu com `--voltar` continua
+  bloqueada.
+- Trava de arquivo é solta na hora, mesmo que um processo filho recém-criado ainda tenha o descritor.
+- Teste de versão nova que estoura o prazo não bloqueia a versão: é repetido depois.
 - A retomada automática mantém o nível pedido na mensagem (`#rapido`) acima de `modelo_minimo`.
 
 ## [0.8.1] — 2026-12-26
