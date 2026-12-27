@@ -3,9 +3,29 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
-## [Não lançado]
+## [0.10.0] — 2026-12-27
+
+Inclui tudo o que está em 0.9.0, abaixo, que não teve release própria.
 
 ### Acrescentado
+- `roteador mapa <arquivo>`: declarações de um arquivo Rust, Python, Dart, TypeScript ou JavaScript, com
+  as linhas, para ler só o trecho que importa.
+- `roteador gastos`: consumo por modelo, tarefa e agente, a partir das transcrições (`--json`).
+- `roteador porque <skill>`: por que ela foi ou não indicada na última mensagem.
+- `roteador catalogo enxugar`: propõe `skillOverrides` para as skills sem uso. Só propõe.
+- Modo `sombra`: decide e registra, sem mostrar nada à sessão nem trocar a conversa na compactação.
+  `roteador avaliar --sombra` compara com o que ela usou.
+- Reserva por palavras: sem resposta do classificador, a skill é escolhida pelas palavras da
+  mensagem, só com folga clara (`classificador.reserva`).
+- Pausa pela cota: a 90% da janela de 5 horas ou de 7 dias, a sessão é avisada para salvar o ponto e
+  parar; o verificador a retoma após a reabertura (`pausa_cota_pct`). Depende da linha de status.
+- Retomada em conversa limpa: pausa longa em conversa grande recomeça pelo ponto salvo, sem reler o
+  histórico (`retomada_limpa`). O ponto precisa ser posterior à última mensagem do usuário
+  e de no máximo 10 minutos antes do limite.
+- Sugestão de sessão nova quando o assunto muda em conversa grande, uma vez por sessão
+  (`economia.sessao_nova_acima_de`).
+- No modo `on`: limites para subagentes e saída de comandos, conferência do pedido, modelo fixado e
+  contagem de chamadas no despacho.
 - `roteador subagentes [--sessao <id>]`: mostra tarefa, situação, último passo e próximo passo de cada
   subagente das sessões abertas, inclusive os de uma retomada em fork.
 - Andamento periódico: enquanto houver subagente trabalhando, a sessão principal recebe um resumo a
@@ -34,29 +54,13 @@ plano 49 (uma por fase entregue).
 - A máscara cobre `senha admin: X`, `sshpass -p X`, `redis-cli -a X`, tokens `npm_` curtos e JWT de corpo
   vazio, e mantém frases como "a senha do admin: precisa ser trocada" e "use sshpass -p para passar a senha".
 
-## [0.10.0] — não publicada
+### Limites conhecidos da máscara
+- Senha sem aspas dentro de um texto JSON cru (`{"cmd":"password=X"}`) é coberta, mas a troca pode levar
+  junto a aspa e a vírgula seguintes. Os JSON do próprio roteador são mascarados campo a campo.
+- `a senha é \"X\"`, com aspas escapadas em JSON cru, continua à vista, como na 0.8.1.
+- Senha em JSON dentro de `cat <<"EOF"` pode continuar à vista, e `mysql -port 3306` é lido como `-p` com senha.
 
-### Acrescentado
-- `roteador mapa <arquivo>`: declarações de um arquivo Rust, Python, Dart, TypeScript ou JavaScript, com
-  as linhas, para ler só o trecho que importa.
-- `roteador gastos`: consumo por modelo, tarefa e agente, a partir das transcrições (`--json`).
-- `roteador porque <skill>`: por que ela foi ou não indicada na última mensagem.
-- `roteador catalogo enxugar`: propõe `skillOverrides` para as skills sem uso. Só propõe.
-- Modo `sombra`: decide e registra, sem mostrar nada à sessão nem trocar a conversa na compactação.
-  `roteador avaliar --sombra` compara com o que ela usou.
-- Reserva por palavras: sem resposta do classificador, a skill é escolhida pelas palavras da
-  mensagem, só com folga clara (`classificador.reserva`).
-- Pausa pela cota: a 90% da janela de 5 horas ou de 7 dias, a sessão é avisada para salvar o ponto e
-  parar; o verificador a retoma após a reabertura (`pausa_cota_pct`). Depende da linha de status.
-- Retomada em conversa limpa: pausa longa em conversa grande recomeça pelo ponto salvo, sem reler o
-  histórico (`retomada_limpa`). O ponto precisa ser posterior à última mensagem do usuário
-  e de no máximo 10 minutos antes do limite.
-- Sugestão de sessão nova quando o assunto muda em conversa grande, uma vez por sessão
-  (`economia.sessao_nova_acima_de`).
-- No modo `on`: limites para subagentes e saída de comandos, conferência do pedido, modelo fixado e
-  contagem de chamadas no despacho.
-
-## [0.9.0] — não publicada
+## [0.9.0] — sem release própria, publicada na 0.10.0
 
 ### Acrescentado
 - `roteador atualizar`: atualização automática, uma vez por dia. Procura a release nova, confere a
@@ -72,8 +76,8 @@ plano 49 (uma por fase entregue).
 - A máscara de segredos cobre `senha do admin: X`, `curl -u usuario:X` (e o proxy, inclusive
   repetidos ou com a opção entre aspas), `mysql -pX` (também `"-pX"`), `MYSQL_PWD=X` e demais nomes
   terminados em `_pwd`, chaves terminadas em `_id` (`api_secret_id`), tokens `npm_…` e JWT de partes
-  curtas. Um JSON com segredos em texto continua válido depois de mascarado, e "senha do login: o
-  botão" fica intacto.
+  curtas. Um JSON com `curl` ou `mysql` em texto continua válido depois de mascarado, e "senha do
+  login: o botão" fica intacto.
 - A atualização não executa o `claude_bin` da configuração do projeto: usa o `claude` do PATH ou de
   `~/.local/bin`, ou o `ROTEADOR_CONTINUIDADE_CLAUDE` do `.env` do usuário.
 - `estado.json` do canal ilegível é copiado e avisado, e a versão que saiu com `--voltar` continua
