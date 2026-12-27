@@ -602,12 +602,21 @@ const PROGRAMAS_COM_SENHA: [&str; 20] = [
     "telnet",
 ];
 
-/// Há uma opção (`-x`) ou um `usuario@host` logo adiante, na mesma linha? Prosa não tem.
+/// Há um programa seguido de opção (`-x`) ou de `usuario@host`, na mesma linha? Prosa não tem.
+/// Em "-p ou -e", depois da palavra não vem programa.
 fn tem_cara_de_comando(resto: &str) -> bool {
     /// Palavras lidas: sem teto, cada comando releria a linha.
     const TETO: usize = 8;
     let linha = resto.split('\n').next().unwrap_or_default();
-    linha.split_whitespace().take(TETO).any(|p| {
+    let mut palavras = linha
+        .split_whitespace()
+        .take(TETO)
+        // O próximo `sshpass` é outro comando: a opção dele não conta.
+        .take_while(|p| !p.contains("sshpass"));
+    if palavras.next().is_none_or(|p| p.starts_with('-')) {
+        return false;
+    }
+    palavras.any(|p| {
         let opcao = p.strip_prefix('-').is_some_and(|o| {
             o.trim_start_matches('-')
                 .starts_with(|c: char| c.is_ascii_alphabetic())
