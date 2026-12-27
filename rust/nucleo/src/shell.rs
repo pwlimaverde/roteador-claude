@@ -3,7 +3,8 @@
 //! A quebra de linha dentro de aspas é texto comum. O que está entre aspas (`sh -c '...'`, um
 //! campo de JSON) é lido de novo, já sem os escapes de fora, até o nível em que está a opção.
 
-/// Níveis de aspas dentro de aspas; mais fundo que isso, vale o último lido.
+/// Níveis de aspas dentro de aspas. Mais fundo que isso não há leitura: a do último nível veria o
+/// texto inteiro como uma palavra, relida a cada senha.
 const FUNDO: usize = 6;
 
 /// Até onde procurar a aspa que fecha uma senha lida à parte.
@@ -71,8 +72,11 @@ impl Leitor {
         let trecho = self
             .trechos
             .get(n)
-            .filter(|t| t.inicio < opcao && valor < t.fim && nivel < FUNDO);
+            .filter(|t| t.inicio < opcao && valor < t.fim);
         if let Some(t) = trecho {
+            if nivel >= FUNDO {
+                return None;
+            }
             if self.filho.as_ref().is_none_or(|(lido, _)| *lido != n) {
                 let filho = Leitor::ler(self.dentro.get(t.de..t.ate)?.to_vec());
                 self.filho = Some((n, Box::new(filho)));
@@ -331,5 +335,27 @@ mod testes {
         ] {
             assert_eq!(palavra(texto), Some(esperado), "{texto}");
         }
+    }
+
+    /// Além do último nível não há leitura, e o tempo continua proporcional ao texto.
+    #[test]
+    fn aspas_fundas_demais_nao_sao_lidas() {
+        let embrulhar = |texto: &str, vezes: usize| {
+            (0..vezes).fold(texto.to_string(), |t, _| {
+                let t = t.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("sh -c \"{t}\"")
+            })
+        };
+        assert!(palavra(&embrulhar("m -pX y", FUNDO)).is_some());
+        assert_eq!(palavra(&embrulhar("m -pX y", FUNDO + 1)), None);
+
+        let texto = embrulhar(&"\"m -pabc d; \"".repeat(1000), FUNDO + 1);
+        let antes = std::time::Instant::now();
+        let mut leitor = Leitor::novo(&texto);
+        for (opcao, _) in texto.match_indices(" -p") {
+            assert_eq!(leitor.fim(opcao, opcao, opcao + 3), None);
+        }
+        let passou = antes.elapsed();
+        assert!(passou < std::time::Duration::from_secs(5), "{passou:?}");
     }
 }
