@@ -1,7 +1,9 @@
 //! Regras de segredo, aplicadas em ordem.
 
-use crate::comandos::{antes_da_aspa_de_fora, Abertas, Leituras, COMANDOS, TROCA};
-use regex::{Captures, Regex};
+use crate::comandos::{
+    antes_da_aspa_de_fora, fim_da_atribuicao, Abertas, Leituras, COMANDOS, TROCA,
+};
+use regex::Regex;
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -221,38 +223,58 @@ fn medida(numero: &str, resto: &str) -> bool {
         && UNIDADES.contains(&unidade.to_lowercase().as_str())
 }
 
+/// Onde começa o valor, se `trecho` é uma atribuição do shell (`NOME=valor`) com aspa ou escape.
+fn valor_da_atribuicao(trecho: &str) -> Option<usize> {
+    let (nome, valor) = trecho.split_once('=')?;
+    let de_nome = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    (!nome.is_empty() && nome.chars().all(de_nome) && valor.contains(['\\', '"', '\'']))
+        .then_some(nome.len() + 1)
+}
+
 fn trocas(re: &Regex, texto: &str, troca: &str) -> Vec<Troca> {
     let mut abertas = Abertas::default();
-    re.captures_iter(texto)
-        .filter_map(|c: Captures| {
-            let prosa = c.name("valor").is_some_and(|v| {
-                let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
-                // Sozinha, a palavra pode ser a senha.
-                PROSA.contains(&palavra.to_lowercase().as_str())
-                    && texto
-                        .get(v.end()..)
-                        .unwrap_or_default()
-                        .chars()
-                        .take_while(|c| *c != '\n')
-                        .any(char::is_alphabetic)
-            });
-            let medida = c
-                .name("valor")
-                .is_some_and(|v| medida(v.as_str(), texto.get(v.end()..).unwrap_or_default()));
-            let tudo = c.get(0).filter(|_| !prosa && !medida)?;
-            let livre = c.name("livre").or_else(|| c.name("valor"));
-            let ate = livre.map_or(tudo.end(), |l| {
+    let mut lista: Vec<Troca> = Vec::new();
+    for c in re.captures_iter(texto) {
+        let prosa = c.name("valor").is_some_and(|v| {
+            let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
+            // Sozinha, a palavra pode ser a senha.
+            PROSA.contains(&palavra.to_lowercase().as_str())
+                && texto
+                    .get(v.end()..)
+                    .unwrap_or_default()
+                    .chars()
+                    .take_while(|c| *c != '\n')
+                    .any(char::is_alphabetic)
+        });
+        let medida = c
+            .name("valor")
+            .is_some_and(|v| medida(v.as_str(), texto.get(v.end()..).unwrap_or_default()));
+        let Some(tudo) = c.get(0).filter(|_| !prosa && !medida) else {
+            continue;
+        };
+        // A palavra do shell pode passar do espaço em que o padrão para.
+        let palavra = valor_da_atribuicao(tudo.as_str())
+            .and_then(|p| fim_da_atribuicao(texto, tudo.start() + p, &mut abertas));
+        let livre = c.name("livre").or_else(|| c.name("valor"));
+        let ate = livre
+            .map_or(tudo.end(), |l| {
                 antes_da_aspa_de_fora(texto, l.start(), l.end(), &mut abertas)
-            });
-            let mut por = String::new();
-            c.expand(troca, &mut por);
-            Some(Troca {
-                de: tudo.start(),
-                ate,
-                por,
             })
-        })
-        .collect()
+            .max(palavra.unwrap_or(0));
+        // Começou dentro do valor anterior, que foi além do padrão: é parte dele.
+        if let Some(anterior) = lista.last_mut().filter(|a| tudo.start() < a.ate) {
+            anterior.ate = anterior.ate.max(ate);
+            continue;
+        }
+        let mut por = String::new();
+        c.expand(troca, &mut por);
+        lista.push(Troca {
+            de: tudo.start(),
+            ate,
+            por,
+        });
+    }
+    lista
 }
 
 /// Origem de um byte que veio de uma troca, e não do texto original.
@@ -850,7 +872,7 @@ mod testes {
             r#"{"c":"{\"d\":\"export MYSQL_PWD=Q1\"}"}"#,
             "{\n  \"c\": \"export MYSQL_PWD=Q1\"\n}",
         ] {
-            serde_json::from_str::<Value>(texto).unwrap();
+            assert!(serde_json::from_str::<Value>(texto).is_ok(), "{texto}");
             let m = mascarar(texto);
             assert!(!m.contains("Q1"), "{texto}\n{m}");
             assert!(serde_json::from_str::<Value>(&m).is_ok(), "{texto}\n{m}");
@@ -860,6 +882,27 @@ mod testes {
             let m = mascarar(texto);
             assert!(!m.contains("Q1") && !m.contains("Q2"), "{texto}\n{m}");
         }
+    }
+
+    /// O valor da atribuição vai até o fim da palavra do shell, com ou sem aspa solta antes.
+    #[test]
+    fn atribuicao_com_espaco_escapado_ou_aspas_coladas() {
+        for antes in ["", "\"", "don't ", "x\" ", "' | "] {
+            for valor in ["Q1\\ Q2", "Q1'Q2 Q3'", "\"Q1 Q2\"'Q3 Q4'"] {
+                let texto = format!("{antes}export MYSQL_PWD={valor} ls");
+                let m = mascarar(&texto);
+                assert!(!m.contains('Q'), "{texto}\n{m}");
+                assert!(m.ends_with(" ls"), "{texto}\n{m}");
+            }
+        }
+        // Outro nome de segredo dentro do valor não desfaz a troca.
+        let m = mascarar("A_PWD=x'Q1 B_PWD=Q2' ls");
+        assert!(!m.contains('Q'), "{m}");
+        // Aspa que não fecha não leva o resto da linha.
+        assert_eq!(
+            mascarar("MYSQL_PWD=it's no servidor"),
+            "MYSQL_PWD=<segredo> no servidor"
+        );
     }
 
     #[test]

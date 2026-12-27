@@ -36,6 +36,7 @@ plano 49 (uma por fase entregue).
 - Máscara: `mysql -port 3306`, "token de atualização: 256 bits" e o `; ssh -p22` depois de um `mysql -pX`
   não são mais apagados; um JSON com `export MYSQL_PWD=x` continua válido; e `sshpass -p com mosh x` sai
   mascarado.
+- Máscara: em `MYSQL_PWD=a\ b` e `MYSQL_PWD=a'b c'`, o que vinha depois do espaço ficava à vista.
 - A trava do `SendMessage` vale também para o nome do agente, e não só para o id.
 - Reserva de worktree: caminho relativo no pedido também conta, e, sem caminho nenhum, vale a pasta atual.
 - Subagente parado aparece uma vez só na mesma mensagem, mesmo quando um fork falho é lido depois.

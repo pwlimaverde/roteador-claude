@@ -372,6 +372,51 @@ impl Abertas {
     }
 }
 
+/// Fim da palavra do shell que é o valor de uma atribuição (`X_PWD=a'b c'`, `X_PWD=a\ b`), com `de`
+/// logo depois do `=`. `None` quando a leitura não é segura: aspa que não fecha perto, na mesma
+/// linha ("PWD=it's"), ou chamada de função (`senha=ler("a b")`).
+pub(crate) fn fim_da_atribuicao(texto: &str, de: usize, abertas: &mut Abertas) -> Option<usize> {
+    /// Bytes lidos adiante: sem teto, cada atribuição releria a linha.
+    const TETO: usize = 512;
+    let b = texto.as_bytes();
+    abertas.avancar(b, de);
+    let mut trecho: Option<Aspa> = None;
+    let mut i = de;
+    while let Some(c) = texto.get(i..).and_then(|t| t.chars().next()) {
+        if i - de > TETO {
+            return None;
+        }
+        if c == '\n'
+            || (trecho.is_none() && (c.is_whitespace() || matches!(c, ';' | '&' | '|' | ')')))
+        {
+            break;
+        }
+        if trecho.is_none() && c == '(' {
+            return None;
+        }
+        if !matches!(c, '\\' | '"' | '\'') {
+            i += c.len_utf8();
+            continue;
+        }
+        let (aspa, fim) = Aspa::ler(b, i);
+        let Some(aspa) = aspa else {
+            // `\ ` é um espaço dentro da palavra.
+            i = fim + usize::from(b.get(fim) == Some(&b' '));
+            continue;
+        };
+        let de_fora = abertas.pilha.contains(&aspa) && encerra(texto, fim);
+        match trecho {
+            Some(t) if t == aspa => trecho = None,
+            Some(_) if de_fora => return None,
+            Some(_) => {}
+            None if de_fora => return Some(fim - aspa.tamanho()),
+            None => trecho = Some(aspa),
+        }
+        i = fim;
+    }
+    trecho.is_none().then_some(i)
+}
+
 /// Onde acaba o valor sem aspas em `de..ate`: antes da aspa que fecha o texto de fora, se logo depois
 /// dela o JSON continua ou a palavra termina (`{"c":"export X_PWD=x"}`). Sem ela, em `ate`.
 pub(crate) fn antes_da_aspa_de_fora(
