@@ -130,10 +130,33 @@ impl Abertas {
     }
 }
 
-/// O `'` de "don't" e "d'água", entre letras, não abre um texto.
+/// O `'` de "don't" e "d'água", entre letras, não abre um texto; nem a aspa solta no fim de uma
+/// palavra (`27" e`).
 fn apostrofo(b: &[u8], i: usize, fim: usize) -> bool {
     let letra = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || !c.is_ascii());
-    b.get(i) == Some(&b'\'') && letra(i.checked_sub(1).and_then(|a| b.get(a))) && letra(b.get(fim))
+    letra(i.checked_sub(1).and_then(|a| b.get(a)))
+        && (b.get(fim).is_none_or(u8::is_ascii_whitespace)
+            || (b.get(i) == Some(&b'\'') && letra(b.get(fim))))
+}
+
+/// Pula espaços e a continuação de linha entre a opção e o valor, também a escapada em JSON
+/// (`\\\n`). Sem a barra, a linha seguinte é outro comando ou prosa.
+fn pular_espacos(texto: &str) -> &str {
+    let espaco = |c: char| c.is_whitespace() && !matches!(c, '\n' | '\r');
+    let mut resto = texto.trim_start_matches(espaco);
+    loop {
+        let depois = resto.trim_start_matches('\\');
+        let quebra = depois.trim_start_matches(['\r', '\n']);
+        let quebra = if quebra.len() == depois.len() {
+            depois.strip_prefix('n').unwrap_or(depois)
+        } else {
+            quebra
+        };
+        if depois.len() == resto.len() || quebra.len() == depois.len() {
+            return resto;
+        }
+        resto = quebra.trim_start_matches(espaco);
+    }
 }
 
 /// Onde começa e termina o trecho a trocar, dado o casamento da opção.
@@ -205,8 +228,8 @@ fn valor_curl(
             inicio = fim;
         }
     }
-    let resto = texto.get(inicio..)?.trim_start();
-    let resto = resto.strip_prefix('=').unwrap_or(resto).trim_start();
+    let resto = pular_espacos(texto.get(inicio..)?);
+    let resto = resto.strip_prefix('=').map_or(resto, pular_espacos);
     inicio = texto.len() - resto.len();
     abertas.avancar(b, inicio);
     let fim = fim_do_valor(texto, inicio, &abertas.pilha, aspa);
@@ -218,11 +241,12 @@ fn valor_curl(
 }
 
 /// Depois da aspa em `i` vem algo que encerra um texto, e não a continuação da palavra?
+/// Conta o separador logo depois dela e a pontuação que termina a palavra (`". Depois`, `"**`).
 fn encerra(texto: &str, i: usize) -> bool {
-    texto
-        .get(i..)
-        .and_then(|t| t.chars().next())
-        .is_none_or(|c| c.is_whitespace() || r#",:;|&)]}"'`\"#.contains(c))
+    let separador = |t: &str| t.starts_with(|c| r#",:;|&<>)]}"'`\—–…"#.contains(c));
+    let resto = texto.get(i..).unwrap_or_default();
+    let depois = resto.trim_start_matches(['.', '!', '?', '…', '*', '_', '/', '—', '–']);
+    depois.chars().next().is_none_or(char::is_whitespace) || separador(depois) || separador(resto)
 }
 
 /// Fim do valor que começa em `inicio`, lido como o shell lê: até o espaço fora de aspas. A aspa
@@ -231,6 +255,8 @@ fn encerra(texto: &str, i: usize) -> bool {
 fn fim_do_valor(texto: &str, inicio: usize, abertas: &[Aspa], mut trecho: Option<Aspa>) -> usize {
     let b = texto.as_bytes();
     let mut no_argumento = trecho.is_some();
+    // Onde o texto de fora terminaria se o trecho aberto nunca fechar (`-phunter's"`).
+    let mut fora = None;
     let mut i = inicio;
     while let Some(c) = texto.get(i..).and_then(|t| t.chars().next()) {
         if c == '\n' || (trecho.is_none() && c.is_whitespace()) {
@@ -253,6 +279,14 @@ fn fim_do_valor(texto: &str, inicio: usize, abertas: &[Aspa], mut trecho: Option
                 }
                 no_argumento = false;
                 trecho = None;
+                fora = None;
+            }
+            // A aspa de fora, menos escapada, termina o texto inteiro mesmo com o trecho aberto.
+            Some(t) if aspa.nivel < t.nivel && abertas.contains(&aspa) => {
+                return fim - aspa.tamanho();
+            }
+            Some(_) if abertas.contains(&aspa) && encerra(texto, fim) => {
+                fora = fora.or(Some(fim - aspa.tamanho()));
             }
             Some(_) => {}
             None if abertas.contains(&aspa) && encerra(texto, fim) => {
@@ -262,7 +296,7 @@ fn fim_do_valor(texto: &str, inicio: usize, abertas: &[Aspa], mut trecho: Option
         }
         i = fim;
     }
-    i
+    fora.unwrap_or(i)
 }
 
 #[cfg(test)]
@@ -306,12 +340,30 @@ mod testes {
                 r#"{"cmd":"curl -u ana:hunter","user":"ana"}"#,
                 r#"{"cmd":"curl -u <segredo>","user":"ana"}"#,
             ),
+            (
+                r#"{"cmd":"Rode \"curl -u ana:hunter\". Depois reinicie","user":"ana"}"#,
+                r#"{"cmd":"Rode \"curl -u <segredo>\". Depois reinicie","user":"ana"}"#,
+            ),
             // Aspa solta na prosa não abre nem fecha o valor.
             (
                 "don't: curl -u 'ana:hunter' x",
                 "don't: curl -u <segredo> x",
             ),
             ("curl -u ana:hun'ter x' y", "curl -u <segredo> y"),
+            // Valor na linha seguinte.
+            ("curl -u \\\n  ana:hunter x", "curl -u \\\n  <segredo> x"),
+            (
+                r#"{"cmd":"curl -u \\\n  ana:hunter x"}"#,
+                r#"{"cmd":"curl -u \\\n  <segredo> x"}"#,
+            ),
+            (
+                "use curl -u\nhttps://exemplo.com/x e siga",
+                "use curl -u\nhttps://exemplo.com/x e siga",
+            ),
+            (
+                r#"tela de 27" e curl -u "ana:hunter" x"#,
+                r#"tela de 27" e curl -u <segredo> x"#,
+            ),
         ] {
             assert_eq!(mascarar_curl(texto), esperado);
         }
@@ -348,12 +400,57 @@ mod testes {
                 "sh -c \"mysql -phunter\"; ls",
                 "sh -c \"mysql -p<segredo>\"; ls",
             ),
+            // Comando citado na prosa: a frase continua, e o JSON também.
+            (
+                "Rode \"mysql -phunter\". Depois reinicie",
+                "Rode \"mysql -p<segredo>\". Depois reinicie",
+            ),
+            (
+                "\"mysql -phunter\"... falhou",
+                "\"mysql -p<segredo>\"... falhou",
+            ),
+            ("\"mysql -phunter\"? Sim", "\"mysql -p<segredo>\"? Sim"),
+            (
+                "**\"mysql -phunter\"** falhou",
+                "**\"mysql -p<segredo>\"** falhou",
+            ),
+            (
+                "**\"mysql -phunter\"**, falhou",
+                "**\"mysql -p<segredo>\"**, falhou",
+            ),
+            (
+                "\"mysql -phunter\"—falhou de novo",
+                "\"mysql -p<segredo>\"—falhou de novo",
+            ),
+            (
+                "sh -c 'mysql -phunter'>saida 2>&1",
+                "sh -c 'mysql -p<segredo>'>saida 2>&1",
+            ),
+            (
+                r#"{"cmd":"Rode \"mysql -phunter\". Depois reinicie","user":"ana"}"#,
+                r#"{"cmd":"Rode \"mysql -p<segredo>\". Depois reinicie","user":"ana"}"#,
+            ),
+            (
+                r#"{"cmd":"mysql -phunter's x","user":"ana"}"#,
+                r#"{"cmd":"mysql -p<segredo>","user":"ana"}"#,
+            ),
+            // Aspa que não fecha: o texto do JSON termina na aspa dele.
+            (
+                r#"{"cmd":"mysql -p\"hunter x","user":"ana"}"#,
+                r#"{"cmd":"mysql -p<segredo>","user":"ana"}"#,
+            ),
             // Aspas no meio da senha, com o que o shell só aceita entre elas.
             ("mysql -phun\"ter;,x y\" loja", "mysql -p<segredo> loja"),
             ("mysql -phun'ter' loja", "mysql -p<segredo> loja"),
             ("mysql -phun\\ ter loja", "mysql -p<segredo> loja"),
             ("don't: mysql -p'hunter' x", "don't: mysql -p<segredo> x"),
             ("don't: mysql -p'&hunter' x", "don't: mysql -p<segredo> x"),
+            // Aspa solta no fim de uma palavra não abre um texto.
+            (
+                r#"tela de 27" e mysql -p";hunter" h"#,
+                r#"tela de 27" e mysql -p<segredo> h"#,
+            ),
+            (r#"a" mysql -phun";ter" h"#, r#"a" mysql -p<segredo> h"#),
             ("mysql -pab -phunter x", "mysql -p<segredo> -p<segredo> x"),
             ("mysql \"-phun\"ter x", "mysql \"-p<segredo> x"),
         ] {
@@ -389,6 +486,9 @@ mod testes {
             assert!(!m.contains("hunter"), "{parte}");
             assert_eq!(m.matches(TROCA).count(), vezes * trocas, "{parte}");
         }
+        // Aspas que cruzam o fim do texto de fora: a leitura adiante não pode se repetir.
+        let (texto, _) = repetido("\"mysql ", "-p'a\", -p\\\"b\", ");
+        assert!(mascarar_mysql(&texto).contains(TROCA));
         let passou = inicio.elapsed();
         assert!(passou < Duration::from_secs(60), "{passou:?}");
     }
