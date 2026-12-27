@@ -14,6 +14,7 @@ catalogo_sessao/
 classificador.json
 retencao.json
 /.claude/roteador/relatorios/
+/.context/runtime/
 
 # Segredos e configuração local
 .env

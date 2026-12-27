@@ -107,6 +107,61 @@ fn tarefas_paradas_sao_abandonadas_e_as_finais_apagadas() {
     assert_eq!(c.estado("T-20260101-0001").as_deref(), Some("abandonada"));
 }
 
+/// A tarefa ligada à execução só pelo slug também fica; execução concluída não segura ninguém.
+#[test]
+fn execucao_segura_a_tarefa_pelo_slug_so_enquanto_pendente() {
+    let c = Cenario::novo();
+    c.tarefas(&[
+        ("T-20260101-0001", "em_andamento", VELHA),
+        ("T-20260101-0002", "em_andamento", VELHA),
+        ("T-20260101-0003", "concluida", VELHA),
+    ]);
+    let exec = c.0.estado().join("execucao");
+    fs::create_dir_all(&exec).unwrap();
+    for (id, slug, situacao) in [
+        ("T-20260101-0001", "a", "em_andamento"),
+        ("T-20260101-0002", "b", "concluido"),
+        ("T-20260101-0003", "c", "aguardando_dono"),
+    ] {
+        let arq = c.0.estado().join(format!("tarefas/{id}.json"));
+        let mut t: Value = serde_json::from_str(&fs::read_to_string(&arq).unwrap()).unwrap();
+        t["execucao_slug"] = json!(slug);
+        fs::write(arq, t.to_string()).unwrap();
+        let e = json!({"slug": slug, "situacao": situacao});
+        fs::write(exec.join(format!("{slug}.json")), e.to_string()).unwrap();
+    }
+    c.limpar();
+    let estados = ["1", "2", "3"].map(|n| c.estado(&format!("T-20260101-000{n}")));
+    let estados = estados.each_ref().map(|e| e.as_deref());
+    assert_eq!(
+        estados,
+        [Some("em_andamento"), Some("abandonada"), Some("concluida")]
+    );
+}
+
+/// Os prazos vêm da configuração, e um valor sem sentido desliga: na dúvida, nada muda.
+#[test]
+fn prazos_da_configuracao_valem_e_valor_invalido_desliga() {
+    let c = Cenario::novo();
+    let (d2, d4) = (ha(2), ha(4));
+    c.tarefas(&[
+        ("T-20260101-0001", "em_andamento", &d4),
+        ("T-20260101-0002", "em_andamento", &d2),
+        ("T-20260101-0003", "concluida", &d4),
+        ("T-20260101-0004", "concluida", VELHA),
+    ]);
+    c.0.config(|v| v["retencao"] = json!({"tarefa_parada_dias": 3, "tarefa_final_dias": "x"}));
+    c.limpar();
+    assert_eq!(c.estado("T-20260101-0001").as_deref(), Some("abandonada"));
+    assert_eq!(c.estado("T-20260101-0002").as_deref(), Some("em_andamento"));
+    assert_eq!(c.estado("T-20260101-0004").as_deref(), Some("concluida"));
+    c.0.config(|v| v["retencao"] = json!({"tarefa_parada_dias": -1, "tarefa_final_dias": 3}));
+    c.limpar();
+    assert_eq!(c.estado("T-20260101-0002").as_deref(), Some("em_andamento"));
+    assert_eq!(c.estado("T-20260101-0003"), None);
+    assert_eq!(c.estado("T-20260101-0004"), None);
+}
+
 #[test]
 fn arquivos_velhos_saem_e_os_relatorios_ficam() {
     let c = Cenario::novo();
