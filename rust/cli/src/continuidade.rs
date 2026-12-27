@@ -1422,6 +1422,7 @@ impl<'a> Continuidade<'a> {
             for chave in [
                 "pedido",
                 "pedido_em",
+                "mensagem_em",
                 "primeira_deteccao",
                 "ultimo_reset",
                 "tentativas",
@@ -1497,6 +1498,8 @@ impl<'a> Continuidade<'a> {
                     if let Some(c) = s.get_mut("cota").and_then(Value::as_object_mut) {
                         c.insert("pausar".into(), json!(false));
                     }
+                    // De qualquer tamanho: um ponto salvo antes dela não a contém.
+                    s.insert("mensagem_em".into(), agora_iso());
                     // "ok", "continue", "sim": não apagam o pedido que descreve a tarefa.
                     if tamanho(strip(prompt)) >= 20
                         || !verdadeiro(s.get("pedido").unwrap_or(&Value::Null))

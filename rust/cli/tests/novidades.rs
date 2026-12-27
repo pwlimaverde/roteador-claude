@@ -318,6 +318,67 @@ fn ponto_anterior_ao_aviso_ou_janela_ja_reaberta_nao_pausam() {
     assert_eq!(sessao(&p)["situacao"], "concluida");
 }
 
+/// A retomada limpa compara o ponto salvo com a última mensagem, também a que não vira pedido.
+#[test]
+fn mensagem_curta_marca_a_hora_e_mantem_o_pedido() {
+    let p = Projeto::novo();
+    iniciar(&p);
+    let pedido = sessao(&p)["pedido"].clone();
+    mudar_continuidade(&p, "estado.json", |v| {
+        v["sessoes"]["s1"]["mensagem_em"] = json!(escrever_iso(agora() - 600));
+        v["sessoes"]["s1"]["pedido_em"] = json!(escrever_iso(agora() - 600));
+    });
+    let antes = sessao(&p);
+    p.mensagem("nao mexa no banco");
+    let depois = sessao(&p);
+    assert_eq!(depois["pedido"], pedido);
+    assert_eq!(depois["pedido_em"], antes["pedido_em"]);
+    assert_ne!(depois["mensagem_em"], antes["mensagem_em"]);
+}
+
+/// Da mensagem ao verificador: a instrução dada depois do ponto só existe na conversa antiga.
+#[test]
+fn mensagem_curta_depois_do_ponto_impede_a_conversa_limpa() {
+    for (mensagem, decisao) in [
+        (None, "retomar (conversa limpa)"),
+        (Some("nao mexa no banco"), "retomar (no lugar)"),
+    ] {
+        let p = Projeto::novo();
+        fs::create_dir_all(p.base().join("continuidade")).unwrap();
+        fs::write(
+            p.base().join("continuidade/config.json"),
+            r#"{"retomada_limpa_min": 0}"#,
+        )
+        .unwrap();
+        iniciar(&p);
+        let conversa = transcricao(&p, 200_000, None);
+        cota(&p, 92.0, agora() + 3600);
+        assert!(p.mensagem("continua").contains("[cota]"));
+        // As datas têm precisão de segundos.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        salvar_ponto(&p);
+        let tarefa = p.tarefa();
+        p.evento("Stop", json!({"transcript_path": conversa}));
+        assert_eq!(sessao(&p)["situacao"], "limite");
+        if let Some(m) = mensagem {
+            p.responder(respostas(json!({"choice": tarefa, "confidence": 0.95})));
+            p.mensagem(m);
+        }
+        p.evento(
+            "StopFailure",
+            json!({"transcript_path": conversa, "error": "rate_limit"}),
+        );
+        // Mesma tarefa: o que muda a decisão é só a mensagem.
+        assert_eq!(sessao(&p)["limite"]["tarefa_id"], tarefa);
+        mudar_continuidade(&p, "estado.json", |v| {
+            v["sessoes"]["s1"]["proxima_verificacao"] = json!(escrever_iso(agora() - 60));
+        });
+        let (codigo, saida, erro) = p.rodar(&["verificar", "--seco"], "");
+        assert_eq!(codigo, 0, "{erro}");
+        assert!(saida.contains(decisao), "{mensagem:?}: {saida}{erro}");
+    }
+}
+
 #[test]
 fn mapa_lista_declaracoes_com_as_linhas() {
     let p = Projeto::novo();

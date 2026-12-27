@@ -18,7 +18,8 @@ plano 49 (uma por fase entregue).
 - Pausa pela cota: a 90% da janela de 5 horas ou de 7 dias, a sessão é avisada para salvar o ponto e
   parar; o verificador a retoma após a reabertura (`pausa_cota_pct`). Depende da linha de status.
 - Retomada em conversa limpa: pausa longa em conversa grande recomeça pelo ponto salvo, sem reler o
-  histórico (`retomada_limpa`). O ponto precisa ser de no máximo 10 minutos antes do limite.
+  histórico (`retomada_limpa`). O ponto precisa ser posterior à última mensagem do usuário
+  e de no máximo 10 minutos antes do limite.
 - Sugestão de sessão nova quando o assunto muda em conversa grande, uma vez por sessão
   (`economia.sessao_nova_acima_de`).
 - No modo `on`: limites para subagentes e saída de comandos, conferência do pedido, modelo fixado e

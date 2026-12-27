@@ -149,7 +149,7 @@ Ficam em `~/.claude/roteador-continuidade/config.json`:
 | Chave | Padrão | Efeito |
 |---|---|---|
 | `pausa_cota_pct` | 90 | Uso da janela (5 horas ou 7 dias) em que a sessão é avisada para salvar o ponto e parar; 0 desliga |
-| `retomada_limpa` | `true` | Retoma pelo ponto salvo, em conversa nova, quando a antiga é grande, a pausa foi longa e o ponto é de no máximo 10 minutos antes do limite |
+| `retomada_limpa` | `true` | Retoma pelo ponto salvo, em conversa nova, quando a antiga é grande, a pausa foi longa e o ponto é posterior à sua última mensagem e de no máximo 10 minutos antes do limite |
 | `retomada_limpa_min` | 60 | Pausa mínima, em minutos |
 | `retomada_limpa_tokens` | 150000 | Tamanho mínimo da conversa |
 

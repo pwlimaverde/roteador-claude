@@ -1078,6 +1078,9 @@ impl<'a> Verificador<'a> {
         }
         // Deste pedido e do momento da parada: o trabalho posterior ao ponto não estaria nele.
         let desde = de_iso(s.get("pedido_em")?)?.max(parou - PONTO_ANTES_DO_LIMITE_S);
+        // E posterior à última mensagem, mesmo curta ("não mexa no banco"): ela pode mudar o pedido.
+        // Sem esse horário (estado de versão anterior), não há como saber: reabre a conversa.
+        let desde = desde.max(de_iso(s.get("mensagem_em")?)? + 1);
         let ponto = relatorio::ponto_salvo(self.c, tid, desde)?;
         Some(fatiar(&ponto.corpo, LIMITE_RELATORIO).to_string())
     }
@@ -2160,6 +2163,7 @@ mod testes {
         tokens: u64,
         subagente: &'static str,
         pedido: i64,
+        mensagem: Option<i64>,
         ponto: i64,
         limite: i64,
         origem: Option<&'static str>,
@@ -2172,6 +2176,7 @@ mod testes {
             tokens: 200_000,
             subagente: "completed",
             pedido: 9000,
+            mensagem: Some(8900),
             ponto: 7300,
             limite: 7200,
             origem: None,
@@ -2216,6 +2221,9 @@ mod testes {
         let mut s = sessao_limite(&c, 1);
         s["transcript"] = json!(conversa.to_string_lossy());
         s["pedido_em"] = json!(escrever_iso(agora() - p.pedido));
+        if let Some(m) = p.mensagem {
+            s["mensagem_em"] = json!(escrever_iso(agora() - m));
+        }
         s["limite"]["detectado_em"] = json!(escrever_iso(agora() - p.limite));
         s["limite"]["tarefa_id"] = json!(tid);
         if let Some(o) = p.origem {
@@ -2295,6 +2303,22 @@ mod testes {
                 "outro-pedido",
                 Pausa {
                     pedido: 7250,
+                    ..pausa()
+                },
+            ),
+            // Mensagem curta depois do ponto: não vira pedido, mas o ponto não a contém.
+            (
+                "mensagem-depois-do-ponto",
+                Pausa {
+                    mensagem: Some(7250),
+                    ..pausa()
+                },
+            ),
+            // Estado gravado por versão anterior, sem o horário da última mensagem.
+            (
+                "sem-hora-da-mensagem",
+                Pausa {
+                    mensagem: None,
                     ..pausa()
                 },
             ),
