@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "roteador"
-version = "0.8.1"
+version = "0.10.0"
 dependencies = [
  "clap",
  "flate2",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "roteador-ferramentas"
-version = "0.8.1"
+version = "0.10.0"
 dependencies = [
  "clap",
  "jiff",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "roteador-nucleo"
-version = "0.8.1"
+version = "0.10.0"
 dependencies = [
  "regex",
  "serde",

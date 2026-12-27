@@ -1,6 +1,6 @@
 //! Regras de segredo, aplicadas em ordem.
 
-use crate::comandos::{mascarar_curl, mascarar_mysql};
+use crate::comandos::{mascarar_curl, mascarar_mysql, mascarar_redis, mascarar_sshpass};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -44,8 +44,9 @@ const REGRAS: [Regra; 16] = [
         |t| t.contains("://"),
     ),
     (
-        // Depois de `npm_`, só letras e números: `npm_config_registry` é nome de variável.
-        r"\b(?:(?:sk-|sk_live_|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|glpat-|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{10,}|npm_[A-Za-z0-9]{10,})",
+        // Depois de `npm_`, só letras e números: `npm_config_registry` é nome de variável. Curto,
+        // precisa de um dígito ou maiúscula.
+        r"\b(?:(?:sk-|sk_live_|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|glpat-|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{10,}|npm_[A-Za-z0-9]{10,}|npm_[a-z]*[A-Z0-9][A-Za-z0-9]*)",
         "<token>",
         |t| {
             [
@@ -67,9 +68,10 @@ const REGRAS: [Regra; 16] = [
             .any(|p| t.contains(p))
         },
     ),
-    // JWT: `eyJ` é `{"` em base64. As partes podem ter menos de 40 caracteres.
+    // JWT: `eyJ` é `{"` em base64. As partes podem ter menos de 40 caracteres;
+    // `e30` é o corpo vazio (`{}`).
     (
-        r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?",
+        r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{3,}(?:\.[A-Za-z0-9_-]*)?",
         "<token>",
         |t| t.contains("eyJ"),
     ),
@@ -100,10 +102,11 @@ const REGRAS: [Regra; 16] = [
         "${1}=<segredo>",
         |t| t.contains([':', '=']) && tem_nome_secreto(t),
     ),
-    // "senha do admin: X", na mesma linha. O valor pode ser qualquer palavra; `//` é de URL.
+    // "senha do admin: X" e "senha admin: X", na mesma linha. O valor pode ser qualquer palavra
+    // (veja `PROSA`); `//` é de URL.
     (
         concat!(
-            r"(?i)\b((?i-u:senha|password|passwd|passphrase|token|secret|segredo)\s+(?i-u:d[eao]s?|n[ao]s?|em|para|of|for|on|from|to)(?:\s+[\w.@/-]+){1,4}[ \t]*[:=][ \t]*)(?:",
+            r"(?i)\b((?i-u:senha|password|passwd|passphrase|token|secret|segredo)(?:\s+(?i-u:d[eao]s?|n[ao]s?|em|para|of|for|on|from|to)(?:\s+[\w.@/-]+){1,4}|(?:[ \t]+[^\W\d][\w.@/-]*){1,2})[ \t]*[:=][ \t]*)(?:",
             entre_aspas!(),
             r#"|(?P<valor>[^\s"'/]\S*)|/[^\s/]\S*)"#
         ),
@@ -153,17 +156,30 @@ const REGRAS: [Regra; 16] = [
 /// Regras de `REGRAS` aplicadas antes das senhas de linha de comando: chave PEM, URLs e tokens.
 const ANTES_DOS_COMANDOS: usize = 5;
 
-/// Palavra de prosa depois de "senha do login:" não é senha ("o botão não funciona").
-const PROSA: [&str; 23] = [
+/// Palavras que, depois de "senha do login:" e seguidas de mais texto, começam uma frase ("o botão
+/// não funciona", "precisa ser trocada"). Fora da lista, a palavra é tratada como senha.
+const PROSA: [&str; 77] = [
     "o", "a", "os", "as", "um", "uma", "e", "é", "eu", "ele", "ela", "isso", "não", "nao", "no",
-    "na", "ao", "de", "se", "que", "está", "the", "not",
+    "na", "ao", "de", "se", "que", "está", "the", "not", "precisa", "precisam", "deve", "devem",
+    "deveria", "pode", "podem", "foi", "era", "será", "sera", "vai", "tem", "fica", "ficou",
+    "esta", "estava", "estão", "já", "ja", "ainda", "só", "nunca", "sempre", "sem", "com", "para",
+    "por", "quando", "como", "onde", "qual", "use", "usar", "usa", "veja", "ver", "trocar",
+    "troque", "expira", "expirou", "falta", "it", "is", "must", "should", "needs", "can", "will",
+    "was", "has", "see", "when", "if",
 ];
 
 fn aplicar(re: &Regex, texto: &str, troca: &str) -> String {
     re.replace_all(texto, |c: &Captures| {
         let prosa = c.name("valor").is_some_and(|v| {
             let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
+            // Sozinha, a palavra pode ser a senha.
             PROSA.contains(&palavra.to_lowercase().as_str())
+                && texto
+                    .get(v.end()..)
+                    .unwrap_or_default()
+                    .chars()
+                    .take_while(|c| *c != '\n')
+                    .any(char::is_alphabetic)
         });
         let mut saida = String::new();
         if prosa {
@@ -291,6 +307,12 @@ fn aplicar_regras(texto: &str, filtrar: bool) -> String {
             if !filtrar || contem(&saida, &["mysql", "mariadb"]) {
                 saida = mascarar_mysql(&saida);
             }
+            if !filtrar || contem(&saida, &["sshpass"]) {
+                saida = mascarar_sshpass(&saida);
+            }
+            if !filtrar || contem(&saida, &["redis-cli"]) {
+                saida = mascarar_redis(&saida);
+            }
         }
         if filtrar && !pode_casar(&saida) {
             continue;
@@ -335,7 +357,7 @@ mod testes {
     }
 
     /// (texto, segredo fictício que não pode sobrar).
-    const FORMATOS: [(&str, &str); 66] = [
+    const FORMATOS: [(&str, &str); 78] = [
         ("Authorization: Basic dXNlcjpwYXNz", "dXNl"),
         (r#"{"Authorization": "Basic YTpi"}"#, "YTpi"),
         ("curl -H 'authorization: Bearer abc123' x", "abc123"),
@@ -402,9 +424,21 @@ mod testes {
         (r#"{"cmd":"mysql -phunter","user":"ana"}"#, "hunter"),
         ("curl \"-uana:hunter\" x", "hunter"),
         ("curl \"-u\" \"ana:hunter\" x", "hunter"),
+        ("senha admin: hunter", "hunter"),
+        ("senha admin: Hunter88 no painel", "Hunter88"),
+        ("password root = hunter", "hunter"),
+        ("senha do admin: precisa", "precisa"),
+        ("sshpass -p hunter ssh root@x", "hunter"),
+        ("sshpass -phunter ssh root@x", "hunter"),
+        ("sshpass -v -p 'duas palavras' ssh x", "palavras"),
+        ("/usr/bin/sshpass \"-p\" \"hunter\" ssh x", "hunter"),
+        ("redis-cli -h x -a hunter ping", "hunter"),
+        ("npm_abc123", "abc123"),
+        ("eyJhbGciOiJub25lIn0.e30.abcdefgh12", "abcdefgh12"),
+        ("eyJhbGciOiJub25lIn0.e30.", "e30"),
     ];
 
-    const INTACTOS: [&str; 28] = [
+    const INTACTOS: [&str; 38] = [
         "trocar a senha do usuário",
         "a senha é obrigatória",
         "a senha é obrigatória, e o token é opcional.",
@@ -433,6 +467,16 @@ mod testes {
         "a senha do usuário no login: a tela trava",
         "OLDPWD=/tmp e PWD=/root",
         "mysql loja -e \"select 1\" \"-p\"",
+        "a senha do admin: precisa ser trocada",
+        "o token do usuário no endpoint: deveria expirar em 5 minutos",
+        "o secret do GitHub: use o environment prod",
+        "trocar a senha admin: o botão sumiu",
+        "senha\nusuario: ana",
+        "o token expira 10:30",
+        "npm_lifecycle_event e npm_package_version",
+        "sshpass -e ssh -p 2222 x",
+        "sshpass -f arq ssh -p 2222 x",
+        "redis-cli -h x ping",
     ];
 
     #[test]

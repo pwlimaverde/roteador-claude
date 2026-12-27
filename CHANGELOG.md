@@ -5,15 +5,6 @@ plano 49 (uma por fase entregue).
 
 ## [Não lançado]
 
-### Acrescentado
-- `roteador subagentes [--sessao <id>]`: mostra tarefa, situação, último passo e próximo passo de cada
-  subagente das sessões abertas, inclusive os de uma retomada em fork.
-- Andamento periódico: enquanto houver subagente trabalhando, a sessão principal recebe um resumo a
-  cada `andamento_min` (30 min por padrão; `0` desliga). O timer confere a cada 15 min.
-- Um agente por worktree: `Agent` e `SendMessage` são recusados quando outro agente já trabalha no
-  worktree. Basta o pedido citar o caminho; se ele não altera nada ali, a linha
-  `somente leitura: <caminho>` libera. A retomada em fork também espera.
-
 ### Alterado
 - Modo `on`: a sessão principal deixa de ser só coordenadora. Ela responde, confere e faz o que cabe em
   cerca de 10 chamadas de ferramenta, e delega o trabalho grande ou isolável no modelo indicado. O
@@ -32,19 +23,10 @@ plano 49 (uma por fase entregue).
 - `/roteador:roteador on` não grava mais o limite de compactação por cima de um limite geral
   (`autoCompactWindow` no topo do `settings.json`) ou de outra forma do nome do modelo (`[1m]`, data,
   apelido). `/roteador:roteador compactar <n>` continua gravando.
-- Subagente parado por limite, ou que some sem entregar, volta à sessão principal com o estado
-  parcial. Quando o limite reabre, ela recebe o recado para continuá-lo com SendMessage.
-- Com a sessão original aberta, a retomada a acorda para continuar com os próprios subagentes. O fork
-  só sai se ela não responder em 10 min, e o início dele é avisado na hora.
-- O turno do aviso de início não encerra mais a retomada em fork: quem a conclui é o trabalhador dela.
-- Sessão que morre ao continuar o pedido volta a ser retomada: a fala dela sobre um recado do roteador
-  não conta mais como "alguém já continuou".
-- Com a retomada em fork no ar, a sessão original não recebe ordem de retomar o mesmo subagente, e o
-  `SendMessage` para ele é recusado.
-- Recados respeitam `max_despertares_hora`, junto com os relatórios, e são conferidos na entrega.
-- O relatório da retomada não fica mais parado enquanto a sessão tem subagente em segundo plano.
 
-## [0.10.0] — não publicada
+## [0.10.0] — 2026-12-27
+
+Inclui tudo o que está em 0.9.0, abaixo, que não teve release própria.
 
 ### Acrescentado
 - `roteador mapa <arquivo>`: declarações de um arquivo Rust, Python, Dart, TypeScript ou JavaScript, com
@@ -65,8 +47,41 @@ plano 49 (uma por fase entregue).
   (`economia.sessao_nova_acima_de`).
 - No modo `on`: limites para subagentes e saída de comandos, conferência do pedido, modelo fixado e
   contagem de chamadas no despacho.
+- `roteador subagentes [--sessao <id>]`: mostra tarefa, situação, último passo e próximo passo de cada
+  subagente das sessões abertas, inclusive os de uma retomada em fork.
+- Andamento periódico: enquanto houver subagente trabalhando, a sessão principal recebe um resumo a
+  cada `andamento_min` (30 min por padrão; `0` desliga). O timer confere a cada 15 min.
+- Um agente por worktree: `Agent` e `SendMessage` são recusados quando outro agente já trabalha no
+  worktree. Basta o pedido citar o caminho; se ele não altera nada ali, a linha
+  `somente leitura: <caminho>` libera. A retomada em fork também espera.
 
-## [0.9.0] — não publicada
+### Corrigido
+- Subagente parado por limite, ou que some sem entregar, volta à sessão principal com o estado
+  parcial. Quando o limite reabre, ela recebe o recado para continuá-lo com SendMessage.
+- Com a sessão original aberta, a retomada a acorda para continuar com os próprios subagentes. O fork
+  só sai se ela não responder em 10 min, e o início dele é avisado na hora.
+- O turno do aviso de início não encerra mais a retomada em fork: quem a conclui é o trabalhador dela.
+- Sessão que morre ao continuar o pedido volta a ser retomada: a fala dela sobre um recado do roteador
+  não conta mais como "alguém já continuou".
+- Com a retomada em fork no ar, a sessão original não recebe ordem de retomar o mesmo subagente, e o
+  `SendMessage` para ele é recusado.
+- Retomada em fork que falha, ou morre, sem deixar relatório: a sessão original recebe o aviso com os
+  subagentes a retomar, mesmo que já tenha lido o de início. O de início vencido não sai mais.
+- Recados respeitam `max_despertares_hora`, junto com os relatórios, e são conferidos na entrega.
+- O relatório da retomada não fica mais parado enquanto a sessão tem subagente em segundo plano.
+- Continuação parada num pedido de permissão não gera mais um fork.
+- `estado.json` da continuidade ilegível é copiado para `estado.ilegivel-<hora>-<pid>.json` antes de ser
+  regravado, com registro no log.
+- A máscara cobre `senha admin: X`, `sshpass -p X`, `redis-cli -a X`, tokens `npm_` curtos e JWT de corpo
+  vazio, e mantém frases como "a senha do admin: precisa ser trocada" e "use sshpass -p para passar a senha".
+
+### Limites conhecidos da máscara
+- Senha sem aspas dentro de um texto JSON cru (`{"cmd":"password=X"}`) é coberta, mas a troca pode levar
+  junto a aspa e a vírgula seguintes. Os JSON do próprio roteador são mascarados campo a campo.
+- `a senha é \"X\"`, com aspas escapadas em JSON cru, continua à vista, como na 0.8.1.
+- Senha em JSON dentro de `cat <<"EOF"` pode continuar à vista, e `mysql -port 3306` é lido como `-p` com senha.
+
+## [0.9.0] — sem release própria, publicada na 0.10.0
 
 ### Acrescentado
 - `roteador atualizar`: atualização automática, uma vez por dia. Procura a release nova, confere a
@@ -82,8 +97,8 @@ plano 49 (uma por fase entregue).
 - A máscara de segredos cobre `senha do admin: X`, `curl -u usuario:X` (e o proxy, inclusive
   repetidos ou com a opção entre aspas), `mysql -pX` (também `"-pX"`), `MYSQL_PWD=X` e demais nomes
   terminados em `_pwd`, chaves terminadas em `_id` (`api_secret_id`), tokens `npm_…` e JWT de partes
-  curtas. Um JSON com segredos em texto continua válido depois de mascarado, e "senha do login: o
-  botão" fica intacto.
+  curtas. Um JSON com `curl` ou `mysql` em texto continua válido depois de mascarado, e "senha do
+  login: o botão" fica intacto.
 - A atualização não executa o `claude_bin` da configuração do projeto: usa o `claude` do PATH ou de
   `~/.local/bin`, ou o `ROTEADOR_CONTINUIDADE_CLAUDE` do `.env` do usuário.
 - `estado.json` do canal ilegível é copiado e avisado, e a versão que saiu com `--voltar` continua

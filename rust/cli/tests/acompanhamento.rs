@@ -829,3 +829,244 @@ fn aviso_de_esperar_tira_a_linha_geral_de_continuacao() {
         assert!(texto.contains(linha), "{no_inicio}: {texto}");
     }
 }
+
+/// O recado na fila manda retomar o subagente; se o fork começa antes da entrega, ele não sai.
+#[test]
+fn recado_na_fila_cai_quando_o_fork_assume() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    c.verificar();
+    assert!(c.estado()["recados"].to_string().contains(AGENTE));
+    em_retomada(&c, std::process::id());
+    let mut v = c.estado();
+    v["recados"].as_array_mut().unwrap().push(json!({
+        "em": iso(agora()), "destino": "s1", "assunto": "inicio", "texto": "Início: x",
+        "pasta": c.p.raiz(), "entregue_em": null}));
+    fs::write(c.p.base().join("continuidade/estado.json"), v.to_string()).unwrap();
+    c.verificar();
+    let texto = c.acordar();
+    assert!(texto.contains("não retome aqui"), "{texto}");
+    assert!(!texto.contains("SendMessage"), "{texto}");
+}
+
+/// `Agent` e `SendMessage`, em qualquer ordem, não chamam dois agentes para o mesmo worktree.
+#[test]
+fn mensagem_e_lancamento_dividem_a_mesma_reserva() {
+    let entrega = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {}}]}});
+    let c = Cena::nova();
+    let pedido = format!("Trabalhe em {}.", c.worktree().display());
+    c.subagente("fez", &[c.editando(), entrega.clone()], 100);
+    c.subagente("outro", &[c.editando(), entrega.clone()], 100);
+    assert_eq!(c.lancar_como("toolu_1", &pedido), "");
+    assert!(c.mandar("fez").contains("acabou de ser chamado"));
+
+    let c = Cena::nova();
+    let pedido = format!("Trabalhe em {}.", c.worktree().display());
+    c.subagente("fez", &[c.editando(), entrega.clone()], 100);
+    c.subagente("outro", &[c.editando(), entrega.clone()], 100);
+    assert_eq!(c.mandar("fez"), "");
+    assert_eq!(c.mandar("fez"), "", "a reserva é dele mesmo");
+    assert!(c.mandar("outro").contains("deny"));
+    assert!(c.lancar(&pedido).contains("deny"));
+    // Ele respondeu e terminou: o worktree fica livre antes do prazo da reserva.
+    let arq = c.p.base().join("continuidade/estado.json");
+    let mut v = c.estado();
+    v["reservas_worktree"][0]["em"] = json!(iso(agora() - 30));
+    fs::write(arq, v.to_string()).unwrap();
+    c.subagente("fez", &[c.editando(), entrega], 5);
+    assert_eq!(c.lancar(&pedido), "");
+}
+
+/// Um estado truncado tem as outras sessões: a cópia fica, e o log diz onde.
+#[test]
+fn estado_ilegivel_e_copiado_antes_de_regravar() {
+    let c = Cena::nova();
+    let pasta = c.p.base().join("continuidade");
+    let copias = || {
+        fs::read_dir(&pasta)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().contains("estado.ilegivel-"))
+            .collect::<Vec<_>>()
+    };
+    c.evento("Stop", json!({}));
+    assert!(copias().is_empty());
+    let truncado = br#"{"versao": 1, "sessoes": {"outra": {"pedido": "\xff"#;
+    fs::write(pasta.join("estado.json"), truncado).unwrap();
+    c.p.rodar(&["verificar", "--seco"], "");
+    assert!(copias().is_empty(), "só quem grava precisa da cópia");
+    c.evento("Stop", json!({}));
+    c.evento("Stop", json!({}));
+    let lista = copias();
+    assert_eq!(lista.len(), 1, "uma cópia por estrago");
+    assert_eq!(fs::read(&lista[0]).unwrap(), truncado);
+    assert!(c.estado()["sessoes"]["s1"].is_object());
+    let log = fs::read_to_string(pasta.join("log.jsonl")).unwrap();
+    let nome = lista[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        log.contains("estado_ilegivel") && log.contains(&nome),
+        "{log}"
+    );
+}
+
+/// Parada num pedido de permissão, a sessão está `waiting`: a continuação não se perdeu.
+#[test]
+fn continuacao_esperando_permissao_nao_gera_fork() {
+    for (status, retoma) in [("waiting", false), ("busy", false), ("idle", true)] {
+        let c = Cena::nova();
+        c.evento("StopFailure", json!({"error": "rate_limit"}));
+        c.mudar(|s| s["proxima_verificacao"] = json!(iso(agora() - 60)));
+        c.verificar();
+        assert!(!c.acordar().is_empty());
+        c.mudar(|s| s["continuacao_em"] = json!(iso(agora() - 660)));
+        let registro = c.p.base().join("usuario/sessions/1.json");
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&registro).unwrap()).unwrap();
+        v["status"] = json!(status);
+        fs::write(&registro, v.to_string()).unwrap();
+        let saida = c.verificar();
+        assert_eq!(
+            saida.contains("retomar (fork)"),
+            retoma,
+            "{status}: {saida}"
+        );
+    }
+}
+
+/// Cena pronta para a verificação iniciar o fork, com um subagente parado, e o `claude` dado por `script`.
+#[cfg(unix)]
+fn cena_do_fork(script: &str) -> Cena {
+    use std::os::unix::fs::PermissionsExt;
+    let c = Cena::nova();
+    let bin = c.p.base().join("claude-falso");
+    fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        c.p.base().join("continuidade/config.json"),
+        json!({"claude_bin": bin, "retomada_destacada": false}).to_string(),
+    )
+    .unwrap();
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    c.evento("StopFailure", json!({"error": "rate_limit"}));
+    c.mudar(|s| {
+        s["proxima_verificacao"] = json!(iso(agora() - 60));
+        s["limite"]["chamada_em"] = json!(iso(agora() - 900));
+    });
+    c
+}
+
+/// O fork falhou: a original recebe a falha e o subagente a retomar, e não o início vencido.
+#[cfg(unix)]
+#[test]
+fn fork_que_falha_devolve_o_subagente_a_original() {
+    let c = cena_do_fork("exit 1");
+    assert!(c.verificar().contains("retomar (fork)"));
+    let texto = c.acordar();
+    assert!(texto.contains("sem deixar relatório (código 1)"), "{texto}");
+    assert!(
+        texto.contains(&format!(
+            "PODE RETOMAR agora com SendMessage para `{AGENTE}`"
+        )),
+        "{texto}"
+    );
+    assert!(!texto.contains("Início:"), "{texto}");
+    assert!(!texto.contains("confira o relatório dela"), "{texto}");
+    assert_eq!(c.mandar(AGENTE), "");
+    // Uma vez só.
+    c.verificar();
+    assert_eq!(c.acordar(), "");
+}
+
+/// A original leu o aviso de início com o fork no ar; a falha posterior chega num recado novo.
+#[cfg(unix)]
+#[test]
+fn falha_do_fork_chega_a_quem_ja_leu_o_inicio() {
+    let c = cena_do_fork("while [ ! -e \"$0.fim\" ]; do sleep 0.1; done; exit 1");
+    std::thread::scope(|t| {
+        let verificacao = t.spawn(|| c.verificar());
+        let sinal = c.p.base().join("continuidade/sinais/s1");
+        let prazo = SystemTime::now() + Duration::from_secs(20);
+        while !sinal.is_file() && SystemTime::now() < prazo {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let texto = c.acordar();
+        // Solta o fork antes de conferir: uma falha aqui não pode deixar o processo preso.
+        fs::write(c.p.base().join("claude-falso.fim"), "").unwrap();
+        verificacao.join().unwrap();
+        assert!(
+            texto.contains("Início:") && texto.contains("não retome aqui"),
+            "{texto}"
+        );
+    });
+    let texto = c.acordar();
+    assert!(
+        texto.contains("sem deixar relatório") && texto.contains("PODE RETOMAR"),
+        "{texto}"
+    );
+}
+
+/// O trabalhador morreu sem registrar nada, depois de uma mensagem do dono mudar a situação.
+#[test]
+fn trabalhador_morto_sem_relatorio_e_avisado() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    em_retomada(&c, pid_morto());
+    c.mudar(|s| {
+        s["situacao"] = json!("em_andamento");
+        s["retomada_relatorio"] = json!(false);
+    });
+    c.verificar();
+    let texto = c.acordar();
+    assert!(texto.contains("o processo dela morreu"), "{texto}");
+    assert!(texto.contains("PODE RETOMAR"), "{texto}");
+}
+
+/// O fork parou no limite e vai tentar de novo: o trabalho ainda é dele.
+#[test]
+fn fork_a_espera_de_nova_tentativa_segue_com_o_trabalho() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    em_retomada(&c, pid_morto());
+    c.mudar(|s| {
+        s["situacao"] = json!("continuada");
+        s["retomada_relatorio"] = json!(false);
+    });
+    let mut v = c.estado();
+    v["sessoes"]["f1"] = json!({"origem": "s1", "situacao": "limite",
+        "proxima_verificacao": iso(agora() + 3600)});
+    let arq = c.p.base().join("continuidade/estado.json");
+    fs::write(&arq, v.to_string()).unwrap();
+    c.verificar();
+    assert_eq!(c.acordar(), "");
+    assert!(c.mandar(AGENTE).contains("retomada automática"));
+    // Desistiu: volta para a original.
+    v = c.estado();
+    v["sessoes"]["f1"]["situacao"] = json!("abandonada");
+    fs::write(&arq, v.to_string()).unwrap();
+    c.verificar();
+    assert!(c.acordar().contains("PODE RETOMAR"));
+}
+
+/// Com o relatório entregue, a original confere o que o fork fez antes de retomar.
+#[cfg(unix)]
+#[test]
+fn fork_com_relatorio_nao_manda_retomar() {
+    let c = cena_do_fork(
+        r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"entrega do fork","session_id":"s1"}'"#,
+    );
+    // O relatório só acorda uma sessão livre.
+    let registro = c.p.base().join("usuario/sessions/1.json");
+    let v = fs::read_to_string(&registro).unwrap();
+    fs::write(&registro, v.replace("busy", "idle")).unwrap();
+    c.verificar();
+    let texto = c.acordar();
+    assert!(texto.contains("entrega do fork"), "{texto}");
+    assert!(
+        !texto.contains("PODE RETOMAR") && !texto.contains("Início:"),
+        "{texto}"
+    );
+    assert!(!c.estado()["recados"]
+        .to_string()
+        .contains("sem deixar relatório"));
+}
