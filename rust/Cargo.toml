@@ -39,7 +39,8 @@ expect_used = "deny"
 panic = "deny"
 
 [profile.release]
-opt-level = 3
+# Por tamanho: o binário tem teto de 6 MB, e o tempo do gancho é partida e rede (ver D91).
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"

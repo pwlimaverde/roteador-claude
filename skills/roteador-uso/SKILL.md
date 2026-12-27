@@ -45,7 +45,7 @@ modelo e passe o contexto.
 - `#rapido`, `#padrao`, `#profundo` forçam o nível; `$<skill>` força a skill (o nome
   curto basta: `$pdf`).
 - `>>` no início pula o roteador (a tarefa corrente continua).
-- `/roteador:roteador on|skills|off|status` troca o modo; `/roteador:tarefas` lista as tarefas abertas;
+- `/roteador:roteador on|skills|sombra|off|status` troca o modo; `/roteador:tarefas` lista as tarefas abertas;
   `/roteador:relatorios` lista e busca os relatórios.
 - `/roteador:roteador compactar <tokens|auto>` muda o limite de compactação da sessão coordenadora;
   `/roteador:roteador direto <tokens|on|off>`, até que tamanho ela responde perguntas simples sozinha.
@@ -54,5 +54,9 @@ modelo e passe o contexto.
 atualização. Ambos valem para as próximas sessões.
 
 `roteador catalogo` mostra as skills e os agentes que o roteador achou e o que ficou de fora.
+`roteador porque <skill>` explica uma escolha, `roteador gastos` mostra o consumo e
+`roteador mapa <arquivo>` lista as declarações de um arquivo grande antes de lê-lo.
+
+`[cota]` no contexto: conclua o passo, grave o relatório `parcial` e pare; a tarefa é retomada sozinha.
 
 As regras do projeto chegam no início da sessão; cada mensagem traz só um lembrete.

@@ -214,6 +214,13 @@ fn gravar(
     Ok((arq, r.corpo))
 }
 
+/// Ponto da tarefa: o relatório `parcial` dela, gravado a partir de `desde`.
+pub fn ponto_salvo(c: &Caminhos, tarefa: &str, desde: i64) -> Option<Relatorio> {
+    let config = crate::roteador::carregar_config(c).ok()?;
+    let (_, r) = da_tarefa(&pasta(c, &config).ok()?, tarefa)?;
+    (r.situacao == "parcial" && ler_iso(&r.fim)? >= desde).then_some(r)
+}
+
 /// `concluida` fecha a tarefa; `parcial` e `bloqueada` a mantêm (ou a põem de volta) aberta.
 fn marcar_tarefa(c: &Caminhos, tarefa: &Value, s: &Salvar<'_>, caminho: &str) -> io::Result<()> {
     let estado = campo(tarefa, "estado").as_str().unwrap_or("");

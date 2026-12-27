@@ -35,6 +35,10 @@ impl Casa {
             .env("HOME", self.0 .0.join("home"))
             .env("CLAUDE_CONFIG_DIR", self.0 .0.join("usuario"))
             .env("CLAUDE_PROJECT_DIR", self.projeto())
+            .env(
+                "CLAUDE_PLUGIN_ROOT",
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            )
             .env("ROTEADOR_CONTINUIDADE_DIR", self.0 .0.join("continuidade"))
             .env("TYPESAFE_API_KEY", "chave-de-teste")
             .env("ROTEADOR_CLASSIFICADOR", "gravado")
@@ -59,6 +63,15 @@ impl Casa {
     }
     /// Contexto injetado para uma mensagem, com a sessão num modelo e tamanho dados.
     fn mensagem(&self, modelo: &str, tokens: u64, nivel: &str, texto: f64) -> String {
+        let saida = self.enviar(modelo, tokens, nivel, texto);
+        let v: Value = serde_json::from_str(&saida).unwrap();
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+    /// Saída crua do gancho para a mesma mensagem.
+    fn enviar(&self, modelo: &str, tokens: u64, nivel: &str, texto: f64) -> String {
         let t = self.0 .0.join("t.jsonl");
         let fala = json!({"type": "assistant", "message": {"model": modelo,
             "usage": {"input_tokens": 0, "cache_read_input_tokens": tokens}}});
@@ -74,11 +87,12 @@ impl Casa {
         .unwrap();
         let e = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s",
             "prompt": "o que significa esse erro?", "transcript_path": t});
-        let v: Value = serde_json::from_str(&self.rodar(&["hook"], &e.to_string()).1).unwrap();
-        v["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .to_string()
+        self.rodar(&["hook"], &e.to_string()).1
+    }
+    fn ultima_linha(&self, arquivo: &str) -> Value {
+        let arq = self.projeto().join(".claude/roteador").join(arquivo);
+        let texto = fs::read_to_string(arq).unwrap();
+        serde_json::from_str(texto.lines().last().unwrap()).unwrap()
     }
 }
 
@@ -102,6 +116,27 @@ fn ligar_aplica_o_limite_sem_perder_ajustes() {
     assert_eq!(c.janela(), 200_000);
     assert_eq!(c.rodar(&["modo", "compactar", "50k"], "").0, 1);
     assert_eq!(c.janela(), 200_000);
+}
+
+#[test]
+fn ligar_aplica_os_limites_gerais_sem_trocar_os_da_pessoa() {
+    let c = Casa::novo();
+    fs::write(c.ajustes(), r#"{"bashOutputMaxChars": 50000}"#).unwrap();
+    c.rodar(&["modo", "on"], "");
+    let v: Value = serde_json::from_str(&fs::read_to_string(c.ajustes()).unwrap()).unwrap();
+    assert_eq!(v["autoCompactWindow"], 200_000);
+    assert_eq!(v["bashOutputMaxChars"], 50_000);
+}
+
+#[test]
+fn instalar_grava_os_limites_gerais() {
+    let c = Casa::novo();
+    let projeto = c.projeto().display().to_string();
+    let (codigo, saida) = c.rodar(&["instalar", "--projeto", &projeto], "");
+    assert_eq!(codigo, 0, "{saida}");
+    let v: Value = serde_json::from_str(&fs::read_to_string(c.ajustes()).unwrap()).unwrap();
+    assert_eq!(v["autoCompactWindow"], 200_000);
+    assert_eq!(v["bashOutputMaxChars"], 12_000);
 }
 
 #[test]
@@ -138,6 +173,21 @@ fn pergunta_simples_e_respondida_na_sessao_pequena() {
     let (_, saida) = c.rodar(&["modo", "direto", "on"], "");
     assert!(saida.contains("100000"), "{saida}");
     assert!(direto(&c.mensagem(HAIKU, 60_000, "simples", 0.9)));
+}
+
+#[test]
+fn sombra_registra_a_resposta_direta_como_o_modo_on() {
+    for (tokens, esperado) in [(60_000, json!(true)), (150_000, Value::Null)] {
+        for modo in ["on", "sombra"] {
+            let c = Casa::novo();
+            assert_eq!(c.rodar(&["modo", modo], "").0, 0);
+            let saida = c.enviar(HAIKU, tokens, "simples", 0.9);
+            assert_eq!(saida.trim().is_empty(), modo == "sombra", "{modo}: {saida}");
+            let d = c.ultima_linha("decisoes.jsonl");
+            assert_eq!(d["modo"], modo);
+            assert_eq!(d["execucao_direta"], esperado, "{modo} {tokens}: {d}");
+        }
+    }
 }
 
 #[test]
@@ -202,6 +252,19 @@ fn compactar_pelo_jev_com_controle() {
         log.contains("\"gatilho\":\"auto\"") || log.contains("\"gatilho\": \"auto\""),
         "{log}"
     );
+
+    // Sombra: a conversa não muda, e o registro diz o que o `on` faria.
+    let no_on = c.ultima_linha("compactacoes.jsonl");
+    assert_eq!(c.rodar(&["modo", "sombra"], "").0, 0);
+    assert_eq!(rodar(), json!({"motivo": "sombra"}));
+    let na_sombra = c.ultima_linha("compactacoes.jsonl");
+    assert_eq!(na_sombra["modo"], "sombra");
+    assert_eq!(na_sombra["motivo_do_resumo"], "sombra");
+    for chave in ["tokens_antes", "tokens_depois", "chamadas_removidas"] {
+        assert!(na_sombra[chave].is_u64(), "{na_sombra}");
+        assert_eq!(na_sombra[chave], no_on[chave], "{chave}");
+    }
+    c.rodar(&["modo", "on"], "");
 
     c.rodar(&["modo", "direto", "80k"], "");
     assert_eq!(c.rodar(&["modo", "compactador", "claude"], "").0, 0);

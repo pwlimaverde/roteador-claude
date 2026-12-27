@@ -778,6 +778,10 @@ pub fn main(argv: &[String]) -> i32 {
                 return 1;
             }
         }
+        let c = crate::caminhos::resolver_em(Some(p.clone()));
+        if let Ok(config) = crate::roteador::carregar_config(&c) {
+            crate::economia::aplicar_limites(&c, &config);
+        }
         linhas.push("no Claude Code (uma vez por projeto):".into());
         linhas.extend(PASSOS_PLUGIN.iter().map(|c| format!("  {c}")));
     }

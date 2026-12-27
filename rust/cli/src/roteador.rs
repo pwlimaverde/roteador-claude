@@ -183,6 +183,13 @@ fn comando_execucao(config: &Value) -> &str {
         .unwrap_or("roteador execucao")
 }
 
+/// Pedido para gravar o ponto da tarefa antes de pausar.
+pub fn pedido_do_ponto(config: &Value, tarefa: &str) -> String {
+    como_relatar(config)
+        .replace("T-…", tarefa)
+        .replace("concluida|parcial|bloqueada", "parcial")
+}
+
 /// Os quatro tópicos e quem grava: quem executou a tarefa.
 fn como_relatar(config: &Value) -> String {
     let comando = campo(config, "comando_relatorio")
@@ -449,7 +456,7 @@ fn texto_regras(c: &Caminhos, config: &Value) -> String {
 }
 
 pub fn regras_de_inicio(config: &Value, modo: &str) -> String {
-    if modo == "off" {
+    if matches!(modo, "off" | "sombra") {
         return String::new();
     }
     let mut partes =
@@ -474,7 +481,7 @@ pub fn regras_para_sessao(c: &Caminhos, sid: &str, source: &Value) -> String {
         return String::new();
     };
     let modo = ler_modo(c, &config);
-    if !regras_no_inicio(&config) || modo == "off" {
+    if !regras_no_inicio(&config) || matches!(modo.as_str(), "off" | "sombra") {
         return String::new();
     }
     let texto = regras_de_inicio(&config, &modo);
@@ -509,7 +516,7 @@ pub fn ler_sessao(c: &Caminhos, sid: Option<&str>) -> Option<Value> {
 }
 
 /// Lê, aplica `mudar` e grava a sessão sob a trava. Erro de E/S é ignorado.
-fn atualizar_sessao<F>(c: &Caminhos, sid: Option<&str>, mudar: F)
+pub fn atualizar_sessao<F>(c: &Caminhos, sid: Option<&str>, mudar: F)
 where
     F: FnOnce(&mut Map<String, Value>),
 {
@@ -1450,7 +1457,7 @@ fn com_regras_se_faltam(
     registro: &mut Map<String, Value>,
     contexto: String,
 ) -> String {
-    if !regras_no_inicio(config) || modo == "off" || contexto.is_empty() {
+    if !regras_no_inicio(config) || matches!(modo, "off" | "sombra") || contexto.is_empty() {
         return contexto;
     }
     let sessao = ler_sessao(c, Some(sid)).unwrap_or(Value::Null);
@@ -1744,8 +1751,49 @@ fn juntar(
     r
 }
 
-/// Decide para uma mensagem: (registro, additionalContext).
+/// Decide para uma mensagem: (registro, additionalContext). No modo `sombra`, a decisão completa
+/// vai só para o registro (`injetado: sombra`), para o `avaliar --sombra` comparar depois.
 pub fn processar(
+    c: &Caminhos,
+    entrada: &Value,
+    config: &Value,
+    inicio: Instant,
+) -> Result<(Map<String, Value>, String), Interno> {
+    let (mut registro, contexto) = decidir_mensagem(c, entrada, config, inicio)?;
+    if registro.get("modo").and_then(Value::as_str) != Some("sombra") {
+        return Ok((registro, contexto));
+    }
+    if registro.contains_key("injetado") {
+        registro.insert("injetado".into(), json!("sombra"));
+    }
+    Ok((registro, String::new()))
+}
+
+/// Assunto novo em conversa grande: sugere outra sessão, uma vez por sessão.
+fn aviso_de_sessao_nova(c: &Caminhos, config: &Value, entrada: &Value, sid: &str) -> String {
+    let avisada =
+        ler_sessao(c, Some(sid)).is_some_and(|s| verdadeiro(campo(&s, "sessao_nova_avisada_em")));
+    if avisada {
+        return String::new();
+    }
+    let Some(tokens) = economia::conversa_grande(config, entrada) else {
+        return String::new();
+    };
+    atualizar_sessao(c, Some(sid), |s| {
+        s.insert(
+            "sessao_nova_avisada_em".into(),
+            json!(escrever_iso(agora())),
+        );
+    });
+    format!(
+        "\n[sessão] Assunto novo em uma conversa de {} mil tokens, relidos a cada resposta. Faça o \
+pedido normalmente e, no fim, sugira ao usuário em uma linha abrir outra sessão para este assunto \
+(`/clear` ou uma sessão nova). Este aviso não se repete.",
+        tokens / 1000
+    )
+}
+
+fn decidir_mensagem(
     c: &Caminhos,
     entrada: &Value,
     config: &Value,
@@ -2068,6 +2116,13 @@ pub fn processar(
         }
     };
 
+    // Sem classificador e sem outra origem para a skill: as palavras da mensagem decidem.
+    if falha.is_some() && s(&d, "skill_motivo") == "falha" && crate::reserva::ligada(config) {
+        if let Some(skill) = crate::reserva::escolher(&texto, &elegiveis) {
+            d.insert("skill".into(), json!(skill));
+            d.insert("skill_motivo".into(), json!("reserva"));
+        }
+    }
     tirar_skill_indisponivel(config, &mut d);
 
     let ja = modo == "skills"
@@ -2087,8 +2142,9 @@ pub fn processar(
             };
         }
     }
-    let direta =
-        modo == "on" && economia::vale_direto(c, config, entrada, &d, escolha.tarefa.as_ref());
+    // Na sombra também: o registro mostra o que o `on` faria.
+    let direta = matches!(modo.as_str(), "on" | "sombra")
+        && economia::vale_direto(c, config, entrada, &d, escolha.tarefa.as_ref());
     for (k, val) in aplicar_tarefa(
         c,
         config,
@@ -2143,7 +2199,16 @@ pub fn processar(
         }
     }
     let contexto = anexar_entrega_continua(c, contexto, &d, &mut registro, config);
-    let contexto = com_regras_se_faltam(c, config, &modo, &sid, &mut registro, contexto);
+    let mut contexto = com_regras_se_faltam(c, config, &modo, &sid, &mut registro, contexto);
+    // `corrente`: a primeira tarefa da sessão não é mudança de assunto.
+    if modo != "sombra"
+        && corrente.is_some()
+        && falha.is_none()
+        && escolha.tarefa.is_none()
+        && escolha.motivo.as_str() == Some("nova")
+    {
+        contexto += &aviso_de_sessao_nova(c, config, entrada, &sid);
+    }
     Ok((registro, contexto))
 }
 
