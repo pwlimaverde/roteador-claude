@@ -250,13 +250,14 @@ fn proximo<'t>(
     abertas: &mut Abertas,
 ) -> Option<(Captures<'t>, usize)> {
     let mut janela = 512;
-    while pos < lido {
-        let mut limite = pos.saturating_add(janela);
-        while limite < texto.len() && !texto.is_char_boundary(limite) {
+    let mut limite = if pos < lido {
+        pos.saturating_add(janela)
+    } else {
+        texto.len()
+    };
+    while limite < texto.len() {
+        while !texto.is_char_boundary(limite) {
             limite += 1;
-        }
-        if limite >= texto.len() {
-            break;
         }
         // Só vale o que acaba antes do limite; o resto do texto poderia alongar o que chega a ele.
         if let Some(c) = re.captures_at(texto.get(..limite)?, pos) {
@@ -266,6 +267,7 @@ fn proximo<'t>(
             }
         }
         janela = janela.saturating_mul(2);
+        limite = pos.saturating_add(janela);
     }
     let c = re.captures_at(texto, pos)?;
     let ate = fim_da_troca(&c, texto, abertas);
