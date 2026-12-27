@@ -3,6 +3,18 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
+## [Não lançado]
+
+### Alterado
+- Modo `on`: a sessão principal deixa de ser só coordenadora. Ela responde, confere e faz o que cabe em
+  cerca de 10 chamadas de ferramenta, e delega o trabalho grande ou isolável no modelo indicado. O
+  pedido ao subagente passa a exigir a evidência de cada fato.
+- Resposta direta: vale em modelo igual ou superior ao do nível (Haiku, Sonnet, Opus), e um subagente
+  anterior na tarefa não a impede mais.
+- Padrões de `economia`: `modelo_coordenador` `claude-opus-5-6`, `compactar_em` 200000 e
+  `direto_ate_tokens` 200000. Um `config.json` já existente não é alterado; veja como atualizar no README.
+- `/roteador:roteador on` indica o modelo da configuração, em vez de sempre o Haiku.
+
 ## [0.8.1] — 2026-12-26
 
 ### Acrescentado
