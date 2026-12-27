@@ -20,6 +20,10 @@ plano 49 (uma por fase entregue).
 - `/roteador:roteador on` indica o modelo da configuração, em vez de sempre o Haiku.
 
 ### Corrigido
+- Máscara de senha em `mysql -p`, `curl -u`, `sshpass -p` e `redis-cli -a`: além da leitura da linha, o
+  texto é lido pela gramática do shell (aspas, escapes, `sh -c '...'` e heredoc). Saem inteiras as senhas em
+  trechos colados (`'a'\'' b'`), em aspas aninhadas e em comando depois de `\n` num JSON em texto. O que
+  as regras já escondiam continua escondido.
 - `/roteador:roteador on` não grava mais o limite de compactação por cima de um limite geral
   (`autoCompactWindow` no topo do `settings.json`) ou de outra forma do nome do modelo (`[1m]`, data,
   apelido). `/roteador:roteador compactar <n>` continua gravando.
