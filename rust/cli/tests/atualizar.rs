@@ -101,10 +101,14 @@ fn da_adocao_ate_a_volta() {
     let antes = r.pedidos("/releases/latest").len();
     let raiz = canal(&p).join("versoes/9.0.0").display().to_string();
     let p = p.variavel("CLAUDE_PLUGIN_ROOT", &raiz);
-    std::thread::scope(|s| {
-        for _ in 0..5 {
-            s.spawn(|| p.evento("SessionStart", json!({"source": "startup"})));
-        }
+    let abrir = || {
+        let v = p.evento("SessionStart", json!({"source": "startup"}));
+        v["systemMessage"].as_str().unwrap_or("").to_string()
+    };
+    // O aviso sai uma vez: se a troca for rápida, quem o recebe é uma destas cinco.
+    let mut avisos: Vec<String> = std::thread::scope(|s| {
+        let sessoes: Vec<_> = (0..5).map(|_| s.spawn(abrir)).collect();
+        sessoes.into_iter().map(|h| h.join().unwrap()).collect()
     });
     let limite = Instant::now() + Duration::from_secs(60);
     while ativa(&p) != "9.1.0" {
@@ -113,13 +117,15 @@ fn da_adocao_ate_a_volta() {
     }
     // A checagem ainda registra o resultado e o aviso depois da troca.
     let aviso = loop {
-        let v = p.evento("SessionStart", json!({"source": "startup"}));
-        let t = v["systemMessage"].as_str().unwrap_or("").to_string();
-        if t.contains("atualizado: 9.0.0 → 9.1.0") {
-            break t;
+        if let Some(t) = avisos
+            .iter()
+            .find(|t| t.contains("atualizado: 9.0.0 → 9.1.0"))
+        {
+            break t.clone();
         }
-        assert!(Instant::now() < limite, "sem aviso: {t}");
+        assert!(Instant::now() < limite, "sem aviso: {avisos:?}");
         std::thread::sleep(Duration::from_millis(100));
+        avisos = vec![abrir()];
     };
     assert!(aviso.contains("--voltar"));
     let v = p.evento("SessionStart", json!({"source": "startup"}));
