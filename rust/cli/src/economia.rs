@@ -383,6 +383,27 @@ pub fn vale_direto(c: &Caminhos, config: &Value, entrada: &Value, d: &Map<String
         })
 }
 
+/// Aviso que acompanha a resposta direta quando a tarefa tem subagente sem fim registrado. O fim
+/// pode ter se perdido: o texto diz o que consta, não que ele está rodando.
+pub fn aviso_em_andamento(tarefa: Option<&Value>) -> Option<String> {
+    let ids: Vec<String> = campo(tarefa?, "subagentes")
+        .as_array()?
+        .iter()
+        .filter(|s| campo(s, "estado").as_str() != Some("completed"))
+        .filter_map(|s| campo(s, "agent_id").as_str())
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("`{id}`"))
+        .collect();
+    (!ids.is_empty()).then(|| {
+        format!(
+            "[subagente] Consta como em andamento nesta tarefa: {} (o fim pode não ter sido \
+             registrado). Instrução ou trabalho para ele vai por SendMessage com esse agent_id, sem \
+             abrir outro; só abra outro se ele não puder ser retomado.",
+            ids.join(", ")
+        )
+    })
+}
+
 // ------------------------------------------------------------------ PreCompact
 
 /// Instruções do resumo: o que a sessão principal precisa para continuar as tarefas.

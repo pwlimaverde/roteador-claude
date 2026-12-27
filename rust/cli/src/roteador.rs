@@ -2113,8 +2113,11 @@ pub fn processar(
     let mut injetado = format!("{injetado}+regra");
     let contexto = if direta {
         registro.insert("execucao_direta".into(), json!(true));
+        let aviso = economia::aviso_em_andamento(escolha.tarefa.as_ref())
+            .map(|a| format!("{a}\n"))
+            .unwrap_or_default();
         format!(
-            "{DIRETO}\n{}",
+            "{DIRETO}\n{aviso}{}",
             contexto_para_claude("skills", &d, ja, config)
         )
     } else {

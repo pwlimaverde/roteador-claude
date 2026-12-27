@@ -171,13 +171,9 @@ fn sem_tarefa_guarda_o_texto_e_nao_cria_tarefa() {
     assert!(!p.estado().join("tarefas").exists());
 }
 
-/// O subagente da tarefa não obriga a delegar a pergunta seguinte sobre ela.
-#[test]
-fn subagente_anterior_nao_impede_a_resposta_direta() {
-    let p = projeto();
-    pre(&p);
-    post(&p, ID);
-    assert_eq!(subagentes(&p).len(), 1);
+/// Pergunta simples sobre a tarefa que já tem subagente: devolve o texto injetado.
+fn perguntar(p: &Projeto) -> String {
+    assert_eq!(subagentes(p).len(), 1);
     let tarefa = p.tarefa();
     p.responder(json!({
         "nivel": {"choice": "simples", "confidence": 0.99},
@@ -189,12 +185,47 @@ fn subagente_anterior_nao_impede_a_resposta_direta() {
     fs::write(&transcricao, format!("{fala}\n")).unwrap();
     let v = p.evento(
         "UserPromptSubmit",
-        json!({"prompt": format!("@{tarefa} o que significa esse erro?"),
+        json!({"prompt": format!("@{tarefa} o que falta nisso?"),
             "transcript_path": transcricao}),
     );
-    let texto = v["hookSpecificOutput"]["additionalContext"]
+    assert_eq!((p.tarefa(), subagentes(p).len()), (tarefa, 1));
+    v["hookSpecificOutput"]["additionalContext"]
         .as_str()
-        .unwrap();
-    assert_eq!((p.tarefa(), subagentes(&p).len()), (tarefa, 1));
+        .unwrap()
+        .to_string()
+}
+
+/// O subagente terminado não obriga a delegar a pergunta seguinte, nem pede aviso.
+#[test]
+fn subagente_anterior_nao_impede_a_resposta_direta() {
+    let p = projeto();
+    pre(&p);
+    post(&p, ID);
+    parar(&p, ID, "pronto");
+    let texto = perguntar(&p);
     assert!(texto.contains("responda você mesmo"), "{texto}");
+    assert!(!texto.contains("[subagente]"), "{texto}");
+}
+
+/// Com o fim não registrado, a resposta segue direta, mas o texto diz quem consta em andamento.
+#[test]
+fn resposta_direta_avisa_do_subagente_em_andamento() {
+    let p = projeto();
+    pre(&p);
+    post(&p, ID);
+    let texto = perguntar(&p);
+    assert!(texto.contains("responda você mesmo"), "{texto}");
+    assert!(texto.contains("Consta como em andamento"), "{texto}");
+    assert!(texto.contains("`a1b2`"), "{texto}");
+    assert!(texto.contains("SendMessage"), "{texto}");
+}
+
+/// Despacho sem `agent_id` não tem a quem mandar mensagem.
+#[test]
+fn despacho_sem_id_nao_gera_aviso() {
+    let p = projeto();
+    pre(&p);
+    let texto = perguntar(&p);
+    assert!(texto.contains("responda você mesmo"), "{texto}");
+    assert!(!texto.contains("[subagente]"), "{texto}");
 }
