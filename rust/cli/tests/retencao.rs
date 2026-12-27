@@ -174,6 +174,49 @@ fn tarefa_terminada_sem_relatorio_fecha_sozinha() {
     assert_eq!(c.estado(&ids[0]).as_deref(), Some("em_andamento"));
 }
 
+/// O registro diz `completed`, mas a transcrição mostra o subagente retomado: a tarefa não fecha.
+#[test]
+fn tarefa_com_subagente_retomado_nao_fecha() {
+    let c = Cenario::novo();
+    c.iniciar();
+    let velha = ha(1);
+    let id = "T-20260101-0001";
+    let projeto = c.0.base().join("usuario/projects/p");
+    let pasta = projeto.join("s9/subagents");
+    fs::create_dir_all(&pasta).unwrap();
+    fs::write(projeto.join("s9.jsonl"), "").unwrap();
+    let lendo = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Read", "input": {"file_path": "/x"}}]}});
+    let entrega = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {}}]}});
+    let hora = 3600;
+    for (linha, parado_ha, esperado) in [
+        (&lendo, 5, "em_andamento"),
+        // Parou sem entregar.
+        (&lendo, 13 * hora, "em_andamento"),
+        // Entregou de novo há pouco: o prazo conta daí.
+        (&entrega, hora, "em_andamento"),
+        (&entrega, 13 * hora, "concluida"),
+    ] {
+        c.tarefas(&[(id, "em_andamento", &velha)]);
+        let arq = c.0.estado().join(format!("tarefas/{id}.json"));
+        let mut t: Value = serde_json::from_str(&fs::read_to_string(&arq).unwrap()).unwrap();
+        t["subagentes"] = json!([{"agent_id": "a", "estado": "completed"}]);
+        t["sessoes"] = json!(["s9"]);
+        fs::write(arq, t.to_string()).unwrap();
+        let transcricao = pasta.join("agent-a.jsonl");
+        fs::write(&transcricao, format!("{linha}\n")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&transcricao)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(parado_ha))
+            .unwrap();
+        c.iniciar();
+        assert_eq!(c.estado(id).as_deref(), Some(esperado), "{parado_ha}");
+    }
+}
+
 /// A tarefa ligada à execução só pelo slug também fica; execução concluída não segura ninguém.
 #[test]
 fn execucao_segura_a_tarefa_pelo_slug_so_enquanto_pendente() {

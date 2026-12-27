@@ -7,6 +7,7 @@
 use crate::armazem::{gravar_json, ler_json, travar};
 use crate::brutos;
 use crate::caminhos::Caminhos;
+use crate::continuidade::Continuidade;
 use crate::execucao;
 use crate::relogio::agora;
 use crate::sessao;
@@ -76,7 +77,8 @@ fn idade(tarefa: &Value) -> Option<i64> {
 }
 
 /// Conclui a tarefa sem relatório cujo trabalho acabou: todos os subagentes pararam, nenhuma
-/// execução está pendente e nada muda há `retencao.tarefa_terminada_horas`. Sem subagente não há
+/// execução está pendente e nada muda há `retencao.tarefa_terminada_horas`, nem na tarefa nem na
+/// transcrição deles (o registro não vê quem foi retomado depois de parar). Sem subagente não há
 /// como saber, e vale o prazo de `tarefa_parada_dias`.
 fn fechar_terminadas(c: &Caminhos, config: &Value) -> io::Result<()> {
     let Some(prazo) = valor(config, "tarefa_terminada_horas", 12).map(|h| h * HORA) else {
@@ -91,13 +93,25 @@ fn fechar_terminadas(c: &Caminhos, config: &Value) -> io::Result<()> {
         return Ok(());
     }
     let pendentes = execucao::pendentes(&c.execucao);
+    let cont = Continuidade::nova(c);
+    let estado = cont.ler_estado();
+    let em_aberto = |tarefa: &Value| {
+        let textos = |chave: &str, item: fn(&Value) -> &Value| -> Vec<&str> {
+            let lista = campo(tarefa, chave).as_array().into_iter().flatten();
+            lista.filter_map(|v| item(v).as_str()).collect()
+        };
+        let mut sessoes = textos("sessoes", |v| v);
+        sessoes.extend(campo(tarefa, "sessao_origem").as_str());
+        let ids = textos("subagentes", |v| campo(v, "agent_id"));
+        cont.trabalho_em_aberto(&estado, &sessoes, &ids, prazo)
+    };
     tarefas::limpar(&c.tarefas, |id, tarefa| {
         let pararam = campo(tarefa, "subagentes").as_array().is_some_and(|l| {
             !l.is_empty()
                 && l.iter()
                     .all(|s| campo(s, "estado").as_str() == Some("completed"))
         });
-        if parada(tarefa) && pararam && !em_execucao(&pendentes, id, tarefa) {
+        if parada(tarefa) && pararam && !em_execucao(&pendentes, id, tarefa) && !em_aberto(tarefa) {
             tarefas::Destino::Concluir
         } else {
             tarefas::Destino::Manter

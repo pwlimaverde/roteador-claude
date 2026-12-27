@@ -197,6 +197,9 @@ pub fn analisar(transcript: &Path, id: &str, sessao: &str) -> Option<Agente> {
                 a.reset = reset_do_texto(&texto, a.atividade);
             }
             Some("assistant") => {
+                // Voltou a escrever depois do erro: a hora dele não vale mais.
+                a.atividade = atividade;
+                a.reset = None;
                 if !texto.trim().is_empty() {
                     a.texto = texto;
                     a.situacao = if calado < TEXTO_FINAL_S {
@@ -223,6 +226,8 @@ pub fn analisar(transcript: &Path, id: &str, sessao: &str) -> Option<Agente> {
                 }
             }
             Some("user") => {
+                a.atividade = atividade;
+                a.reset = None;
                 let retorno = blocos
                     .iter()
                     .any(|b| campo(b, "type").as_str() == Some("tool_result"));
@@ -596,6 +601,24 @@ impl Continuidade<'_> {
             && da_sessao(t, sid)
                 .iter()
                 .any(|a| a.situacao == Situacao::Ativo)
+    }
+
+    /// Algum dos subagentes `ids` ainda trabalha, parou sem entregar ou escreveu há menos de `prazo`
+    /// segundos? O registro da tarefa diz `completed` na primeira parada e não vê quem foi retomado.
+    pub fn trabalho_em_aberto(
+        &self,
+        estado: &Map<String, Value>,
+        sessoes: &[&str],
+        ids: &[&str],
+        prazo: i64,
+    ) -> bool {
+        sessoes.iter().any(|sid| {
+            self.agentes_de(estado, sid).iter().any(|a| {
+                ids.contains(&a.id.as_str())
+                    && !a.encerrado
+                    && (a.situacao != Situacao::Terminou || agora() - a.atividade < prazo)
+            })
+        })
     }
 
     // ------------------------------------------------------------ recados
@@ -1353,9 +1376,9 @@ fn encerrar(c: &Caminhos, ids: &[String]) -> i32 {
             .collect();
         let conhecidos: Vec<Agente> = sessoes
             .iter()
-            .filter_map(|sid| transcricao(c, estado, sid).map(|t| da_sessao(&t, sid)))
-            .flatten()
+            .flat_map(|sid| cont.agentes_de(estado, sid))
             .collect();
+        let do_fork = |a: &Agente| a.no_fork == Some(true) && a.situacao != Situacao::Terminou;
         let mut recusados = Vec::new();
         for id in ids {
             match conhecidos.iter().find(|a| a.id == *id) {
@@ -1365,6 +1388,9 @@ fn encerrar(c: &Caminhos, ids: &[String]) -> i32 {
                 Some(a) if a.situacao == Situacao::Ativo => {
                     recusados.push(format!("{id}: ainda está trabalhando"));
                 }
+                Some(a) if do_fork(a) => recusados.push(format!(
+                    "{id}: a retomada automática ainda faz o trabalho dele, em outra sessão; espere o relatório dela"
+                )),
                 Some(_) => {
                     objeto_mut(estado, "agentes_encerrados")
                         .insert(id.clone(), json!(escrever_iso(agora())));

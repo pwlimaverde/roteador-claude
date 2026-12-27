@@ -43,6 +43,13 @@ plano 49 (uma por fase entregue).
 - Com um subagente parado e outro livre, o aviso cita também o livre. Depois de um fork com relatório, todos
   os avisos mandam conferir o relatório antes de retomar.
 - `/roteador:roteador on` avisa quando um limite geral impede o `compactar_em` do `config.json`.
+- Máscara: num JSON sem espaços, o segundo segredo (`["senha=a","senha=b"]`) ficava à vista. O `-p` de
+  outro programa depois do `mysql` só é poupado quando o valor é porta ou não existe (`docker login -pX`
+  sai mascarado), e número com unidade só é poupado depois de "token".
+- Subagente que voltou a escrever depois do limite conta pela última escrita, e não pela hora do erro:
+  a reserva do worktree cai na hora certa, e quem travou depois de retomado volta à lista.
+- `subagentes encerrar` recusa o subagente cujo trabalho está numa retomada em fork ainda no ar, e o
+  fechamento automático da tarefa confere a transcrição dos subagentes, não só o registro.
 
 ## [0.10.0] — 2026-12-27
 

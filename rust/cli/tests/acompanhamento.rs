@@ -1214,7 +1214,8 @@ fn pedido_sem_caminho_absoluto_reserva_o_worktree() {
     // "e/ou" não é caminho, e a pasta do projeto não é worktree ligado.
     assert_eq!(c.lancar_como("u4", "corrija isto e/ou aquilo"), "");
 
-    // Sessão aberta dentro do worktree, pedido sem caminho nenhum.
+    // Sessão aberta dentro do worktree, pedido sem caminho nenhum: vale para todo tipo que edita,
+    // e a recusa ensina a linha que libera a pesquisa.
     let c = Cena::nova();
     let pasta = c.worktree();
     let lancar = |chamada: &str, prompt: &str| {
@@ -1246,4 +1247,78 @@ fn subagente_nao_se_repete_na_mesma_entrega() {
     let texto = c.acordar();
     assert!(texto.contains("Fim:"), "{texto}");
     assert_eq!(texto.matches("PODE RETOMAR").count(), 1, "{texto}");
+}
+
+/// Pesquisas paralelas de dentro do worktree: a segunda é recusada até declarar que só lê.
+#[test]
+fn segunda_pesquisa_no_worktree_da_sessao_precisa_declarar_leitura() {
+    let c = Cena::nova();
+    let pasta = c.worktree();
+    let lancar = |tipo: &str, chamada: &str, prompt: &str| {
+        c.evento(
+            "PreToolUse",
+            json!({"tool_name": "Agent", "tool_use_id": chamada, "cwd": pasta,
+                   "tool_input": {"subagent_type": tipo, "prompt": prompt}}),
+        )
+        .1
+    };
+    assert_eq!(lancar("general-purpose", "u1", "pesquise a causa"), "");
+    let recusa = lancar("general-purpose", "u2", "pesquise a solução");
+    assert!(recusa.contains("somente leitura: "), "{recusa}");
+    let livre = "pesquise a solução\nsomente leitura: ./";
+    assert_eq!(lancar("general-purpose", "u3", livre), "");
+    assert_eq!(lancar("Explore", "u4", "procure o arquivo"), "");
+}
+
+/// Limite, retomada e trabalho de novo: a hora que vale é a da última escrita, não a do erro.
+#[test]
+fn atividade_depois_do_limite_e_a_da_ultima_escrita() {
+    let mensagem = json!({"type": "user", "message": {"content": "siga"}});
+    let entrega = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {}}]}});
+    let c = Cena::nova();
+    c.subagente("fez", &[c.editando(), limite(900)], 900);
+    c.subagente("outro", &[c.editando(), entrega.clone()], 100);
+    assert_eq!(c.mandar("fez"), "");
+    assert!(c.mandar("outro").contains("acabou de ser chamado"));
+    // Ele respondeu e terminou depois da mensagem: a reserva cai sem esperar os 120 s.
+    let arq = c.p.base().join("continuidade/estado.json");
+    let mut v = c.estado();
+    v["reservas_worktree"][0]["em"] = json!(iso(agora() - 60));
+    fs::write(&arq, v.to_string()).unwrap();
+    let linhas = [c.editando(), limite(900), mensagem.clone(), entrega];
+    c.subagente("fez", &linhas, 5);
+    assert_eq!(c.mandar("outro"), "");
+
+    // Encerrado depois do limite, retomado e travado: volta à lista.
+    let c = Cena::nova();
+    let linhas = [c.editando(), limite(5 * 3600), mensagem, c.editando()];
+    c.subagente(AGENTE, &linhas, 3 * 3600);
+    let arq = c.p.base().join("continuidade/estado.json");
+    let mut v = c.estado();
+    v["agentes_encerrados"] = json!({AGENTE: iso(agora() - 4 * 3600)});
+    fs::write(&arq, v.to_string()).unwrap();
+    let lista = c.p.rodar(&["subagentes"], "").1;
+    assert!(lista.contains(AGENTE), "{lista}");
+    assert!(lista.contains("sem atividade"), "{lista}");
+}
+
+/// Com a retomada em fork no ar, encerrar liberaria o `SendMessage` e duplicaria o trabalho.
+#[test]
+fn encerrar_recusa_quem_esta_com_a_retomada_em_fork() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    em_retomada(&c, std::process::id());
+    let (codigo, _, erro) = c.p.rodar(&["subagentes", "encerrar", AGENTE], "");
+    assert_eq!(codigo, 1);
+    assert!(erro.contains("retomada automática"), "{erro}");
+    assert!(c.mandar(AGENTE).contains("retomada automática"));
+    // Acabada a retomada, com relatório, o encerramento passa.
+    c.mudar(|s| {
+        s["situacao"] = json!("concluida");
+        s["retomada_pid"] = json!(pid_morto());
+        s["retomada_relatorio"] = json!(true);
+    });
+    let (codigo, _, erro) = c.p.rodar(&["subagentes", "encerrar", AGENTE], "");
+    assert_eq!(codigo, 0, "{erro}");
 }

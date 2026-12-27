@@ -3,7 +3,7 @@
 use crate::comandos::{
     antes_da_aspa_de_fora, fim_da_atribuicao, Abertas, Leituras, COMANDOS, TROCA,
 };
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -231,10 +231,59 @@ fn valor_da_atribuicao(trecho: &str) -> Option<usize> {
         .then_some(nome.len() + 1)
 }
 
+/// Fim do casamento, encurtado se a aspa que fecha o texto de fora vier antes.
+fn fim_da_troca(c: &Captures, texto: &str, abertas: &mut Abertas) -> usize {
+    match c.name("livre").or_else(|| c.name("valor")) {
+        Some(l) => antes_da_aspa_de_fora(texto, l.start(), l.end(), abertas),
+        None => c.get(0).map_or(0, |t| t.end()),
+    }
+}
+
+/// O próximo casamento a partir de `pos` e o fim dele. Até `lido`, onde um casamento anterior já
+/// chegou, a busca é por janelas que dobram: num JSON sem espaços cada casamento vai até o fim da
+/// linha, e reler tudo a cada um seria quadrático.
+fn proximo<'t>(
+    re: &Regex,
+    texto: &'t str,
+    pos: usize,
+    lido: usize,
+    abertas: &mut Abertas,
+) -> Option<(Captures<'t>, usize)> {
+    let mut janela = 512;
+    while pos < lido {
+        let mut limite = pos.saturating_add(janela);
+        while limite < texto.len() && !texto.is_char_boundary(limite) {
+            limite += 1;
+        }
+        if limite >= texto.len() {
+            break;
+        }
+        // Só vale o que acaba antes do limite; o resto do texto poderia alongar o que chega a ele.
+        if let Some(c) = re.captures_at(texto.get(..limite)?, pos) {
+            let ate = fim_da_troca(&c, texto, abertas);
+            if ate < limite {
+                return Some((c, ate));
+            }
+        }
+        janela = janela.saturating_mul(2);
+    }
+    let c = re.captures_at(texto, pos)?;
+    let ate = fim_da_troca(&c, texto, abertas);
+    Some((c, ate))
+}
+
 fn trocas(re: &Regex, texto: &str, troca: &str) -> Vec<Troca> {
     let mut abertas = Abertas::default();
     let mut lista: Vec<Troca> = Vec::new();
-    for c in re.captures_iter(texto) {
+    let (mut pos, mut lido) = (0, 0);
+    while let Some((c, fim)) = proximo(re, texto, pos, lido, &mut abertas) {
+        let Some(tudo) = c.get(0).filter(|t| !t.is_empty()) else {
+            break;
+        };
+        // O casamento encurtado pode ter passado por cima do segredo seguinte (`["senha=a","senha=b"]`):
+        // a busca continua de onde a troca acaba.
+        lido = lido.max(tudo.end());
+        pos = fim.max(tudo.start() + 1);
         let prosa = c.name("valor").is_some_and(|v| {
             let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
             // Sozinha, a palavra pode ser a senha.
@@ -246,21 +295,18 @@ fn trocas(re: &Regex, texto: &str, troca: &str) -> Vec<Troca> {
                     .take_while(|c| *c != '\n')
                     .any(char::is_alphabetic)
         });
-        let medida = c
-            .name("valor")
-            .is_some_and(|v| medida(v.as_str(), texto.get(v.end()..).unwrap_or_default()));
-        let Some(tudo) = c.get(0).filter(|_| !prosa && !medida) else {
+        // Só o token tem tamanho e validade; "senha do cofre: 4821 dia 5 muda" é uma senha.
+        let de_token = tudo.as_str().to_ascii_lowercase().starts_with("token");
+        let medida = de_token
+            && c.name("valor")
+                .is_some_and(|v| medida(v.as_str(), texto.get(v.end()..).unwrap_or_default()));
+        if prosa || medida {
             continue;
-        };
+        }
         // A palavra do shell pode passar do espaço em que o padrão para.
         let palavra = valor_da_atribuicao(tudo.as_str())
             .and_then(|p| fim_da_atribuicao(texto, tudo.start() + p, &mut abertas));
-        let livre = c.name("livre").or_else(|| c.name("valor"));
-        let ate = livre
-            .map_or(tudo.end(), |l| {
-                antes_da_aspa_de_fora(texto, l.start(), l.end(), &mut abertas)
-            })
-            .max(palavra.unwrap_or(0));
+        let ate = fim.max(palavra.unwrap_or(0));
         // Começou dentro do valor anterior, que foi além do padrão: é parte dele.
         if let Some(anterior) = lista.last_mut().filter(|a| tudo.start() < a.ate) {
             anterior.ate = anterior.ate.max(ate);
@@ -726,6 +772,83 @@ mod testes {
             mascarar("curl -u ana:hunter -u eva:hunter2 x"),
             "curl -u <segredo> -u <segredo> x"
         );
+    }
+
+    /// O segundo segredo de um JSON sem espaços não some dentro do casamento do primeiro.
+    #[test]
+    fn dois_segredos_em_json_compacto() {
+        let formas = [
+            "X_PWD=@",
+            "export X_PWD=@",
+            "senha=@",
+            "token: @",
+            "postgres://u:@@h/b",
+            "https://u:@@h/x",
+            "Bearer @",
+            "Authorization: Bearer @",
+            "senha do admin: @",
+            "a senha é @",
+            "--password @",
+            "sshpass -p @ ssh h",
+            "mysql -u ana -p@",
+            "curl -u ana:@ h",
+        ];
+        for a in formas {
+            for b in formas {
+                let (a, b) = (a.replacen('@', "QZ1", 1), b.replacen('@', "QZ2", 1));
+                for texto in [
+                    format!(r#"["{a}","{b}"]"#),
+                    format!(r#"{{"c":"{a}","d":"{b}"}}"#),
+                    format!(r#"[["{a}"],{{"d":"{b}"}}]"#),
+                    format!(r#"["{a}","x","{b}","{a}"]"#),
+                ] {
+                    let saida = mascarar(&texto);
+                    assert!(!saida.contains("QZ"), "{texto} -> {saida}");
+                    assert!(
+                        serde_json::from_str::<Value>(&saida).is_ok(),
+                        "{texto} -> {saida}"
+                    );
+                }
+            }
+        }
+        // Mais longe que a primeira janela de busca, e com letra acentuada no limite dela.
+        for n in [500, 511, 512, 513, 5000] {
+            let meio = "é".repeat(n);
+            let texto = format!(r#"["senha=QZ1","{meio}","senha=QZ2{meio}","senha=QZ3"]"#);
+            let saida = mascarar(&texto);
+            assert!(!saida.contains("QZ"), "{n}: {saida}");
+            assert!(serde_json::from_str::<Value>(&saida).is_ok(), "{n}");
+        }
+    }
+
+    /// Reler depois de cada corte não pode custar o texto inteiro a cada segredo.
+    #[test]
+    fn json_compacto_com_muitos_segredos_termina_no_prazo() {
+        let texto = format!("[{}\"x\"]", r#""senha=QZ1","#.repeat(20_000));
+        let inicio = std::time::Instant::now();
+        let saida = mascarar(&texto);
+        assert!(!saida.contains("QZ"));
+        assert!(serde_json::from_str::<Value>(&saida).is_ok());
+        let durou = inicio.elapsed();
+        assert!(durou.as_secs() < 20, "{durou:?}");
+    }
+
+    /// Número e unidade depois de "senha" são a senha; só o token tem medida.
+    #[test]
+    fn medida_so_vale_para_token() {
+        for nome in [
+            "senha",
+            "Senha",
+            "password",
+            "passphrase",
+            "segredo",
+            "secret",
+        ] {
+            let saida = mascarar(&format!("{nome} do cofre: 4821 dia 5 muda"));
+            assert!(!saida.contains("4821"), "{saida}");
+        }
+        let intacto = "token de atualização: 256 bits";
+        assert_eq!(mascarar(intacto), intacto);
     }
 
     /// Muitos pares na mesma linha não multiplicam o tempo: o gancho tem prazo.

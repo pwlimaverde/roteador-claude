@@ -546,7 +546,7 @@ fn valor_mysql(
     inicio: usize,
     abertas: &mut Abertas,
 ) -> Option<(usize, usize)> {
-    if de_outro_programa(texto, opcao) || porta_por_extenso(texto.get(inicio..)?) {
+    if de_outro_programa(texto, opcao, inicio) || porta_por_extenso(texto.get(inicio..)?) {
         return None;
     }
     abertas.avancar(texto.as_bytes(), inicio);
@@ -566,12 +566,9 @@ fn porta_por_extenso(depois_do_p: &str) -> bool {
 }
 
 /// O `-p` de um comando depois do `mysql`, na mesma linha (`mysql -pX; ssh -p22 h`). Só programas
-/// conhecidos e sem aspa no trecho: em `mysql -e "a; b" -pX`, o `;` é do argumento.
-fn de_outro_programa(texto: &str, opcao: usize) -> bool {
-    const PROGRAMAS: [&str; 12] = [
-        "ssh", "scp", "sftp", "autossh", "mosh", "docker", "podman", "mkdir", "cp", "nmap",
-        "rsync", "install",
-    ];
+/// conhecidos, com um valor que o `-p` deles aceita (`docker login -pX` leva senha), e sem aspa no
+/// trecho: em `mysql -e "a; b" -pX`, o `;` é do argumento.
+fn de_outro_programa(texto: &str, opcao: usize, inicio: usize) -> bool {
     /// Quanto se volta a partir da opção: sem teto, cada `-p` releria a linha.
     const TETO: usize = 200;
     let b = texto.as_bytes();
@@ -585,8 +582,39 @@ fn de_outro_programa(texto: &str, opcao: usize) -> bool {
     let trecho = texto.get(desde + p + 1..opcao).unwrap_or_default();
     let mut palavras = trecho.split_whitespace().skip_while(|p| *p == "sudo");
     let programa = palavras.next().unwrap_or_default();
+    let valor = texto
+        .get(inicio..)
+        .unwrap_or_default()
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '&' | '|' | ')' | '"' | '\'' | '\\')
+        })
+        .next()
+        .unwrap_or_default();
+    let portas = |extras: &str| {
+        valor
+            .chars()
+            .all(|c| c.is_ascii_digit() || extras.contains(c))
+    };
+    let aceita = match programa.rsplit('/').next().unwrap_or(programa) {
+        "ssh" | "scp" | "sftp" | "autossh" | "mosh" => valor.len() <= 5 && portas(""),
+        "nmap" => portas(",-"),
+        // `-p8080:80`; sem os dois-pontos, pode ser a senha do `login` ou de um cliente no contêiner.
+        "docker" | "podman" => {
+            let valor = valor.trim_end_matches("/tcp").trim_end_matches("/udp");
+            valor.contains(':')
+                && valor
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | '-'))
+                && !palavras.any(|p| matches!(p, "login" | "exec"))
+        }
+        // Aqui `-p` não tem valor: no máximo, outras letras de opção (`mkdir -pv`).
+        "mkdir" | "cp" | "rsync" | "install" => {
+            valor.len() <= 3 && valor.chars().all(|c| c.is_ascii_lowercase())
+        }
+        _ => false,
+    };
     let minusculas = trecho.to_ascii_lowercase();
-    PROGRAMAS.contains(&programa.rsplit('/').next().unwrap_or(programa))
+    aceita
         && !trecho.contains(['"', '\'', '\\'])
         && !minusculas.contains("mysql")
         && !minusculas.contains("mariadb")
@@ -797,6 +825,36 @@ fn fim_do_valor(texto: &str, inicio: usize, abertas: &[Aspa], mut trecho: Option
 mod testes {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// Depois do `mysql`, o `-p` de outro programa só fica se for porta ou opção sem valor.
+    #[test]
+    fn opcao_p_de_outro_programa_so_fica_se_nao_for_senha() {
+        use crate::mascarar::mascarar;
+        for texto in [
+            "mysql a; docker login -u ana -pQZ1 reg.io",
+            "mysql a; docker exec -i db client -uroot -pQZ1",
+            "mysql a && sudo podman login -pQZ1 reg.io",
+            "mysql a; docker login -u ana -p4821 reg.io",
+            "mysql a; docker login -u ana -p48:21 reg.io",
+            "mysql a; ssh h client -uroot -pQZ1",
+            "mysql a; mkdir -pQZ1",
+        ] {
+            let saida = mascarar(texto);
+            for senha in ["QZ1", "4821", "48:21"] {
+                assert!(!saida.contains(senha), "{texto} -> {saida}");
+            }
+        }
+        for texto in [
+            "mysql a; ssh -p22 h",
+            "mysql a; docker run -p8080:80 img",
+            "mysql a; docker run -p127.0.0.1:53:53/udp img",
+            "mysql a; mkdir -pv x",
+            "mysql a; nmap -p80,443 h",
+        ] {
+            let saida = mascarar(texto);
+            assert!(!saida.contains("<segredo>"), "{texto} -> {saida}");
+        }
+    }
 
     fn mascarar(texto: &str, qual: usize) -> String {
         let mut saida = String::new();
