@@ -15,6 +15,9 @@ classificador.json
 retencao.json
 /.claude/roteador/relatorios/
 /.context/runtime/
+# Relatórios e notas locais de pesquisa
+/reports/
+/research_notes/
 
 # Segredos e configuração local
 .env
