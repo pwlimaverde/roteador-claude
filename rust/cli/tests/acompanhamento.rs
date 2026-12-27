@@ -721,3 +721,107 @@ fn recusa_nao_conta_como_subagente_aberto_e_sombra_nao_recusa() {
     assert_eq!(c.p.rodar(&["modo", "sombra"], "").0, 0);
     assert_eq!(c.lancar(&pedido), "");
 }
+
+/// O recado na fila manda retomar o subagente; se o fork começa antes da entrega, ele não sai.
+#[test]
+fn recado_na_fila_cai_quando_o_fork_assume() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    c.verificar();
+    assert!(c.estado()["recados"].to_string().contains(AGENTE));
+    em_retomada(&c, std::process::id());
+    let mut v = c.estado();
+    v["recados"].as_array_mut().unwrap().push(json!({
+        "em": iso(agora()), "destino": "s1", "assunto": "inicio", "texto": "Início: x",
+        "pasta": c.p.raiz(), "entregue_em": null}));
+    fs::write(c.p.base().join("continuidade/estado.json"), v.to_string()).unwrap();
+    c.verificar();
+    let texto = c.acordar();
+    assert!(texto.contains("não retome aqui"), "{texto}");
+    assert!(!texto.contains("SendMessage"), "{texto}");
+}
+
+/// `Agent` e `SendMessage`, em qualquer ordem, não chamam dois agentes para o mesmo worktree.
+#[test]
+fn mensagem_e_lancamento_dividem_a_mesma_reserva() {
+    let entrega = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {}}]}});
+    let c = Cena::nova();
+    let pedido = format!("Trabalhe em {}.", c.worktree().display());
+    c.subagente("fez", &[c.editando(), entrega.clone()], 100);
+    c.subagente("outro", &[c.editando(), entrega.clone()], 100);
+    assert_eq!(c.lancar_como("toolu_1", &pedido), "");
+    assert!(c.mandar("fez").contains("acabou de ser chamado"));
+
+    let c = Cena::nova();
+    let pedido = format!("Trabalhe em {}.", c.worktree().display());
+    c.subagente("fez", &[c.editando(), entrega.clone()], 100);
+    c.subagente("outro", &[c.editando(), entrega.clone()], 100);
+    assert_eq!(c.mandar("fez"), "");
+    assert_eq!(c.mandar("fez"), "", "a reserva é dele mesmo");
+    assert!(c.mandar("outro").contains("deny"));
+    assert!(c.lancar(&pedido).contains("deny"));
+    // Ele respondeu e terminou: o worktree fica livre antes do prazo da reserva.
+    let arq = c.p.base().join("continuidade/estado.json");
+    let mut v = c.estado();
+    v["reservas_worktree"][0]["em"] = json!(iso(agora() - 30));
+    fs::write(arq, v.to_string()).unwrap();
+    c.subagente("fez", &[c.editando(), entrega], 5);
+    assert_eq!(c.lancar(&pedido), "");
+}
+
+/// Um estado truncado tem as outras sessões: a cópia fica, e o log diz onde.
+#[test]
+fn estado_ilegivel_e_copiado_antes_de_regravar() {
+    let c = Cena::nova();
+    let pasta = c.p.base().join("continuidade");
+    let copias = || {
+        fs::read_dir(&pasta)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().contains("estado.ilegivel-"))
+            .collect::<Vec<_>>()
+    };
+    c.evento("Stop", json!({}));
+    assert!(copias().is_empty());
+    let truncado = br#"{"versao": 1, "sessoes": {"outra": {"pedido": "\xff"#;
+    fs::write(pasta.join("estado.json"), truncado).unwrap();
+    c.p.rodar(&["verificar", "--seco"], "");
+    assert!(copias().is_empty(), "só quem grava precisa da cópia");
+    c.evento("Stop", json!({}));
+    c.evento("Stop", json!({}));
+    let lista = copias();
+    assert_eq!(lista.len(), 1, "uma cópia por estrago");
+    assert_eq!(fs::read(&lista[0]).unwrap(), truncado);
+    assert!(c.estado()["sessoes"]["s1"].is_object());
+    let log = fs::read_to_string(pasta.join("log.jsonl")).unwrap();
+    let nome = lista[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        log.contains("estado_ilegivel") && log.contains(&nome),
+        "{log}"
+    );
+}
+
+/// Parada num pedido de permissão, a sessão está `waiting`: a continuação não se perdeu.
+#[test]
+fn continuacao_esperando_permissao_nao_gera_fork() {
+    for (status, retoma) in [("waiting", false), ("busy", false), ("idle", true)] {
+        let c = Cena::nova();
+        c.evento("StopFailure", json!({"error": "rate_limit"}));
+        c.mudar(|s| s["proxima_verificacao"] = json!(iso(agora() - 60)));
+        c.verificar();
+        assert!(!c.acordar().is_empty());
+        c.mudar(|s| s["continuacao_em"] = json!(iso(agora() - 660)));
+        let registro = c.p.base().join("usuario/sessions/1.json");
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&registro).unwrap()).unwrap();
+        v["status"] = json!(status);
+        fs::write(&registro, v.to_string()).unwrap();
+        let saida = c.verificar();
+        assert_eq!(
+            saida.contains("retomar (fork)"),
+            retoma,
+            "{status}: {saida}"
+        );
+    }
+}
