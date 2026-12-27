@@ -1,4 +1,5 @@
-//! Senha em argumento de linha de comando: `curl -u usuario:X` e `mysql -pX`.
+//! Senha em argumento de linha de comando: `curl -u usuario:X`, `mysql -pX`,
+//! `sshpass -p X` e `redis-cli -a X`.
 //!
 //! Uma passada só: cada busca continua de onde a anterior parou, então o tempo cresce com o
 //! tamanho do texto, e não com o número de argumentos vezes o tamanho.
@@ -60,6 +61,39 @@ pub(crate) fn mascarar_curl(texto: &str) -> String {
 pub(crate) fn mascarar_mysql(texto: &str) -> String {
     match (mysql(), opcao_mysql()) {
         (Some(comando), Some(opcao)) => mascarar(texto, comando, opcao, valor_mysql),
+        _ => texto.to_string(),
+    }
+}
+
+/// Só até o `-p` do próprio `sshpass`: o que vem depois é do comando que ele executa.
+fn sshpass() -> Option<&'static Regex> {
+    static C: Celula = OnceLock::new();
+    padrao(
+        &C,
+        r#"(?i-u:\bsshpass)(?:\s+-(?:[ev]+|[fdP]\s*[^\s-]\S*))*\s+(?:\\*["'])?-p"#,
+    )
+}
+
+fn redis() -> Option<&'static Regex> {
+    static C: Celula = OnceLock::new();
+    padrao(&C, concat!(r"(?i-u:\bredis-cli\b)", ate_o_fim_da_linha!()))
+}
+
+fn opcao_redis() -> Option<&'static Regex> {
+    static C: Celula = OnceLock::new();
+    padrao(&C, r#"\s(?:\\*["'])?-a"#)
+}
+
+pub(crate) fn mascarar_sshpass(texto: &str) -> String {
+    match (sshpass(), opcao_mysql()) {
+        (Some(comando), Some(opcao)) => mascarar(texto, comando, opcao, valor_separado),
+        _ => texto.to_string(),
+    }
+}
+
+pub(crate) fn mascarar_redis(texto: &str) -> String {
+    match (redis(), opcao_redis()) {
+        (Some(comando), Some(opcao)) => mascarar(texto, comando, opcao, valor_separado),
         _ => texto.to_string(),
     }
 }
@@ -212,7 +246,8 @@ fn valor_mysql(
     (fim > inicio).then_some((inicio, fim))
 }
 
-fn valor_curl(
+/// Valor junto da opção ou separado dela por espaço ou `=`.
+fn valor_separado(
     texto: &str,
     opcao: usize,
     fim_da_opcao: usize,
@@ -233,6 +268,16 @@ fn valor_curl(
     inicio = texto.len() - resto.len();
     abertas.avancar(b, inicio);
     let fim = fim_do_valor(texto, inicio, &abertas.pilha, aspa);
+    (fim > inicio).then_some((inicio, fim))
+}
+
+fn valor_curl(
+    texto: &str,
+    opcao: usize,
+    fim_da_opcao: usize,
+    abertas: &mut Abertas,
+) -> Option<(usize, usize)> {
+    let (inicio, fim) = valor_separado(texto, opcao, fim_da_opcao, abertas)?;
     // Só com senha: `curl -u ana` pergunta por ela.
     let (_, senha) = texto.get(inicio..fim)?.split_once(':')?;
     senha
@@ -306,7 +351,15 @@ mod testes {
 
     #[test]
     fn os_padroes_compilam() {
-        for re in [curl(), opcao_curl(), mysql(), opcao_mysql()] {
+        for re in [
+            curl(),
+            opcao_curl(),
+            mysql(),
+            opcao_mysql(),
+            sshpass(),
+            redis(),
+            opcao_redis(),
+        ] {
             assert!(re.is_some());
         }
     }
@@ -458,6 +511,27 @@ mod testes {
         }
     }
 
+    #[test]
+    fn sshpass_e_redis_perdem_so_a_senha() {
+        for (texto, esperado) in [
+            (
+                "sshpass -p hunter ssh -p 22 x",
+                "sshpass -p <segredo> ssh -p 22 x",
+            ),
+            (
+                r#"{"cmd":"sshpass -p hunter","user":"ana"}"#,
+                r#"{"cmd":"sshpass -p <segredo>","user":"ana"}"#,
+            ),
+            ("sshpass -p\nls", "sshpass -p\nls"),
+        ] {
+            assert_eq!(mascarar_sshpass(texto), esperado);
+        }
+        assert_eq!(
+            mascarar_redis("redis-cli -a 'x y' ping"),
+            "redis-cli -a <segredo> ping"
+        );
+    }
+
     /// Entradas de 2 MB terminam logo e saem todas mascaradas. O prazo é folgado para a compilação
     /// sem otimização; com custo quadrático, seriam horas.
     #[test]
@@ -468,7 +542,7 @@ mod testes {
             (format!("{inicio}{}", parte.repeat(vezes)), vezes)
         };
         type Funcao = fn(&str) -> String;
-        let casos: [(Funcao, &str, &str, usize); 9] = [
+        let casos: [(Funcao, &str, &str, usize); 11] = [
             (mascarar_curl, "curl ", "-u a:hunter ", 1),
             (mascarar_curl, "", "curl -u a:hunter ", 1),
             (mascarar_curl, "", "curl \"-ua:hunter\"\n", 1),
@@ -478,6 +552,8 @@ mod testes {
             (mascarar_mysql, "", "mysql \"-phunter\" ", 1),
             (mascarar_mysql, "", "{\"c\":\"mysql -phunter\"},", 1),
             (mascarar_mysql, "", "mysql mariadb ", 0),
+            (mascarar_sshpass, "", "sshpass -p hunter ", 1),
+            (mascarar_redis, "redis-cli ", "-a hunter ", 1),
         ];
         let inicio = Instant::now();
         for (funcao, comeco, parte, trocas) in casos {

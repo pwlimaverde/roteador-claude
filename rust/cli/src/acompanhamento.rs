@@ -8,7 +8,7 @@
 use crate::armazem::ler_json;
 use crate::caminhos::Caminhos;
 use crate::continuidade::{
-    cauda, curto, de_iso, fechar_turno_de_recado, minutos, processo_vivo, proj, resumo,
+    cauda, curto, de_iso, em_turno, fechar_turno_de_recado, minutos, processo_vivo, proj, resumo,
     retomada_em_fork, Continuidade,
 };
 use crate::relogio::{agora, hora_local, reset_do_texto};
@@ -331,9 +331,21 @@ fn inicio_do_fork(estado: &Map<String, Value>, sid: &str) -> Option<i64> {
         .flatten()
 }
 
-/// O subagente `a` saiu do lançamento que fez a reserva `r`?
+/// A reserva `r` é do lançamento de `a`, ou de uma mensagem a ele?
 fn da_chamada(r: &Value, a: &Agente) -> bool {
-    !a.chamada.is_empty() && campo(r, "chamada").as_str() == Some(&a.chamada)
+    campo(r, "agente").as_str() == Some(&a.id)
+        || (!a.chamada.is_empty() && campo(r, "chamada").as_str() == Some(&a.chamada))
+}
+
+/// Reserva de quem foi chamado há pouco e ainda não escreveu na transcrição. Depois disso, ou se
+/// a chamada não vingou, quem responde é a situação do agente.
+fn aguardando(r: &Value, agentes: &[Agente]) -> bool {
+    let Some(em) = de_iso(campo(r, "em")) else {
+        return false;
+    };
+    let chamado = agentes.iter().find(|a| da_chamada(r, a));
+    (0..TEXTO_FINAL_S).contains(&(agora() - em))
+        && chamado.is_none_or(|a| !campo(r, "agente").is_null() && a.atividade <= em)
 }
 
 /// Worktrees que o pedido cita. Interpretar em texto livre se é para mexer ou não falha nos dois
@@ -376,12 +388,13 @@ fn fase(a: &Agente) -> Option<&'static str> {
     }
 }
 
-/// O recado ainda corresponde ao estado dos subagentes? Um que terminou não é retomado.
+/// O recado ainda corresponde ao estado dos subagentes? Um que terminou não é retomado, e o que
+/// está com a retomada em fork é assunto dela.
 fn vigente(r: &Value, agentes: &[Agente]) -> bool {
     match (campo(r, "agente").as_str(), campo(r, "assunto").as_str()) {
         (Some(id), _) => agentes
             .iter()
-            .any(|a| a.id == id && fase(a) == campo(r, "fase").as_str()),
+            .any(|a| a.id == id && a.no_fork.is_none() && fase(a) == campo(r, "fase").as_str()),
         (None, Some("andamento")) => agentes.iter().any(|a| a.situacao == Situacao::Ativo),
         _ => true,
     }
@@ -611,8 +624,7 @@ impl Continuidade<'_> {
                 };
                 let marca = json!(format!("{fase} {}", a.atividade));
                 // O fork assumiu o trabalho dele: mandar retomar aqui o duplicaria.
-                let no_fork = fase != "limite" && a.no_fork.is_some();
-                if !no_fork && *campo(&antes, &a.id) != marca {
+                if a.no_fork.is_none() && *campo(&antes, &a.id) != marca {
                     let texto = match fase {
                         "calado" => format!(
                             "Um subagente parou de dar sinal sem entregar o relatório. Confira e avise o dono.\n{}",
@@ -811,9 +823,8 @@ impl Continuidade<'_> {
             let perdida = match self.sessao_viva(sid) {
                 None => true,
                 Some(v) => {
-                    let ocupada = campo(&v, "status").as_str() == Some("busy")
-                        && !self.ocupada_so_com_subagentes(s, sid);
-                    !ocupada && momento - desde > CONTINUACAO_S
+                    // Com subagente trabalhando, a sessão também está na continuação.
+                    !em_turno(&v) && momento - desde > CONTINUACAO_S
                 }
             };
             if perdida {
@@ -953,6 +964,15 @@ impl Continuidade<'_> {
         )
     }
 
+    /// Subagentes de todas as sessões abertas.
+    fn agentes_vivos(&self, estado: &Map<String, Value>) -> Vec<Agente> {
+        self.sessoes_vivas()
+            .iter()
+            .filter_map(|v| transcricao(self.c, estado, &v.sid).map(|t| da_sessao(&t, &v.sid)))
+            .flatten()
+            .collect()
+    }
+
     /// Recusa do `Agent` quando o worktree citado no pedido já tem dono.
     pub fn worktree_ocupado(
         &self,
@@ -972,23 +992,13 @@ impl Continuidade<'_> {
         let momento = agora();
         // A reserva dura enquanto o subagente lançado existir na sessão viva. Antes da
         // transcrição dele, ou se o lançamento não vingou, vale por um prazo curto.
-        let agentes: Vec<Agente> = self
-            .sessoes_vivas()
-            .iter()
-            .filter_map(|v| transcricao(self.c, estado, &v.sid).map(|t| da_sessao(&t, &v.sid)))
-            .flatten()
-            .collect();
-        let lancado = |r: &Value| agentes.iter().any(|a| da_chamada(r, a));
+        let agentes = self.agentes_vivos(estado);
         let reservas = lista_mut(estado, "reservas_worktree");
-        reservas.retain(|r| {
-            lancado(r)
-                || de_iso(campo(r, "em"))
-                    .is_some_and(|t| (0..TEXTO_FINAL_S).contains(&(momento - t)))
-        });
-        // As de quem já tem transcrição quem confere é `ocupantes`, pela situação dele.
+        reservas.retain(|r| aguardando(r, &agentes) || agentes.iter().any(|a| da_chamada(r, a)));
+        // As de quem já escreveu quem confere é `ocupantes`, pela situação dele.
         let reservadas: Vec<String> = reservas
             .iter()
-            .filter(|r| !lancado(r))
+            .filter(|r| aguardando(r, &agentes))
             .filter_map(|r| campo(r, "raiz").as_str().map(str::to_string))
             .collect();
         let eu = campo(entrada, "agent_id").as_str().unwrap_or(sid);
@@ -1022,8 +1032,8 @@ impl Continuidade<'_> {
             }
             if reservadas.contains(&nome) {
                 return Some(format!(
-                    "[continuidade] Outro agente acabou de ser lançado no worktree {nome}. Nunca dois agentes no mesmo \
-                     worktree: use outro ou passe o trabalho ao que foi lançado. Se o pedido não altera nada nesse \
+                    "[continuidade] Outro agente acabou de ser chamado para o worktree {nome}. Nunca dois agentes no mesmo \
+                     worktree: use outro ou passe o trabalho a ele. Se o pedido não altera nada nesse \
                      worktree, repita-o com a linha `somente leitura: {nome}`."
                 ));
             }
@@ -1039,10 +1049,11 @@ impl Continuidade<'_> {
     }
 
     /// `SendMessage` acorda um subagente parado: recusa se a retomada em fork já faz o trabalho
-    /// dele, ou se outro está no worktree dele.
+    /// dele, ou se outro está no worktree dele ou foi chamado para ele. Aceita, reserva o worktree
+    /// como o `Agent`.
     pub fn mensagem_recusada(
         &self,
-        estado: &Map<String, Value>,
+        estado: &mut Map<String, Value>,
         entrada: &Value,
         sid: &str,
     ) -> Option<String> {
@@ -1063,22 +1074,46 @@ impl Continuidade<'_> {
         let reservas = estado.get("reservas_worktree").and_then(Value::as_array);
         // Quem só leu não tem worktree próprio: vale o que o lançamento reservou.
         let mut raizes = reservas_de(reservas, &alvo);
-        raizes.extend(alvo.worktree);
+        raizes.extend(alvo.worktree.clone());
         let eu = campo(entrada, "agent_id").as_str().unwrap_or(sid);
-        let (raiz, dono) = raizes.iter().filter(|r| ligado(r)).find_map(|r| {
-            self.ocupantes(estado, r, &[para, eu, sid])
+        raizes.retain(|r| ligado(r));
+        raizes.sort();
+        raizes.dedup();
+        let agentes = self.agentes_vivos(estado);
+        for raiz in &raizes {
+            let dono = self
+                .ocupantes(estado, raiz, &[para, eu, sid])
                 .into_iter()
                 .find(|a| a.situacao == Situacao::Ativo)
-                .map(|a| (r, a))
-        })?;
-        Some(format!(
-            "[continuidade] O worktree {} está em uso pelo agente `{}` ({}, sessão {}). Nunca dois agentes no mesmo \
-             worktree: espere-o terminar antes de retomar `{para}`.",
-            raiz.display(),
-            dono.id,
-            dono.tipo,
-            dono.sessao
-        ))
+                .map(|a| format!("pelo agente `{}` ({}, sessão {})", a.id, a.tipo, a.sessao));
+            let nome = raiz.to_string_lossy();
+            let chamado = || {
+                let reservas = estado.get("reservas_worktree").and_then(Value::as_array)?;
+                reservas
+                    .iter()
+                    .any(|r| {
+                        campo(r, "raiz").as_str() == Some(&*nome)
+                            && !da_chamada(r, &alvo)
+                            && aguardando(r, &agentes)
+                    })
+                    .then(|| "por um agente que acabou de ser chamado".to_string())
+            };
+            if let Some(quem) = dono.or_else(chamado) {
+                return Some(format!(
+                    "[continuidade] O worktree {nome} está em uso {quem}. Nunca dois agentes no mesmo worktree: \
+                     espere-o terminar antes de retomar `{para}`."
+                ));
+            }
+        }
+        let em = escrever_iso(agora());
+        let lista = lista_mut(estado, "reservas_worktree");
+        lista.retain(|r| campo(r, "agente").as_str() != Some(para));
+        lista.extend(
+            raizes
+                .iter()
+                .map(|r| json!({"raiz": r.to_string_lossy(), "em": em, "agente": para})),
+        );
+        None
     }
 
     /// Worktrees em que a retomada de `s` vai mexer: o da sessão e os dos subagentes parados.

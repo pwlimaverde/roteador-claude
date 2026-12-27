@@ -328,6 +328,28 @@ impl<'a> Continuidade<'a> {
         estado
     }
 
+    /// Guarda uma cópia do estado ilegível antes de ele ser regravado: ele tem todas as sessões.
+    /// Sem conseguir ler ou copiar, devolve o erro, e nada é gravado por cima.
+    fn preservar_ilegivel(&self) -> io::Result<()> {
+        let arquivo = self.arq_estado();
+        let bytes = match fs::read(&arquivo) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.is_object()) {
+            return Ok(());
+        }
+        let nome = format!("estado.ilegivel-{}-{}.json", agora(), std::process::id());
+        let temporario = self.dir().join(format!("{nome}.tmp"));
+        gravar_atomico(&self.dir().join(&nome), &temporario, &bytes)?;
+        self.registrar_log(
+            "estado_ilegivel",
+            &[("copia", json!(nome)), ("bytes", json!(bytes.len()))],
+        );
+        Ok(())
+    }
+
     fn gravar_estado(&self, estado: &Map<String, Value>) -> io::Result<()> {
         fs::create_dir_all(self.dir())?;
         let temporario = self
@@ -345,6 +367,9 @@ impl<'a> Continuidade<'a> {
         fs::create_dir_all(self.dir())?;
         let resultado = {
             let _trava = travar(&self.dir().join("estado.lock"), Duration::from_secs(5))?;
+            if gravar {
+                self.preservar_ilegivel()?;
+            }
             let mut estado = self.ler_estado();
             let saida = corpo(self, &mut estado)?;
             if gravar {
@@ -839,9 +864,7 @@ impl<'a> Continuidade<'a> {
         if !tem {
             return String::new();
         }
-        if self
-            .sessao_viva(&sid)
-            .is_some_and(|v| campo(&v, "status").as_str() == Some("busy"))
+        if self.sessao_viva(&sid).is_some_and(|v| em_turno(&v))
             && !self.ocupada_so_com_subagentes(s, &sid)
         {
             self.registrar_log(
@@ -1843,6 +1866,12 @@ pub fn juntar(partes: &[&str]) -> String {
         .copied()
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// O registro da sessão diz que há um turno em curso? `waiting` é o turno parado num pedido de
+/// permissão (conferido no Claude Code 2.1.358, com `waitingFor: "permission prompt"`).
+pub(crate) fn em_turno(registro: &Value) -> bool {
+    matches!(campo(registro, "status").as_str(), Some("busy" | "waiting"))
 }
 
 /// A tarefa está com o trabalhador de uma retomada em fork; esta é a sessão original.
