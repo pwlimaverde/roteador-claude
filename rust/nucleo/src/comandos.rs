@@ -285,24 +285,28 @@ fn valor_sshpass(
     abertas: &mut Abertas,
 ) -> Option<(usize, usize)> {
     let (inicio, fim) = valor_separado(texto, opcao, fim_da_opcao, abertas)?;
-    let separado = texto
-        .get(fim_da_opcao..inicio)?
-        .chars()
-        .all(|c| matches!(c, ' ' | '\t'))
-        && inicio > fim_da_opcao;
-    let resto = texto.get(fim..)?.lines().next().unwrap_or_default();
-    let seguinte = resto
-        .strip_prefix(' ')
-        .and_then(|r| r.split_whitespace().next());
-    let programa = |p: &str| {
-        let nome = p.rsplit('/').next().unwrap_or(p);
-        ["ssh", "scp", "sftp", "rsync", "sudo", "autossh", "git"]
-            .iter()
-            .any(|c| nome.trim_start_matches(['"', '\'', '\\']).starts_with(c))
-    };
-    let prosa = separado
-        && LIGACAO.contains(&texto.get(inicio..fim)?)
-        && seguinte.is_some_and(|p| !programa(p));
+    let entre = texto.get(fim_da_opcao..inicio)?;
+    if entre.is_empty()
+        || !entre.chars().all(|c| matches!(c, ' ' | '\t'))
+        || !LIGACAO.contains(&texto.get(inicio..fim)?)
+    {
+        return Some((inicio, fim));
+    }
+    // Só a palavra seguinte, na mesma linha: ler o resto a cada comando seria reler o texto.
+    let seguinte = texto
+        .get(fim..)?
+        .trim_start_matches([' ', '\t'])
+        .split(char::is_whitespace)
+        .next()
+        .unwrap_or_default();
+    let nome = seguinte.rsplit('/').next().unwrap_or(seguinte);
+    let nome = nome.trim_start_matches(['"', '\'', '\\']);
+    let programa = ["ssh", "scp", "sftp", "rsync", "sudo", "autossh", "git"]
+        .iter()
+        .any(|p| nome.starts_with(p));
+    // O texto pode acabar aqui, ou a aspa de fora fechar: sem outra palavra, é a senha.
+    let continua = seguinte.starts_with(|c: char| c.is_alphanumeric() || c == '-');
+    let prosa = continua && !programa;
     (!prosa).then_some((inicio, fim))
 }
 
@@ -574,6 +578,11 @@ mod testes {
             ),
             ("sshpass -p para", "sshpass -p <segredo>"),
             (
+                r#"{"cmd":"sshpass -p para","user":"ana"}"#,
+                r#"{"cmd":"sshpass -p <segredo>","user":"ana"}"#,
+            ),
+            ("sshpass -p para\nls", "sshpass -p <segredo>\nls"),
+            (
                 "sshpass -ppara passar a senha",
                 "sshpass -p<segredo> passar a senha",
             ),
@@ -596,7 +605,7 @@ mod testes {
             (format!("{inicio}{}", parte.repeat(vezes)), vezes)
         };
         type Funcao = fn(&str) -> String;
-        let casos: [(Funcao, &str, &str, usize); 11] = [
+        let casos: [(Funcao, &str, &str, usize); 12] = [
             (mascarar_curl, "curl ", "-u a:hunter ", 1),
             (mascarar_curl, "", "curl -u a:hunter ", 1),
             (mascarar_curl, "", "curl \"-ua:hunter\"\n", 1),
@@ -607,6 +616,7 @@ mod testes {
             (mascarar_mysql, "", "{\"c\":\"mysql -phunter\"},", 1),
             (mascarar_mysql, "", "mysql mariadb ", 0),
             (mascarar_sshpass, "", "sshpass -p hunter ", 1),
+            (mascarar_sshpass, "", "sshpass -p para x ", 0),
             (mascarar_redis, "redis-cli ", "-a hunter ", 1),
         ];
         let inicio = Instant::now();
