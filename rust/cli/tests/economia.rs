@@ -1,4 +1,4 @@
-//! Economia da sessão coordenadora: compactação, resposta direta e instruções do resumo.
+//! Economia da sessão principal: compactação, resposta direta e instruções do resumo.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -59,7 +59,7 @@ impl Casa {
     }
     fn janela(&self) -> Value {
         let v: Value = serde_json::from_str(&fs::read_to_string(self.ajustes()).unwrap()).unwrap();
-        v["modelSettings"]["claude-haiku-5-5"]["autoCompactWindow"].clone()
+        v["modelSettings"][OPUS]["autoCompactWindow"].clone()
     }
     /// Contexto injetado para uma mensagem, com a sessão num modelo e tamanho dados.
     fn mensagem(&self, modelo: &str, tokens: u64, nivel: &str, texto: f64) -> String {
@@ -97,24 +97,62 @@ impl Casa {
 }
 
 const HAIKU: &str = "claude-haiku-5-5";
+const OPUS: &str = "claude-opus-5-6";
 
 #[test]
 fn ligar_aplica_o_limite_sem_perder_ajustes() {
     let c = Casa::novo();
-    let antes = json!({"env": {"X": "1"}, "modelSettings": {HAIKU: {"effortLevel": "low"}}});
+    let antes = json!({"env": {"X": "1"}, "modelSettings": {OPUS: {"effortLevel": "low"},
+        HAIKU: {"autoCompactWindow": 130_000}}});
     fs::write(c.ajustes(), antes.to_string()).unwrap();
     assert_eq!(c.rodar(&["modo", "on"], "").0, 0);
-    assert_eq!(c.janela(), 130_000);
+    assert_eq!(c.janela(), 200_000);
     let v: Value = serde_json::from_str(&fs::read_to_string(c.ajustes()).unwrap()).unwrap();
     assert_eq!(v["env"]["X"], "1");
-    assert_eq!(v["modelSettings"][HAIKU]["effortLevel"], "low");
+    assert_eq!(v["modelSettings"][OPUS]["effortLevel"], "low");
+    // O limite gravado por uma versão anterior, em outro modelo, continua lá.
+    assert_eq!(v["modelSettings"][HAIKU]["autoCompactWindow"], 130_000);
     // A escolha da pessoa não é desfeita ao religar.
     assert_eq!(c.rodar(&["modo", "compactar", "auto"], "").0, 0);
     c.rodar(&["modo", "on"], "");
     assert_eq!(c.janela(), "auto");
-    c.rodar(&["modo", "compactar", "200k"], "");
-    assert_eq!(c.janela(), 200_000);
+    c.rodar(&["modo", "compactar", "300k"], "");
+    assert_eq!(c.janela(), 300_000);
     assert_eq!(c.rodar(&["modo", "compactar", "50k"], "").0, 1);
+    assert_eq!(c.janela(), 300_000);
+}
+
+/// Limite geral ou em outra forma do nome do modelo também é escolha da pessoa.
+#[test]
+fn ligar_respeita_limite_geral_e_variantes_do_modelo() {
+    for antes in [
+        json!({"autoCompactWindow": 700_000}),
+        json!({"modelSettings": {"claude-opus-5-6[1m]": {"autoCompactWindow": 800_000}}}),
+        json!({"modelSettings": {"claude-opus-5-6-20261101": {"autoCompactWindow": 800_000}}}),
+        json!({"modelSettings": {"opus": {"autoCompactWindow": "auto"}}}),
+    ] {
+        let c = Casa::novo();
+        fs::write(c.ajustes(), antes.to_string()).unwrap();
+        assert_eq!(c.rodar(&["modo", "on"], "").0, 0);
+        let v: Value = serde_json::from_str(&fs::read_to_string(c.ajustes()).unwrap()).unwrap();
+        assert_eq!(v["modelSettings"], antes["modelSettings"]);
+        let geral = &antes["autoCompactWindow"];
+        let esperado = if geral.is_null() {
+            &json!(200_000)
+        } else {
+            geral
+        };
+        assert_eq!(&v["autoCompactWindow"], esperado);
+        // O pedido explícito continua gravando.
+        assert_eq!(c.rodar(&["modo", "compactar", "300k"], "").0, 0);
+        assert_eq!(c.janela(), 300_000, "{antes}");
+    }
+    // Variante sem limite, ou de outro modelo, não é escolha.
+    let c = Casa::novo();
+    let antes = json!({"modelSettings": {"claude-opus-5-6[1m]": {"effortLevel": "low"},
+        "sonnet": {"autoCompactWindow": 800_000}}});
+    fs::write(c.ajustes(), antes.to_string()).unwrap();
+    c.rodar(&["modo", "on"], "");
     assert_eq!(c.janela(), 200_000);
 }
 
@@ -139,6 +177,29 @@ fn instalar_grava_os_limites_gerais() {
     assert_eq!(v["bashOutputMaxChars"], 12_000);
 }
 
+/// O limite geral que o próprio roteador grava não pode passar por escolha da pessoa.
+#[test]
+fn limite_do_modelo_vale_junto_com_o_geral() {
+    let projeto = |c: &Casa| c.projeto().display().to_string();
+    for instalar_antes in [false, true] {
+        let c = Casa::novo();
+        let cfg = c.projeto().join(".claude/roteador/config.json");
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        v["economia"]["compactar_em"] = json!(300_000);
+        fs::write(&cfg, v.to_string()).unwrap();
+        if instalar_antes {
+            assert_eq!(c.rodar(&["instalar", "--projeto", &projeto(&c)], "").0, 0);
+        }
+        // Religar não muda nada.
+        for _ in 0..2 {
+            assert_eq!(c.rodar(&["modo", "on"], "").0, 0);
+            let v: Value = serde_json::from_str(&fs::read_to_string(c.ajustes()).unwrap()).unwrap();
+            assert_eq!(c.janela(), 300_000, "instalar antes: {instalar_antes}");
+            assert_eq!(v["autoCompactWindow"], 200_000);
+        }
+    }
+}
+
 #[test]
 fn ajustes_ilegiveis_ficam_intactos() {
     let c = Casa::novo();
@@ -152,17 +213,29 @@ fn ajustes_ilegiveis_ficam_intactos() {
 fn pergunta_simples_e_respondida_na_sessao_pequena() {
     let c = Casa::novo();
     c.rodar(&["modo", "on"], "");
-    let direto = |t: &str| t.contains("responda você mesmo") && !t.contains("SÓ coordenadora");
-    assert!(direto(&c.mensagem(HAIKU, 60_000, "simples", 0.9)));
-    // Sessão grande, outro modelo, nível maior ou entrega de código: delega.
+    let direto = |t: &str| t.contains("responda você mesmo") && !t.contains("Se delegar, use");
+    // Do modelo do nível para cima, até o teto.
+    for (modelo, tokens) in [
+        (HAIKU, 60_000),
+        ("claude-sonnet-5-6", 60_000),
+        (OPUS, 60_000),
+        (OPUS, 200_000),
+    ] {
+        let t = c.mensagem(modelo, tokens, "simples", 0.9);
+        assert!(direto(&t), "{modelo} {tokens}: {t}");
+    }
+    // Sessão grande, modelo desconhecido, nível maior ou entrega de código: a decisão traz o delegado.
     for (modelo, tokens, nivel, texto) in [
-        (HAIKU, 150_000, "simples", 0.9),
-        ("claude-opus-5-6", 60_000, "simples", 0.9),
-        (HAIKU, 60_000, "dificil", 0.9),
-        (HAIKU, 60_000, "simples", 0.1),
+        (OPUS, 200_001, "simples", 0.9),
+        ("outro-modelo", 60_000, "simples", 0.9),
+        (OPUS, 60_000, "dificil", 0.9),
+        (OPUS, 60_000, "simples", 0.1),
     ] {
         let t = c.mensagem(modelo, tokens, nivel, texto);
-        assert!(t.contains("SÓ coordenadora") && !direto(&t), "{t}");
+        assert!(
+            t.contains("Se delegar, use") && t.contains("`model: ") && !direto(&t),
+            "{t}"
+        );
     }
     assert_eq!(c.rodar(&["modo", "direto", "off"], "").0, 0);
     assert!(!direto(&c.mensagem(HAIKU, 60_000, "simples", 0.9)));
@@ -171,13 +244,27 @@ fn pergunta_simples_e_respondida_na_sessao_pequena() {
     let (_, saida) = c.rodar(&["modo", "direto", "80k"], "");
     assert!(saida.contains("80000"), "{saida}");
     let (_, saida) = c.rodar(&["modo", "direto", "on"], "");
-    assert!(saida.contains("100000"), "{saida}");
+    assert!(saida.contains("200000"), "{saida}");
     assert!(direto(&c.mensagem(HAIKU, 60_000, "simples", 0.9)));
 }
 
 #[test]
+fn ligar_indica_o_modelo_da_configuracao() {
+    let c = Casa::novo();
+    let (_, saida) = c.rodar(&["modo", "on"], "");
+    assert!(saida.contains("/model claude-opus-5-6"), "{saida}");
+    // Quem já tem a configuração antiga continua com a escolha dela.
+    let cfg = c.projeto().join(".claude/roteador/config.json");
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    v["economia"]["modelo_coordenador"] = json!(HAIKU);
+    fs::write(&cfg, v.to_string()).unwrap();
+    let (_, saida) = c.rodar(&["modo", "on"], "");
+    assert!(saida.contains("/model claude-haiku-5-5"), "{saida}");
+}
+
+#[test]
 fn sombra_registra_a_resposta_direta_como_o_modo_on() {
-    for (tokens, esperado) in [(60_000, json!(true)), (150_000, Value::Null)] {
+    for (tokens, esperado) in [(60_000, json!(true)), (250_000, Value::Null)] {
         for modo in ["on", "sombra"] {
             let c = Casa::novo();
             assert_eq!(c.rodar(&["modo", modo], "").0, 0);

@@ -3,6 +3,27 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
+## [Não lançado]
+
+### Alterado
+- Modo `on`: a sessão principal deixa de ser só coordenadora. Ela responde, confere e faz o que cabe em
+  cerca de 10 chamadas de ferramenta, e delega o trabalho grande ou isolável no modelo indicado. O
+  pedido ao subagente passa a exigir a evidência de cada fato.
+- Resposta direta: vale em modelo igual ou superior ao do nível (Haiku, Sonnet, Opus), e um subagente
+  anterior na tarefa não a impede mais. Se ele consta como em andamento, o texto traz o `agent_id` e
+  manda usar SendMessage em vez de abrir outro. Se a retomada automática assumiu o trabalho dele, ou
+  se o limite ainda não reabriu, o texto manda esperar, na resposta direta e na delegação.
+- Padrões de `economia`: `modelo_coordenador` `claude-opus-5-6`, `compactar_em` 200000 e
+  `direto_ate_tokens` 200000. Um `config.json` já existente não é alterado; veja como atualizar no README.
+- Retomada após limite: o pedido de SendMessage só vale se havia subagente, porque a sessão principal
+  pode ter feito o trabalho ela mesma.
+- `/roteador:roteador on` indica o modelo da configuração, em vez de sempre o Haiku.
+
+### Corrigido
+- `/roteador:roteador on` não grava mais o limite de compactação por cima de um limite geral
+  (`autoCompactWindow` no topo do `settings.json`) ou de outra forma do nome do modelo (`[1m]`, data,
+  apelido). `/roteador:roteador compactar <n>` continua gravando.
+
 ## [0.10.0] — 2026-12-27
 
 Inclui tudo o que está em 0.9.0, abaixo, que não teve release própria.

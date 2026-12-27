@@ -7,6 +7,7 @@ use crate::caminhos::Caminhos;
 use crate::roteador::{atualizar_sessao, ler_modo, ler_sessao};
 use regex::Regex;
 use roteador_nucleo::json::campo;
+use roteador_nucleo::politica;
 use serde_json::{json, Value};
 
 const AVISAR_APOS: u64 = 12;
@@ -43,9 +44,7 @@ fn faltas(pedido: &str) -> Vec<&'static str> {
 
 /// Sinônimo aceito no parâmetro `model`.
 fn sinonimo(modelo: &str) -> Option<&'static str> {
-    ["haiku", "sonnet", "opus"]
-        .into_iter()
-        .find(|m| modelo.contains(m))
+    politica::FAMILIAS.into_iter().find(|m| modelo.contains(m))
 }
 
 /// Chamada de `Agent` da conversa principal, no modo `on`: o pedido e o ID da sessão.

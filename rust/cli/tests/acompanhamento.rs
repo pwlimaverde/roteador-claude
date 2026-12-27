@@ -722,6 +722,114 @@ fn recusa_nao_conta_como_subagente_aberto_e_sombra_nao_recusa() {
     assert_eq!(c.lancar(&pedido), "");
 }
 
+/// Tarefa com o subagente lançado e sem fim registrado; ele parou com `ultima`.
+fn tarefa_com_subagente(c: &Cena, ultima: Value) {
+    c.p.responder(json!({
+        "nivel": {"choice": "rotina", "confidence": 0.99},
+        "especialista": {"choice": "general-purpose", "confidence": 0.9},
+        "risco": {"noul": 0.0}}));
+    c.evento(
+        "UserPromptSubmit",
+        json!({"prompt": "cria o endpoint de exportação de pedidos"}),
+    );
+    let pedido = json!({"subagent_type": "general-purpose", "model": "sonnet"});
+    for (nome, resposta) in [
+        ("PreToolUse", json!(null)),
+        (
+            "PostToolUse",
+            json!({"agentId": AGENTE, "status": "async_launched"}),
+        ),
+    ] {
+        c.evento(
+            nome,
+            json!({"tool_name": "Agent", "tool_use_id": "u1", "tool_input": pedido,
+                   "tool_response": resposta}),
+        );
+    }
+    c.subagente(AGENTE, &[c.editando(), ultima], 900);
+}
+
+/// Mensagem do dono sobre a tarefa: o contexto que a sessão recebe.
+fn perguntar(c: &Cena, nivel: &str) -> String {
+    c.p.responder(json!({
+        "nivel": {"choice": nivel, "confidence": 0.99},
+        "especialista": {"choice": "general-purpose", "confidence": 0.9},
+        "risco": {"noul": 0.0}, "entregavel_texto": {"noul": 0.9}}));
+    let fala = json!({"type": "assistant", "message": {"model": "claude-opus-5-6",
+        "usage": {"input_tokens": 60_000}}});
+    fs::write(c.transcript(), format!("{fala}\n")).unwrap();
+    let pergunta = format!("@{} o que falta nisso?", c.p.tarefa());
+    let saida = c.evento("UserPromptSubmit", json!({"prompt": pergunta})).1;
+    let v: Value = serde_json::from_str(&saida).unwrap();
+    let texto = v["hookSpecificOutput"]["additionalContext"].as_str();
+    texto.unwrap().to_string()
+}
+
+/// O aviso não manda usar o SendMessage que a continuidade recusa.
+#[test]
+fn com_o_fork_no_ar_a_decisao_manda_esperar_o_relatorio() {
+    let c = Cena::nova();
+    tarefa_com_subagente(&c, limite(900));
+    em_retomada(&c, std::process::id());
+    for (nivel, direta) in [("simples", true), ("rotina", false)] {
+        let texto = perguntar(&c, nivel);
+        assert_eq!(texto.contains("responda você mesmo"), direta, "{texto}");
+        assert!(texto.contains("não mande SendMessage"), "{texto}");
+        assert!(!texto.contains("Consta como em andamento"), "{texto}");
+    }
+    assert!(c.mandar(AGENTE).contains("retomada automática"));
+    // Acabou o fork: volta a valer o SendMessage.
+    c.mudar(|s| s["retomada_pid"] = json!(pid_morto()));
+    let texto = perguntar(&c, "simples");
+    assert!(texto.contains("Consta como em andamento"), "{texto}");
+    assert_eq!(c.mandar(AGENTE), "");
+}
+
+/// Antes do reset, a decisão diz o mesmo que o recado: só depois da hora, sem substituto.
+#[test]
+fn com_o_limite_fechado_a_decisao_manda_esperar_o_reset() {
+    let c = Cena::nova();
+    let hora = (agora() + 2 * 3600).rem_euclid(86_400) / 3600;
+    let ampm = if hora < 12 { "am" } else { "pm" };
+    let doze = if hora % 12 == 0 { 12 } else { hora % 12 };
+    let mut parada = limite(900);
+    parada["message"]["content"][0]["text"] = json!(format!(
+        "You've hit your session limit · resets {doze}:00{ampm} (UTC)"
+    ));
+    tarefa_com_subagente(&c, parada);
+    c.verificar();
+    let recado = c.acordar();
+    assert!(recado.contains("Não abra substituto"), "{recado}");
+    let texto = perguntar(&c, "simples");
+    assert!(texto.contains("responda você mesmo"), "{texto}");
+    assert!(texto.contains("SendMessage só depois de"), "{texto}");
+    assert!(!texto.contains("Consta como em andamento"), "{texto}");
+}
+
+/// Com o aviso de esperar, a linha geral de continuação sai; sem ele, continua.
+#[test]
+fn aviso_de_esperar_tira_a_linha_geral_de_continuacao() {
+    for no_inicio in [true, false] {
+        let c = Cena::nova();
+        c.p.config(|v| v["regras"]["no_inicio"] = json!(no_inicio));
+        tarefa_com_subagente(&c, limite(900));
+        em_retomada(&c, std::process::id());
+        let texto = perguntar(&c, "rotina");
+        assert!(texto.contains("não mande SendMessage"), "{texto}");
+        assert!(!texto.contains("É continuação"), "{no_inicio}: {texto}");
+        c.mudar(|s| s["retomada_pid"] = json!(pid_morto()));
+        let texto = perguntar(&c, "rotina");
+        assert!(!texto.contains("não mande SendMessage"), "{texto}");
+        let linha = if no_inicio {
+            "prefira SendMessage"
+        } else {
+            "continue com SendMessage em vez de abrir outro."
+        };
+        assert!(texto.contains("É continuação"), "{no_inicio}: {texto}");
+        assert!(texto.contains(linha), "{no_inicio}: {texto}");
+    }
+}
+
 /// O recado na fila manda retomar o subagente; se o fork começa antes da entrega, ele não sai.
 #[test]
 fn recado_na_fila_cai_quando_o_fork_assume() {

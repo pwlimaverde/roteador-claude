@@ -960,8 +960,8 @@ impl<'a> Verificador<'a> {
             if fork {
                 // Fork: os subagentes são da sessão original; SendMessage não os alcança daqui.
                 linhas.push(format!(
-                    "Subagentes da tarefa (na sessão original, não retomáveis daqui): {lista}. Abra um novo com o \
-                     mesmo especialista e modelo e passe o contexto."
+                    "Subagentes da tarefa (na sessão original, não retomáveis daqui): {lista}. Se for \
+                     delegar, abra um novo com o mesmo especialista e modelo e passe o contexto."
                 ));
             } else {
                 linhas.push(format!(
