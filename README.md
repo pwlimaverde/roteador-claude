@@ -125,7 +125,8 @@ continua manual: apagar a conversa sem pedido perderia contexto.
 antigos em `economia` (`claude-haiku-5-5`, 130000 e 100000), eles continuam valendo: troque por
 `claude-opus-5-6`, 200000 e 200000. Sem a seção `economia`, os padrões novos já valem. Nos dois casos,
 rode `/roteador:roteador on` de novo para gravar o limite do Opus. Se já houver um limite geral (a 0.10.0
-grava 200 mil), ele é mantido e vale também para o Opus; para outro valor, use `/roteador:roteador compactar`.
+grava 200 mil), ele é mantido e vale também para o modelo recomendado, seja qual for: o `on` avisa que o
+`compactar_em` do `config.json` não foi aplicado. Para outro valor, use `/roteador:roteador compactar`.
 
 Cada compactação fica em `.claude/roteador/compactacoes.jsonl` (tamanhos, tempo e, se houve resumo, o
 motivo). Desative o plugin `fast-jev-compaction`, se o tiver: os dois tratariam o mesmo evento.

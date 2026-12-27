@@ -370,3 +370,26 @@ fn compactar_pelo_jev_com_controle() {
     let (codigo, saida) = c.rodar(&["compactar"], "lixo");
     assert_eq!((codigo, saida.contains("motivo")), (0, true));
 }
+
+/// `config.json` antigo com limite geral já gravado: o `on` diz que o valor não foi aplicado.
+#[test]
+fn ligar_avisa_quando_o_limite_da_configuracao_nao_entra() {
+    let c = Casa::novo();
+    let cfg = c.projeto().join(".claude/roteador/config.json");
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    v["economia"]["modelo_coordenador"] = json!("claude-haiku-5-5");
+    v["economia"]["compactar_em"] = json!(130_000);
+    fs::write(&cfg, v.to_string()).unwrap();
+    fs::write(c.ajustes(), r#"{"autoCompactWindow": 200000}"#).unwrap();
+    let (codigo, saida) = c.rodar(&["modo", "on"], "");
+    assert_eq!(codigo, 0);
+    assert!(
+        saida.contains("compactar_em (130000) não foi aplicado"),
+        "{saida}"
+    );
+    assert!(saida.contains("compactar 130000"), "{saida}");
+    // Gravado o valor pedido, não há o que avisar.
+    c.rodar(&["modo", "compactar", "130000"], "");
+    let saida = c.rodar(&["modo", "on"], "").1;
+    assert!(!saida.contains("não foi aplicado"), "{saida}");
+}

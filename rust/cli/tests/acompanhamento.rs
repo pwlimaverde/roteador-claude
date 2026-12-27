@@ -778,8 +778,11 @@ fn com_o_fork_no_ar_a_decisao_manda_esperar_o_relatorio() {
         assert!(!texto.contains("Consta como em andamento"), "{texto}");
     }
     assert!(c.mandar(AGENTE).contains("retomada automática"));
-    // Acabou o fork: volta a valer o SendMessage.
-    c.mudar(|s| s["retomada_pid"] = json!(pid_morto()));
+    // Acabou o fork sem relatório: volta a valer o SendMessage.
+    c.mudar(|s| {
+        s["retomada_pid"] = json!(pid_morto());
+        s["retomada_relatorio"] = json!(false);
+    });
     let texto = perguntar(&c, "simples");
     assert!(texto.contains("Consta como em andamento"), "{texto}");
     assert_eq!(c.mandar(AGENTE), "");
@@ -817,7 +820,10 @@ fn aviso_de_esperar_tira_a_linha_geral_de_continuacao() {
         let texto = perguntar(&c, "rotina");
         assert!(texto.contains("não mande SendMessage"), "{texto}");
         assert!(!texto.contains("É continuação"), "{no_inicio}: {texto}");
-        c.mudar(|s| s["retomada_pid"] = json!(pid_morto()));
+        c.mudar(|s| {
+            s["retomada_pid"] = json!(pid_morto());
+            s["retomada_relatorio"] = json!(false);
+        });
         let texto = perguntar(&c, "rotina");
         assert!(!texto.contains("não mande SendMessage"), "{texto}");
         let linha = if no_inicio {
@@ -1069,4 +1075,176 @@ fn fork_com_relatorio_nao_manda_retomar() {
     assert!(!c.estado()["recados"]
         .to_string()
         .contains("sem deixar relatório"));
+}
+
+/// Depois de um fork COM relatório, a decisão avisa o mesmo que a lista: conferir antes.
+#[test]
+fn com_relatorio_do_fork_a_decisao_manda_conferir_antes_de_retomar() {
+    let c = Cena::nova();
+    tarefa_com_subagente(&c, limite(900));
+    em_retomada(&c, pid_morto());
+    c.mudar(|s| s["retomada_relatorio"] = json!(true));
+    let aviso = "confira o relatório dela antes de retomar";
+    for nivel in ["simples", "rotina"] {
+        let texto = perguntar(&c, nivel);
+        assert!(texto.contains(aviso), "{nivel}: {texto}");
+        assert!(!texto.contains("Consta como em andamento"), "{texto}");
+    }
+    let lista = c.p.rodar(&["subagentes"], "").1;
+    assert!(lista.contains(aviso), "{lista}");
+}
+
+/// Um subagente parado e outro livre: fora da resposta direta, o livre também é citado.
+#[test]
+fn aviso_cita_o_livre_ao_lado_do_parado() {
+    let c = Cena::nova();
+    tarefa_com_subagente(&c, limite(900));
+    let pedido = json!({"subagent_type": "general-purpose", "model": "sonnet"});
+    for (nome, resposta) in [
+        ("PreToolUse", json!(null)),
+        (
+            "PostToolUse",
+            json!({"agentId": "a9livre", "status": "async_launched"}),
+        ),
+    ] {
+        c.evento(
+            nome,
+            json!({"tool_name": "Agent", "tool_use_id": "u2", "tool_input": pedido,
+                   "tool_response": resposta}),
+        );
+    }
+    // Parou depois do início do fork: não é ele quem faz o trabalho.
+    c.subagente("a9livre", &[c.editando(), limite(30)], 30);
+    em_retomada(&c, std::process::id());
+    for nivel in ["simples", "rotina"] {
+        let texto = perguntar(&c, nivel);
+        assert!(texto.contains("não mande SendMessage"), "{nivel}: {texto}");
+        assert!(
+            texto.contains("Consta como em andamento nesta tarefa: `a9livre`"),
+            "{nivel}: {texto}"
+        );
+    }
+}
+
+/// Outra sessão concluiu o trabalho: encerrado, o subagente sai da lista, dos recados e da
+/// decisão, e libera o worktree. Se voltar a escrever, conta de novo.
+#[test]
+fn encerrar_tira_o_subagente_de_todas_as_listas() {
+    let c = Cena::nova();
+    tarefa_com_subagente(&c, limite(900));
+    c.verificar();
+    let recado = c.estado()["recados"].to_string();
+    assert!(recado.contains("PODE RETOMAR"), "{recado}");
+    assert!(recado.contains("subagentes encerrar"), "{recado}");
+    let wt = c.worktree().display().to_string();
+    assert!(c
+        .lancar(&format!("corrija em {wt}"))
+        .contains("já tem um agente"));
+
+    let (codigo, saida, erro) = c.p.rodar(&["subagentes", "encerrar", AGENTE], "");
+    assert_eq!(codigo, 0, "{erro}");
+    assert!(saida.contains("encerrado"), "{saida}");
+    let lista = c.p.rodar(&["subagentes"], "").1;
+    assert!(!lista.contains(AGENTE), "{lista}");
+    // O recado que já estava na fila também cai.
+    c.verificar();
+    assert_eq!(c.acordar(), "");
+    let texto = perguntar(&c, "simples");
+    assert!(texto.contains("já concluiu o trabalho dele"), "{texto}");
+    assert!(!texto.contains("Consta como em andamento"), "{texto}");
+    assert_eq!(c.lancar(&format!("corrija em {wt}")), "");
+
+    // Retomado de propósito e parado outra vez, depois do encerramento.
+    let arq = c.p.base().join("continuidade/estado.json");
+    let mut v = c.estado();
+    v["agentes_encerrados"][AGENTE] = json!(iso(agora() - 1000));
+    fs::write(arq, v.to_string()).unwrap();
+    assert!(c.p.rodar(&["subagentes"], "").1.contains(AGENTE));
+}
+
+#[test]
+fn encerrar_recusa_desconhecido_e_quem_trabalha() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando()], 5);
+    let (codigo, _, erro) =
+        c.p.rodar(&["subagentes", "encerrar", AGENTE, "nao-existe"], "");
+    assert_eq!(codigo, 1);
+    assert!(erro.contains("ainda está trabalhando"), "{erro}");
+    assert!(erro.contains("nenhum subagente com este id"), "{erro}");
+    assert!(c.p.rodar(&["subagentes"], "").1.contains(AGENTE));
+    assert_eq!(c.p.rodar(&["subagentes", "encerrar"], "").0, 2);
+}
+
+/// O `SendMessage` pelo nome dado no lançamento passa pela mesma guarda que o do id.
+#[test]
+fn mensagem_pelo_nome_tambem_e_recusada() {
+    let c = Cena::nova();
+    c.evento(
+        "PreToolUse",
+        json!({"tool_name": "Agent", "tool_use_id": "u7",
+               "tool_input": {"subagent_type": "x", "name": "corretor", "prompt": "corrija"}}),
+    );
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    c.chamada_de(AGENTE, "u7");
+    c.subagente("outro", &[c.editando()], 5);
+    for alvo in [AGENTE, "corretor"] {
+        let texto = c.mandar(alvo);
+        assert!(texto.contains("está em uso"), "{alvo}: {texto}");
+    }
+    assert_eq!(c.mandar("ninguem"), "");
+    // Livre o worktree, a mensagem pelo nome reserva como a do id.
+    c.subagente("outro", &[c.editando()], 3 * 3600);
+    assert_eq!(c.mandar("corretor"), "");
+    let reservas = c.estado()["reservas_worktree"].to_string();
+    assert!(reservas.contains(AGENTE), "{reservas}");
+}
+
+/// Caminho relativo e a própria pasta da sessão reservam o worktree, como o absoluto.
+#[test]
+fn pedido_sem_caminho_absoluto_reserva_o_worktree() {
+    let c = Cena::nova();
+    c.worktree();
+    assert_eq!(c.lancar_como("u1", "crie `../wt/novo.rs`"), "");
+    assert!(c
+        .lancar_como("u2", "ajuste ../wt.")
+        .contains("acabou de ser chamado"));
+    assert_eq!(
+        c.lancar_como("u3", "somente leitura: ../wt\nconfira ../wt/a.rs"),
+        ""
+    );
+    // "e/ou" não é caminho, e a pasta do projeto não é worktree ligado.
+    assert_eq!(c.lancar_como("u4", "corrija isto e/ou aquilo"), "");
+
+    // Sessão aberta dentro do worktree, pedido sem caminho nenhum.
+    let c = Cena::nova();
+    let pasta = c.worktree();
+    let lancar = |chamada: &str, prompt: &str| {
+        c.evento(
+            "PreToolUse",
+            json!({"tool_name": "Agent", "tool_use_id": chamada, "cwd": pasta,
+                   "tool_input": {"subagent_type": "rust-implementador", "prompt": prompt}}),
+        )
+        .1
+    };
+    assert_eq!(lancar("u1", "corrija o defeito"), "");
+    assert!(lancar("u2", "corrija e/ou teste").contains("acabou de ser chamado"));
+    assert_eq!(lancar("u3", "somente leitura: ./\nrevise"), "");
+}
+
+/// O recado do próprio subagente e o "Fim" do fork saem juntos: ele aparece uma vez.
+#[test]
+fn subagente_nao_se_repete_na_mesma_entrega() {
+    let c = Cena::nova();
+    c.subagente(AGENTE, &[c.editando(), limite(900)], 900);
+    em_retomada(&c, pid_morto());
+    c.mudar(|s| {
+        s["situacao"] = json!("concluida");
+        s["retomada_relatorio"] = json!(false);
+    });
+    c.verificar();
+    let recados = c.estado()["recados"].clone();
+    assert_eq!(recados.as_array().unwrap().len(), 2, "{recados}");
+    let texto = c.acordar();
+    assert!(texto.contains("Fim:"), "{texto}");
+    assert_eq!(texto.matches("PODE RETOMAR").count(), 1, "{texto}");
 }
