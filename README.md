@@ -19,7 +19,7 @@ continuidade retoma a sessão no ponto certo.
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
 | `rust/cli/` | Binário `roteador`: `hook`, `compactar`, `politica`, `tarefa`, `relatorio`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `mapa`, `gastos`, `porque`, `atualizar`, `versao` |
 | `rust/ferramentas/` | Binário `roteador-ferramentas` (só desenvolvimento): `corpus conferir|gravar`, `medir`, `troca --status|--reverter` |
-| `commands/`, `skills/roteador-uso/` | `/roteador:roteador`, `/roteador:tarefas`, `/roteador:relatorios` e a skill de uso do coordenador |
+| `commands/`, `skills/roteador-uso/` | `/roteador:roteador`, `/roteador:tarefas`, `/roteador:relatorios` e a skill de uso da sessão principal |
 | `modelos/` | `config.json` (esquema v2), `regras.md` (vazio) e `env.exemplo`, copiados pelo `instalar` |
 | `config/roteador.config.json` | Configuração do projeto de origem, lida pelas ferramentas de corpus e medição |
 | `corpus/casos.json` | 109 casos sintéticos de contrato (política e ganchos), com a saída esperada |
@@ -105,19 +105,27 @@ A qualidade depende da `description` de cada skill: diga o que ela faz e quando 
 
 ## Economia de tokens no modo `on`
 
-A sessão coordenadora recebe todos os pedidos e cresce. O roteador cuida disso sozinho:
+A sessão principal responde, confere e faz o que é curto (até cerca de 10 chamadas de ferramenta). Só
+delega trabalho grande ou isolável, no modelo que o roteador indica. O modelo recomendado para ela é o
+Opus 5.6 (`economia.modelo_coordenador`); troque com `/model`, porque o roteador não troca o modelo da
+sessão. Como ela recebe todos os pedidos e cresce, o roteador cuida do tamanho:
 
 | Automático | Controle |
 |---|---|
-| **Compactação por tamanho.** `/roteador:roteador on` grava o limite do Claude Code para o Haiku, no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões desse modelo e não troca um limite já escolhido | `/roteador:roteador compactar 130k` ou `auto` |
+| **Compactação por tamanho.** `/roteador:roteador on` e o `instalar` gravam o limite do Claude Code para o modelo recomendado (200 mil tokens), no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões e subagentes desse modelo e não troca um limite já escolhido, seja o do modelo ou o geral (`autoCompactWindow` no topo do arquivo) | `/roteador:roteador compactar 200k` ou `auto` |
 | **Compactação sem resumo.** O Jev diz o que ainda importa: saídas de ferramenta, relatórios de subagente e respostas longas dispensadas são encurtadas ou saem; o resto fica palavra por palavra, e o que você escreveu nunca é tocado. Leva menos de 1 s | `/roteador:roteador compactador jev` ou `claude` |
 | **Resumo com as tarefas.** Quando a etapa acima não reduz o bastante (comum em sessão só de coordenação), falha ou você passa instruções ao `/compact`, vale o resumo do Claude Code. Ele mantém as tarefas abertas e os `agent_id` dos subagentes | sempre, exceto em `off` |
-| **Resposta direta.** Pergunta simples, com a sessão pequena e já no modelo do nível, é respondida nela mesma. Mudança de código sempre vai a um subagente | `/roteador:roteador direto 80k`, `on` ou `off` |
-
+| **Resposta direta.** Pergunta simples, com a sessão até 200 mil tokens e em modelo igual ou superior ao do nível (Haiku, Sonnet, Opus), é respondida nela mesma, sem subagente. Em modelo de outra família, só se for o próprio modelo do nível | `/roteador:roteador direto 80k`, `on` ou `off` |
 | **Sessão nova.** Quando o assunto muda e a conversa passa de 100 mil tokens, sugere abrir outra, uma vez por sessão | `economia.sessao_nova_acima_de` |
 
 Os padrões ficam em `economia` no `config.json` (`compactar_em: 0` não mexe no limite). O `/clear`
 continua manual: apagar a conversa sem pedido perderia contexto.
+
+**Quem já usava uma versão anterior:** o `config.json` do projeto não é alterado. Se ele tem os valores
+antigos em `economia` (`claude-haiku-5-5`, 130000 e 100000), eles continuam valendo: troque por
+`claude-opus-5-6`, 200000 e 200000. Sem a seção `economia`, os padrões novos já valem. Nos dois casos,
+rode `/roteador:roteador on` de novo para gravar o limite do Opus. Se já houver um limite geral (a 0.10.0
+grava 200 mil), ele é mantido e vale também para o Opus; para outro valor, use `/roteador:roteador compactar`.
 
 Cada compactação fica em `.claude/roteador/compactacoes.jsonl` (tamanhos, tempo e, se houve resumo, o
 motivo). Desative o plugin `fast-jev-compaction`, se o tiver: os dois tratariam o mesmo evento.

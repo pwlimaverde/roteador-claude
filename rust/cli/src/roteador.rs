@@ -37,26 +37,37 @@ use std::time::{Duration, Instant};
 // Assim o mesmo binário serve a qualquer projeto sem texto do monorepo de origem.
 
 pub const REGRA_COORDENADOR: &str =
-    "[papel da sessão principal] Esta sessão é SÓ coordenadora: não responda, não pesquise, \
-não leia nem edite arquivos e não execute comandos para atender à mensagem, nem quando ela \
-parecer simples, não tiver skill ou pedir só texto. Toda interação, inclusive pergunta curta, \
-vai a um subagente com o `model` indicado; aqui você só distribui, acompanha (SendMessage) e \
-devolve o resultado. Pesquisar, executar, conferir e revisar, aqui, é exigir do subagente e \
-checar o relatório. Este parágrafo é só desta sessão: não o repasse ao subagente.";
+    "[papel da sessão principal] Você responde ao usuário e decide o que delegar.
+Faça você mesmo: pergunta, conferência ou mudança pequena que caiba em cerca de 10 chamadas de \
+ferramenta, e o que depende do que já foi dito nesta conversa.
+Delegue, com o `model` indicado: trabalho com muita saída, partes independentes em paralelo ou \
+implementação com pedido fechado.
+Se já houver subagente da mesma tarefa, continue com SendMessage. Abra outro só para outro papel ou \
+para revisão independente.
+Antes de repassar um fato que orienta uma decisão (versão, estado, \"feito\", \"falta\", \"não \
+funciona\"), confira você mesmo na fonte. Se não conferir, diga que é relato do subagente. Data de \
+arquivo não prova conteúdo. Se um relato contradiz o que você já disse, confira antes de se corrigir.
+Não amplie o pedido: o que passar dele é sugestão, não execução.
+Este parágrafo é só desta sessão: não o repasse ao subagente.";
 
 pub const LEMBRETE_REGRAS: &str = "[regras] As regras do início da sessão continuam valendo.";
 
 /// Abre a decisão de responder na própria sessão (`economia::vale_direto`).
 const DIRETO: &str =
-    "[roteador] Pergunta simples e sessão pequena: responda você mesmo, nesta sessão, sem abrir \
-subagente. Vale só para esta mensagem. Se ela exigir mudar arquivos ou uma investigação longa, \
-delegue a um subagente.";
+    "[roteador] Pergunta simples: responda você mesmo, nesta sessão, sem abrir subagente, e confira \
+na fonte o que afirmar. Se ela passar de cerca de 10 chamadas de ferramenta ou tiver muita saída, \
+delegue.";
 
 const AO_FINAL: &str =
     "Se o entregável for texto, ele vem inteiro, à parte do relatório, e você o entrega completo \
 ao usuário; se for código, responda com um resumo do que mudou, arquivos e pendências. Se um subagente opus \
 não entregar após 2 cobranças, redespache no sonnet e avise. Se ele parar por limite de \
 sessão da API, avise e retome com SendMessage depois.";
+
+/// O que pedir ao subagente para o relato dele poder ser conferido.
+const EVIDENCIA: &str =
+    "Não passe como certo o que não conferiu: marque como \"a conferir\". Peça \
+a evidência (comando ou arquivo) de cada fato.";
 
 // Sem a inicial: cada uso completa com "P" (início de frase) ou "p" (meio).
 const DELEGUE_LONGO: &str = "asse a \
@@ -243,7 +254,7 @@ pub fn regra_delegacao(config: &Value) -> String {
         "[delegação] Ao delegar: p{DELEGUE_LONGO} e a linha `tarefa: T-…` da decisão, que o subagente \
 usa em `{exec} iniciar --tarefa T-…`. Skills citadas por uma skill ficam em {pasta}. \
 Continuação: se já houver subagente da tarefa, continue com SendMessage em vez de abrir outro. \
-{fim}",
+{EVIDENCIA} {fim}",
         fim = ao_final(config),
         exec = comando_execucao(config),
         pasta = onde_ficam_as_skills(config),
@@ -252,8 +263,8 @@ Continuação: se já houver subagente da tarefa, continue com SendMessage em ve
 
 pub fn regra_entrega_inicio(config: &Value) -> String {
     format!(
-        "[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa (no modo \
-`on`, o subagente) segue o pipeline até onde a skill manda, sem outras paradas manuais e respeitando \
+        "[entrega contínua] Quando a mensagem indicar a skill de entrega contínua, quem executa \
+(esta sessão ou o subagente) segue o pipeline até onde a skill manda, sem outras paradas manuais e respeitando \
 as aprovações humanas que a skill e as regras do projeto exigem, com o estado de cada passo em `{}`.",
         comando_execucao(config)
     )
@@ -263,7 +274,7 @@ pub fn instrucao_retomada(config: &Value) -> String {
     let exec = comando_execucao(config);
     format!(
         "[retomada] Esta mensagem é a retomada automática depois de um limite de uso, não um \
-pedido novo. Continue a tarefa da decisão acima: retome o subagente existente com \
+pedido novo. Continue a tarefa da decisão acima: se havia subagente, retome-o com \
 SendMessage; se ele não responder, abra um novo com o mesmo especialista e modelo e passe \
 o estado da execução. Antes de qualquer ação com efeito externo (push, merge, rerun, \
 branch), rode `{exec} pendentes` e `{exec} verificar <slug>` e continue do próximo passo, \
@@ -274,15 +285,15 @@ sem refazer push, merge ou espera de deploy já concluídos."
 pub fn linha_curta(config: &Value, skill: &str) -> String {
     format!(
         "[entrega contínua] Código: siga também `{}/{skill}/SKILL.md` \
-         (no modo `on`, repasse ao subagente).",
+         (se delegar, repasse ao subagente).",
         pasta_da_skill(config, skill)
     )
 }
 
 pub fn linha_completa(config: &Value, skill: &str) -> String {
     format!(
-        "[entrega contínua] Mudança de código: quem executa (no modo `on`, o subagente: repasse esta \
-         linha) segue também `{}/{skill}/SKILL.md` \
+        "[entrega contínua] Mudança de código: quem executa (se delegar, repasse esta linha ao \
+         subagente) segue também `{}/{skill}/SKILL.md` \
          (pipeline até onde a skill manda, sem outras paradas manuais e respeitando as aprovações humanas \
          exigidas; estado de cada passo em `{}`).",
         pasta_da_skill(config, skill),
@@ -992,11 +1003,13 @@ fn v<'a>(d: &'a Map<String, Value>, chave: &str) -> &'a Value {
     d.get(chave).unwrap_or(&Value::Null)
 }
 
+/// `continuar`: inclui a linha que manda continuar com o subagente da tarefa.
 fn contexto_para_claude(
     modo: &str,
     d: &Map<String, Value>,
     ja_indicada: bool,
     config: &Value,
+    continuar: bool,
 ) -> String {
     let skill = v(d, "skill")
         .as_str()
@@ -1077,34 +1090,36 @@ fn contexto_para_claude(
     let (agente, papel) = delegado(config, &s(d, "especialista"));
     if regras_no_inicio(config) {
         linhas.push(format!(
-            "Delegue a `{agente}` com `model: {}` (bloco [delegação] do início).",
+            "Se delegar, use `{agente}` com `model: {}` (bloco [delegação] do início).",
             s(d, "modelo")
         ));
         linhas.extend(papel);
         if let Some(k) = &skill {
             linhas.push(format!(
-                "O subagente {} antes de começar.",
+                "Quem executar {} antes de começar.",
                 instrucao_da_skill(config, k, "lê e segue", "invoca")
             ));
         }
-        if verdadeiro(v(d, "retomar")) {
-            linhas.push("É continuação: prefira SendMessage ao subagente desta tarefa.".into());
+        if continuar && verdadeiro(v(d, "retomar")) {
+            linhas.push(
+                "É continuação: se delegar, prefira SendMessage ao subagente desta tarefa.".into(),
+            );
         }
         linhas.push(regra_txt);
         return linhas.join("\n");
     }
     linhas.push(format!(
-        "Delegue ao subagente `{agente}` com `model: {}`. P{DELEGUE_LONGO}.",
+        "Se delegar, use o subagente `{agente}` com `model: {}`. P{DELEGUE_LONGO}. {EVIDENCIA}",
         s(d, "modelo")
     ));
     linhas.extend(papel);
     if let Some(k) = &skill {
         let instrucao = instrucao_da_skill(config, k, "ler e seguir", "invocar");
         linhas.push(if da_ferramenta {
-            format!("Instrua o subagente a {instrucao} antes de começar.")
+            format!("Quem executar deve {instrucao} antes de começar.")
         } else {
             format!(
-                "Instrua o subagente a {instrucao} antes de começar; skills citadas por \
+                "Quem executar deve {instrucao} antes de começar; skills citadas por \
                  ela ficam em {onde}."
             )
         });
@@ -1116,9 +1131,9 @@ fn contexto_para_claude(
             comando_execucao(config)
         ));
     }
-    if verdadeiro(v(d, "retomar")) {
+    if continuar && verdadeiro(v(d, "retomar")) {
         linhas.push(
-            "É continuação: se já houver subagente desta tarefa, continue com SendMessage em vez de abrir outro."
+            "É continuação: se delegar e já houver subagente desta tarefa, continue com SendMessage em vez de abrir outro."
                 .into(),
         );
     }
@@ -1378,7 +1393,7 @@ fn contexto_de_continuidade(modo: &str, d: &Map<String, Value>, config: &Value) 
     let tarefa = linha_tarefa_retomada(d);
     if modo == "on" {
         let mut partes = vec![
-            contexto_para_claude("on", d, false, config),
+            contexto_para_claude("on", d, false, config, true),
             instrucao_retomada(config),
         ];
         if !tarefa.is_empty() {
@@ -2143,8 +2158,8 @@ fn decidir_mensagem(
         }
     }
     // Na sombra também: o registro mostra o que o `on` faria.
-    let direta = matches!(modo.as_str(), "on" | "sombra")
-        && economia::vale_direto(c, config, entrada, &d, escolha.tarefa.as_ref());
+    let direta =
+        matches!(modo.as_str(), "on" | "sombra") && economia::vale_direto(c, config, entrada, &d);
     for (k, val) in aplicar_tarefa(
         c,
         config,
@@ -2170,14 +2185,19 @@ fn decidir_mensagem(
         "nada"
     };
     let mut injetado = format!("{injetado}+regra");
+    let aviso = economia::aviso_em_andamento(c, &sid, escolha.tarefa.as_ref(), direta);
     let contexto = if direta {
         registro.insert("execucao_direta".into(), json!(true));
+        let aviso = aviso.map(|a| format!("{a}\n")).unwrap_or_default();
         format!(
-            "{DIRETO}\n{}",
-            contexto_para_claude("skills", &d, ja, config)
+            "{DIRETO}\n{aviso}{}",
+            contexto_para_claude("skills", &d, ja, config, true)
         )
     } else {
-        contexto_para_claude(&modo, &d, ja, config)
+        // Aqui o aviso só traz quem não pode receber mensagem: a linha geral o contradiria.
+        let continuar = aviso.is_none();
+        let aviso = aviso.map(|a| format!("\n{a}")).unwrap_or_default();
+        contexto_para_claude(&modo, &d, ja, config, continuar) + &aviso
     };
     if direta {
         injetado = format!("direto+{injetado}");

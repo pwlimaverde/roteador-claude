@@ -1,28 +1,31 @@
-//! Economia de tokens da sessão coordenadora, sem comando manual:
+//! Economia de tokens da sessão principal, sem comando manual:
 //!
 //! - **Compactação por tamanho:** grava o limite do Claude Code no mesmo lugar do `/autocompact`
 //!   (`modelSettings.<modelo>.autoCompactWindow` do `settings.json` do usuário).
 //! - **Resumo que preserva as tarefas:** no `PreCompact`, a saída vira instrução do resumo.
-//! - **Resposta direta:** pergunta simples com a sessão ainda pequena e no modelo do nível é
-//!   respondida nela mesma (o `>>` automático); abrir um subagente custaria mais.
+//! - **Resposta direta:** pergunta simples, em modelo igual ou superior ao do nível e com a
+//!   sessão dentro do teto, é respondida nela mesma (o `>>` automático); abrir um subagente custaria mais.
 
 use crate::armazem::{gravar_json, gravar_json_recuo, ler_json};
 use crate::caminhos::Caminhos;
+use crate::continuidade::Continuidade;
 use crate::{status, tarefas};
 use roteador_nucleo::json::{campo, texto_simples};
+use roteador_nucleo::politica;
 use serde_json::{json, Map, Value};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-/// Dispara uns 33 mil tokens antes: perto de 97 mil, abaixo da faixa cara do Haiku (100 mil).
-const COMPACTAR_PADRAO: u64 = 130_000;
-const DIRETO_PADRAO: u64 = 100_000;
+/// Dispara uns 33 mil tokens antes. O limite do modelo vale também para subagentes e outras sessões
+/// nele: mudar aqui muda o de todos.
+const COMPACTAR_PADRAO: u64 = 200_000;
+const DIRETO_PADRAO: u64 = 200_000;
 /// `economia.sessao_nova_acima_de`: acima disto, um assunto novo rende a sugestão de outra sessão.
 const SESSAO_NOVA_PADRAO: u64 = 100_000;
 /// Abaixo disso nem a abertura da sessão cabe; pega também `80` escrito no lugar de `80k`.
 const DIRETO_MINIMO: u64 = 10_000;
-const MODELO_PADRAO: &str = "claude-haiku-5-5";
+const MODELO_PADRAO: &str = "claude-opus-5-6";
 /// Limites aceitos pelo Claude Code.
 const JANELA: std::ops::RangeInclusive<u64> = 100_000..=1_000_000;
 /// O Claude Code corta as instruções do resumo em 10 mil caracteres.
@@ -52,7 +55,8 @@ fn ler_tokens(texto: &str) -> Option<u64> {
     n.checked_mul(fator)
 }
 
-fn modelo_coordenador(config: &Value) -> &str {
+/// Modelo recomendado para a sessão principal; não o troca, só diz onde gravar o limite.
+pub fn modelo_coordenador(config: &Value) -> &str {
     da_config(config, "modelo_coordenador")
         .as_str()
         .filter(|m| !m.is_empty())
@@ -67,13 +71,31 @@ fn arquivo_usuario(c: &Caminhos) -> PathBuf {
     fs::canonicalize(&p).unwrap_or(p)
 }
 
+/// A chave de `modelSettings` vale para o modelo? O Claude Code trata como a mesma entrada o
+/// apelido (`opus`), o sufixo `[1m]`, a data e o prefixo do provedor.
+fn chave_do_modelo(chave: &str, modelo: &str) -> bool {
+    let chave = chave.to_lowercase();
+    let base = chave.trim_end_matches("[1m]");
+    base.contains(modelo) || (politica::FAMILIAS.contains(&base) && modelo.contains(base))
+}
+
+/// Limite já escolhido que vale para o modelo: a chave dele, uma variante dela ou o limite geral,
+/// no topo do arquivo, nesta ordem.
 fn janela_salva(c: &Caminhos, modelo: &str) -> Option<Value> {
     let ajustes = ler_json(&arquivo_usuario(c))?;
-    let v = campo(
-        campo(campo(&ajustes, "modelSettings"), modelo),
-        "autoCompactWindow",
-    );
-    (!v.is_null()).then(|| v.clone())
+    let por_modelo = campo(&ajustes, "modelSettings");
+    let variantes = por_modelo
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| chave_do_modelo(k, modelo))
+        .map(|(_, v)| v);
+    std::iter::once(campo(por_modelo, modelo))
+        .chain(variantes)
+        .chain(std::iter::once(&ajustes))
+        .map(|v| campo(v, "autoCompactWindow"))
+        .find(|v| !v.is_null())
+        .cloned()
 }
 
 /// Muda um arquivo de ajustes do Claude Code e mantém o resto. Um arquivo ilegível nunca é trocado
@@ -138,7 +160,7 @@ const LIMITES: [(&str, &str, u64, std::ops::RangeInclusive<u64>); 2] = [
 ];
 
 /// Grava os limites que a pessoa ainda não escolheu; 0 na configuração não mexe.
-pub fn aplicar_limites(c: &Caminhos, config: &Value) {
+fn aplicar_limites(c: &Caminhos, config: &Value) {
     let arquivo = arquivo_usuario(c);
     let atuais = ler_json(&arquivo).unwrap_or(Value::Null);
     for (chave, nossa, padrao, faixa) in LIMITES {
@@ -179,9 +201,14 @@ fn descrever(v: Option<&Value>) -> String {
     }
 }
 
-/// Ao ligar o modo `on`: aplica o limite da configuração, se a pessoa ainda não escolheu um.
+/// Ao instalar e ao ligar o modo `on`: aplica os limites da configuração que a pessoa ainda não
+/// escolheu. O do modelo vem antes: um limite geral já gravado conta como escolha dela.
 pub fn ao_ligar(c: &Caminhos, config: &Value) {
+    limite_do_modelo(c, config);
     aplicar_limites(c, config);
+}
+
+fn limite_do_modelo(c: &Caminhos, config: &Value) {
     let alvo = match da_config(config, "compactar_em") {
         Value::Null => COMPACTAR_PADRAO,
         v => match v.as_u64().filter(|n| JANELA.contains(n)) {
@@ -406,22 +433,12 @@ pub fn uso(transcricao: &Path) -> Option<(String, u64)> {
     None
 }
 
-/// Vale responder na própria sessão? Só pergunta (entregável em texto) de nível simples, sem
-/// subagente a retomar, com a sessão pequena e já no modelo do nível. Sem saber o uso, delega.
-pub fn vale_direto(
-    c: &Caminhos,
-    config: &Value,
-    entrada: &Value,
-    d: &Map<String, Value>,
-    tarefa: Option<&Value>,
-) -> bool {
+/// Vale responder na própria sessão? Só pergunta (entregável em texto) de nível simples, com a
+/// sessão dentro do teto e em modelo igual ou superior ao da decisão. Sem saber o uso, não vale.
+pub fn vale_direto(c: &Caminhos, config: &Value, entrada: &Value, d: &Map<String, Value>) -> bool {
     let teto = teto_direto(c, config);
     let texto = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("");
-    let tem_subagente = tarefa
-        .and_then(|t| campo(t, "subagentes").as_array())
-        .is_some_and(|l| !l.is_empty());
     if teto == 0
-        || tem_subagente
         || texto("nivel_final") != "simples"
         || d.get("entregavel_texto") != Some(&json!(true))
         || d.get("falha")
@@ -434,14 +451,56 @@ pub fn vale_direto(
         .filter(|t| !t.is_empty())
         .and_then(|t| uso(Path::new(t)))
         .is_some_and(|(modelo, tokens)| {
-            let alvo = texto("modelo");
-            !alvo.is_empty() && modelo.contains(alvo) && tokens <= teto
+            tokens <= teto && politica::modelo_atende(&modelo, texto("modelo"))
         })
+}
+
+/// Aviso sobre os subagentes da tarefa sem fim registrado. O fim pode ter se perdido: o texto diz
+/// o que consta, não que ele está rodando. Fora da resposta direta (`direta` falso), o contexto já
+/// manda usar SendMessage, e o aviso traz só quem não pode recebê-lo agora.
+pub fn aviso_em_andamento(
+    c: &Caminhos,
+    sid: &str,
+    tarefa: Option<&Value>,
+    direta: bool,
+) -> Option<String> {
+    let ids: Vec<String> = campo(tarefa?, "subagentes")
+        .as_array()?
+        .iter()
+        .filter(|s| campo(s, "estado").as_str() != Some("completed"))
+        .filter_map(|s| campo(s, "agent_id").as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let parados = Continuidade::nova(c).sem_mensagem(sid, &ids);
+    let livres: Vec<String> = ids
+        .iter()
+        .filter(|id| !parados.iter().any(|(p, _)| p == *id))
+        .map(|id| format!("`{id}`"))
+        .collect();
+    let mut linhas = Vec::new();
+    if direta && !livres.is_empty() {
+        linhas.push(format!(
+            "[subagente] Consta como em andamento nesta tarefa: {} (o fim pode não ter sido \
+             registrado). Instrução ou trabalho para ele vai por SendMessage com esse agent_id, sem \
+             abrir outro; só abra outro se ele não puder ser retomado.",
+            livres.join(", ")
+        ));
+    }
+    linhas.extend(
+        parados
+            .iter()
+            .map(|(id, motivo)| format!("[subagente] `{id}`: {motivo}.")),
+    );
+    (!linhas.is_empty()).then(|| linhas.join("\n"))
 }
 
 // ------------------------------------------------------------------ PreCompact
 
-/// Instruções do resumo: o que a coordenadora precisa para continuar as tarefas.
+/// Instruções do resumo: o que a sessão principal precisa para continuar as tarefas.
 pub fn instrucoes_do_resumo(c: &Caminhos, config: &Value, entrada: &Value) -> String {
     let sid = campo(entrada, "session_id").as_str().unwrap_or("");
     // Com `agent_id`, quem compacta é um subagente: a lista de tarefas não é dele.

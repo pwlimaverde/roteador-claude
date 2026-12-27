@@ -1183,6 +1183,32 @@ impl Continuidade<'_> {
         None
     }
 
+    /// Dos subagentes `ids` da sessão, os que não podem receber mensagem agora, com o motivo:
+    /// a retomada em fork assumiu o trabalho, ou o limite ainda não reabriu.
+    pub fn sem_mensagem(&self, sid: &str, ids: &[String]) -> Vec<(String, String)> {
+        self.agentes_de(&self.ler_estado(), sid)
+            .into_iter()
+            .filter(|a| a.sessao == sid && ids.contains(&a.id))
+            .filter_map(|a| {
+                let motivo = match (a.situacao, a.reset) {
+                    (Situacao::Limite | Situacao::Falhou | Situacao::Calado, _)
+                        if a.no_fork == Some(true) =>
+                    {
+                        "a retomada automática faz o trabalho dele em outra sessão; não mande \
+                         SendMessage nem abra outro, espere o relatório dela"
+                            .into()
+                    }
+                    (Situacao::Limite, Some(r)) if r > agora() => format!(
+                        "parado por limite; SendMessage só depois de {}, sem abrir outro",
+                        hora_local(Some(r))
+                    ),
+                    _ => return None,
+                };
+                Some((a.id, motivo))
+            })
+            .collect()
+    }
+
     /// Worktrees em que a retomada de `s` vai mexer: o da sessão e os dos subagentes parados.
     pub fn ocupante_da_retomada(
         &self,
