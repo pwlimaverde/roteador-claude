@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 /// Dispara uns 33 mil tokens antes: perto de 97 mil, abaixo da faixa cara do Haiku (100 mil).
 const COMPACTAR_PADRAO: u64 = 130_000;
 const DIRETO_PADRAO: u64 = 100_000;
+/// `economia.sessao_nova_acima_de`: acima disto, um assunto novo rende a sugestão de outra sessão.
+const SESSAO_NOVA_PADRAO: u64 = 100_000;
 /// Abaixo disso nem a abertura da sessão cabe; pega também `80` escrito no lugar de `80k`.
 const DIRETO_MINIMO: u64 = 10_000;
 const MODELO_PADRAO: &str = "claude-haiku-5-5";
@@ -74,45 +76,99 @@ fn janela_salva(c: &Caminhos, modelo: &str) -> Option<Value> {
     (!v.is_null()).then(|| v.clone())
 }
 
-/// Ajustes lidos, com a janela trocada. Um arquivo ilegível nunca é trocado por um novo: ele
-/// guarda os ajustes da pessoa.
-fn com_janela(texto: &str, modelo: &str, valor: &Value) -> Result<Value, String> {
-    let mut ajustes = if texto.trim().is_empty() {
-        json!({})
-    } else {
-        serde_json::from_str(texto).map_err(|e| format!("não é um JSON válido ({e})"))?
-    };
-    ajustes
-        .as_object_mut()
-        .and_then(|a| {
-            a.entry("modelSettings")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-        })
-        .and_then(|m| m.entry(modelo).or_insert_with(|| json!({})).as_object_mut())
-        .ok_or("`modelSettings` fora do formato")?
-        .insert("autoCompactWindow".into(), valor.clone());
-    Ok(ajustes)
-}
-
-fn gravar_janela(c: &Caminhos, modelo: &str, valor: Value) -> Result<(), String> {
-    let arquivo = arquivo_usuario(c);
+/// Muda um arquivo de ajustes do Claude Code e mantém o resto. Um arquivo ilegível nunca é trocado
+/// por um novo: ele guarda os ajustes da pessoa.
+pub fn mudar_ajustes(
+    arquivo: &Path,
+    mudar: impl Fn(&mut Map<String, Value>) -> Result<(), String>,
+) -> Result<(), String> {
     let erro = |e: String| format!("{}: {e}", arquivo.display());
-    let ler = || match fs::read_to_string(&arquivo) {
+    let ler = || match fs::read_to_string(arquivo) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         outro => outro.map_err(|e| erro(e.to_string())),
     };
     // O Claude Code grava no mesmo arquivo: se ele mudou desde a leitura, refaz sobre o novo.
     let mut texto = ler()?;
     for _ in 0..5 {
-        let ajustes = com_janela(&texto, modelo, &valor).map_err(erro)?;
+        let mut ajustes: Map<String, Value> = if texto.trim().is_empty() {
+            Map::new()
+        } else {
+            serde_json::from_str(&texto)
+                .map_err(|e| erro(format!("não é um objeto JSON válido ({e})")))?
+        };
+        mudar(&mut ajustes).map_err(erro)?;
         let agora = ler()?;
         if agora == texto {
-            return gravar_json_recuo(&arquivo, &ajustes, 2).map_err(|e| erro(e.to_string()));
+            return gravar_json_recuo(arquivo, &Value::Object(ajustes), 2)
+                .map_err(|e| erro(e.to_string()));
         }
         texto = agora;
     }
     Err(erro("mudou durante a gravação; tente de novo".into()))
+}
+
+fn gravar_janela(c: &Caminhos, modelo: &str, valor: Value) -> Result<(), String> {
+    mudar_ajustes(&arquivo_usuario(c), |ajustes| {
+        ajustes
+            .entry("modelSettings")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .and_then(|m| m.entry(modelo).or_insert_with(|| json!({})).as_object_mut())
+            .ok_or("`modelSettings` fora do formato")?
+            .insert("autoCompactWindow".into(), valor.clone());
+        Ok(())
+    })
+}
+
+/// Limites gerais do `settings.json`: (chave do Claude Code, chave de `economia`, padrão, faixa).
+/// A janela sem modelo vale para todos os que não têm a sua, inclusive nos subagentes.
+const LIMITES: [(&str, &str, u64, std::ops::RangeInclusive<u64>); 2] = [
+    (
+        "autoCompactWindow",
+        "compactar_subagentes_em",
+        200_000,
+        JANELA,
+    ),
+    (
+        "bashOutputMaxChars",
+        "saida_de_comando_max",
+        12_000,
+        4_000..=128_000,
+    ),
+];
+
+/// Grava os limites que a pessoa ainda não escolheu; 0 na configuração não mexe.
+pub fn aplicar_limites(c: &Caminhos, config: &Value) {
+    let arquivo = arquivo_usuario(c);
+    let atuais = ler_json(&arquivo).unwrap_or(Value::Null);
+    for (chave, nossa, padrao, faixa) in LIMITES {
+        let alvo = match da_config(config, nossa) {
+            Value::Null => padrao,
+            v => match v.as_u64() {
+                Some(0) => continue,
+                Some(n) if faixa.contains(&n) => n,
+                _ => {
+                    eprintln!(
+                        "economia.{nossa} ignorado ({v}): use de {} a {}, ou 0 para não mexer",
+                        faixa.start(),
+                        faixa.end()
+                    );
+                    continue;
+                }
+            },
+        };
+        if !campo(&atuais, chave).is_null() {
+            continue;
+        }
+        let gravou = mudar_ajustes(&arquivo, |a| {
+            a.entry(chave).or_insert(json!(alvo));
+            Ok(())
+        });
+        match gravou {
+            Ok(()) => println!("{chave}: {alvo} em {}", arquivo.display()),
+            Err(e) => eprintln!("{chave} não configurado: {e}"),
+        }
+    }
 }
 
 fn descrever(v: Option<&Value>) -> String {
@@ -125,6 +181,7 @@ fn descrever(v: Option<&Value>) -> String {
 
 /// Ao ligar o modo `on`: aplica o limite da configuração, se a pessoa ainda não escolheu um.
 pub fn ao_ligar(c: &Caminhos, config: &Value) {
+    aplicar_limites(c, config);
     let alvo = match da_config(config, "compactar_em") {
         Value::Null => COMPACTAR_PADRAO,
         v => match v.as_u64().filter(|n| JANELA.contains(n)) {
@@ -189,7 +246,7 @@ fn linha_compactar(c: &Caminhos, config: &Value) -> String {
 
 // ------------------------------------------------------------ resposta direta
 
-/// Troca uma escolha do `/roteador`, mantendo as outras.
+/// Troca uma escolha do `/roteador:roteador`, mantendo as outras.
 fn guardar(c: &Caminhos, chave: &str, valor: Value) -> std::io::Result<()> {
     let arquivo = c.estado.join(ARQUIVO);
     let mut v = ler_json(&arquivo).unwrap_or_else(|| json!({}));
@@ -237,7 +294,16 @@ fn teto_da_config(config: &Value) -> u64 {
         .unwrap_or(DIRETO_PADRAO)
 }
 
-/// Teto da sessão para responder direto; 0 desliga. O `/roteador direto` vale sobre a config.
+/// Tamanho da conversa a partir do qual um assunto novo rende a sugestão de outra sessão; 0 desliga.
+pub fn conversa_grande(config: &Value, entrada: &Value) -> Option<u64> {
+    let teto = da_config(config, "sessao_nova_acima_de")
+        .as_u64()
+        .unwrap_or(SESSAO_NOVA_PADRAO);
+    let (_, tokens) = uso(Path::new(campo(entrada, "transcript_path").as_str()?))?;
+    (teto > 0 && tokens > teto).then_some(tokens)
+}
+
+/// Teto da sessão para responder direto; 0 desliga. O `/roteador:roteador direto` vale sobre a config.
 fn teto_direto(c: &Caminhos, config: &Value) -> u64 {
     ler_json(&c.estado.join(ARQUIVO))
         .and_then(|v| campo(&v, "direto_ate_tokens").as_u64())
@@ -285,7 +351,7 @@ pub fn linhas_status(c: &Caminhos, config: &Value) -> String {
 }
 
 /// Modelo e tokens de contexto da sessão, pelo fim da transcrição.
-fn uso(transcricao: &Path) -> Option<(String, u64)> {
+pub fn uso(transcricao: &Path) -> Option<(String, u64)> {
     let mut arquivo = File::open(transcricao).ok()?;
     let tamanho = arquivo.metadata().ok()?.len();
     arquivo
@@ -379,7 +445,9 @@ pub fn vale_direto(
 pub fn instrucoes_do_resumo(c: &Caminhos, config: &Value, entrada: &Value) -> String {
     let sid = campo(entrada, "session_id").as_str().unwrap_or("");
     // Com `agent_id`, quem compacta é um subagente: a lista de tarefas não é dele.
-    if status::ler_modo(c, config) == "off" || !campo(entrada, "agent_id").is_null() {
+    if matches!(status::ler_modo(c, config).as_str(), "off" | "sombra")
+        || !campo(entrada, "agent_id").is_null()
+    {
         return String::new();
     }
     let mut linhas = vec![

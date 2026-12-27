@@ -724,7 +724,8 @@ pub fn comando(c: &Caminhos, evento: &Value) -> i32 {
             return 0;
         }
     };
-    if status::ler_modo(c, &config) == "off" || !economia::usa_jev(c, &config) {
+    let modo = status::ler_modo(c, &config);
+    if modo == "off" || !economia::usa_jev(c, &config) {
         println!("{}", json!({"motivo": "desligado"}));
         return 0;
     }
@@ -738,6 +739,8 @@ pub fn comando(c: &Caminhos, evento: &Value) -> i32 {
     let (resultado, mut numeros) = compactar(itens(evento, "messages"), &motor, comeco);
     let ms = comeco.elapsed().as_millis() as u64;
     let (saida, motivo) = match resultado {
+        // A sombra só registra a decisão: a conversa segue para o Claude Code.
+        Ok(_) if modo == "sombra" => (json!({"motivo": "sombra"}), json!("sombra")),
         Ok(m) => {
             let aviso = format!(
                 "compactado pelo Jev, sem resumo: ~{} → ~{} tokens de conversa em {ms} ms",
@@ -750,6 +753,7 @@ pub fn comando(c: &Caminhos, evento: &Value) -> i32 {
     };
     if let Some(n) = numeros.as_object_mut() {
         n.insert("horario".into(), json!(escrever_iso(agora())));
+        n.insert("modo".into(), json!(modo));
         n.insert("gatilho".into(), campo(evento, "trigger").clone());
         n.insert(
             "subagente".into(),

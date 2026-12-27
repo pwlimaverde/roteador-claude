@@ -518,6 +518,8 @@ pub fn executar(
     comando
         .args(args)
         .env_clear()
+        // O binário de release procuraria versão nova no início da sessão.
+        .env("ROTEADOR_ATUALIZACAO", "desligada")
         .envs(ambiente.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

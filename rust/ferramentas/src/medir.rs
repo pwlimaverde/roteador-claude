@@ -47,6 +47,8 @@ fn tempos_ms(
                     .env("LANG", "C.UTF-8");
             }
         }
+        // O binário de release procuraria versão nova no início da sessão.
+        cmd.env("ROTEADOR_ATUALIZACAO", "desligada");
         let inicio = Instant::now();
         let mut filho = cmd
             .spawn()

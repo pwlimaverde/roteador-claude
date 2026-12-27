@@ -79,6 +79,12 @@ pub fn achar(nome: &str, arquivos: &[PathBuf]) -> Option<(String, String)> {
     })
 }
 
+/// Valor só do arquivo, sem olhar o ambiente.
+pub fn do_arquivo(nome: &str, arquivo: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(arquivo).ok()?;
+    valor_no_texto(&String::from_utf8_lossy(&bytes), nome)
+}
+
 /// Variável (ambiente ou `.env`), sem a origem.
 pub fn valor(nome: &str, arquivos: &[PathBuf]) -> Option<String> {
     achar(nome, arquivos).map(|(v, _)| v)

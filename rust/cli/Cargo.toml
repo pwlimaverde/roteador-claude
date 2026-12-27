@@ -19,6 +19,9 @@ clap.workspace = true
 jiff.workspace = true
 ureq.workspace = true
 rustls.workspace = true
+ring.workspace = true
+tar.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 roteador-ferramentas = { path = "../ferramentas" }

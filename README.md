@@ -17,7 +17,7 @@ continuidade retoma a sessão no ponto certo.
 | `hooks/` | `hooks.json` registra os eventos; todos passam por `roteador.sh`, que confere se o binário roda e lhe entrega o evento. `compactar.mjs` é a única peça fora do Rust: a ponte, sem lógica, que o Claude Code exige para trocar as mensagens na compactação |
 | `bin/roteador` (`.exe` no Windows) | Binário do motor, copiado de `rust/target/release/` após o build. Não é versionado (`.gitignore`) |
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
-| `rust/cli/` | Binário `roteador`: `hook`, `compactar`, `politica`, `tarefa`, `relatorio`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `versao` |
+| `rust/cli/` | Binário `roteador`: `hook`, `compactar`, `politica`, `tarefa`, `relatorio`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `mapa`, `gastos`, `porque`, `atualizar`, `versao` |
 | `rust/ferramentas/` | Binário `roteador-ferramentas` (só desenvolvimento): `corpus conferir|gravar`, `medir`, `troca --status|--reverter` |
 | `commands/`, `skills/roteador-uso/` | `/roteador:roteador`, `/roteador:tarefas`, `/roteador:relatorios` e a skill de uso do coordenador |
 | `modelos/` | `config.json` (esquema v2), `regras.md` (vazio) e `env.exemplo`, copiados pelo `instalar` |
@@ -114,11 +114,48 @@ A sessão coordenadora recebe todos os pedidos e cresce. O roteador cuida disso 
 | **Resumo com as tarefas.** Quando a etapa acima não reduz o bastante (comum em sessão só de coordenação), falha ou você passa instruções ao `/compact`, vale o resumo do Claude Code. Ele mantém as tarefas abertas e os `agent_id` dos subagentes | sempre, exceto em `off` |
 | **Resposta direta.** Pergunta simples, com a sessão pequena e já no modelo do nível, é respondida nela mesma. Mudança de código sempre vai a um subagente | `/roteador:roteador direto 80k`, `on` ou `off` |
 
+| **Sessão nova.** Quando o assunto muda e a conversa passa de 100 mil tokens, sugere abrir outra, uma vez por sessão | `economia.sessao_nova_acima_de` |
+
 Os padrões ficam em `economia` no `config.json` (`compactar_em: 0` não mexe no limite). O `/clear`
 continua manual: apagar a conversa sem pedido perderia contexto.
 
 Cada compactação fica em `.claude/roteador/compactacoes.jsonl` (tamanhos, tempo e, se houve resumo, o
 motivo). Desative o plugin `fast-jev-compaction`, se o tiver: os dois tratariam o mesmo evento.
+
+### Consultas
+
+| Comando | Responde |
+|---|---|
+| `roteador mapa <arquivo>` | Declarações do arquivo, com as linhas (Rust, Python, Dart, TypeScript e JavaScript). É aproximado: usa padrões de texto, não um analisador |
+| `roteador gastos [--json]` | Consumo por modelo, tarefa e agente. O preço é de tabela; troque-o em `gastos.precos` |
+| `roteador porque <skill>` | Por que a skill foi ou não indicada na última mensagem |
+| `roteador catalogo enxugar` | Proposta de `skillOverrides` para as skills sem uso; nada é gravado |
+
+### Modo `sombra`
+
+`/roteador:roteador sombra` decide e registra como no modo `on`, mas nada chega à sessão: a compactação
+pelo Jev também só fica registrada, e o resumo é o do Claude Code. Depois de alguns dias,
+`roteador avaliar --sombra` mostra quantas skills indicadas batem com as que a sessão usou.
+
+### Sem o classificador
+
+Se ele não responde, a skill é escolhida pelas palavras da mensagem, só quando uma vence com folga.
+O registro traz `skill_motivo: reserva`. Desligue com `classificador.reserva: false`.
+
+### Pausa pela cota e retomada limpa
+
+Ficam em `~/.claude/roteador-continuidade/config.json`:
+
+| Chave | Padrão | Efeito |
+|---|---|---|
+| `pausa_cota_pct` | 90 | Uso da janela (5 horas ou 7 dias) em que a sessão é avisada para salvar o ponto e parar; 0 desliga |
+| `retomada_limpa` | `true` | Retoma pelo ponto salvo, em conversa nova, quando a antiga é grande, a pausa foi longa e o ponto é posterior à sua última mensagem e de no máximo 10 minutos antes do limite |
+| `retomada_limpa_min` | 60 | Pausa mínima, em minutos |
+| `retomada_limpa_tokens` | 150000 | Tamanho mínimo da conversa |
+
+O uso da cota só é informado pelo Claude Code à linha de status: sem `roteador status-linha`
+configurado em `statusLine`, a pausa não acontece. A tarefa só é retomada sozinha se o relatório
+`parcial` foi gravado; uma mensagem sua depois do aviso cancela a pausa.
 
 ## Relatórios de tarefa
 
@@ -179,16 +216,42 @@ Sem um `bin/roteador` que rode na máquina, os ganchos saem sem erro e o início
 mostra um aviso com o comando para gerá-lo.
 
 Sem compilar: cada tag `vX.Y.Z` publica pacotes prontos do plugin, com `bin/` preenchido, para
-Linux (musl) e Windows. Se o motor e o plugin ficarem em versões diferentes, o início da sessão avisa. Baixe com `gh release download`, confira com `SHA256SUMS`, extraia e use a
-pasta extraída no `claude plugin marketplace add`.
+Linux (musl) e Windows. Baixe com `gh release download`, confira com `SHA256SUMS`, extraia, use a
+pasta extraída no `claude plugin marketplace add` e rode `bin/roteador atualizar --adotar`.
+Se o motor e o plugin ficarem em versões diferentes, o início da sessão diz qual ficou para trás.
 
 As regras injetadas nas sessões são as de `.claude/roteador/regras.md`, que nasce vazio: escreva-o
 e confira com `bin/roteador validar`, que avisa quando o projeto está sem regras.
 
 O estado do projeto fica em `.claude/roteador/` (só `config.json` e `regras.md` vão
-para o git) e o da continuidade em `~/.claude/roteador-continuidade/`. Depois de
-`claude plugin update`, rode o `instalar --agendador` de novo: o timer grava o caminho
-resolvido do plugin. Desligar: `/roteador:roteador off`.
+para o git) e o da continuidade em `~/.claude/roteador-continuidade/`. Sem o canal de
+atualização, rode o `instalar --agendador` de novo depois de `claude plugin update`: o timer grava o
+caminho resolvido do plugin. Desligar: `/roteador:roteador off`.
+
+### Atualização automática
+
+Uma vez por dia, no timer ou no início de uma sessão, o roteador procura uma release nova. Se houver,
+baixa, confere a assinatura e o SHA-256, testa e ativa. Vale para as próximas sessões; as abertas
+seguem na versão em que nasceram. Tudo fica em `~/.claude/roteador-plugin/`, o canal.
+
+| Comando | Efeito |
+|---|---|
+| `roteador atualizar --adotar` | Cria o canal, aponta o marketplace para ele e corrige o agendador que o instalador gerou |
+| `roteador atualizar` | Checa e atualiza agora |
+| `roteador atualizar --voltar` | Reativa a versão anterior e bloqueia a que saiu; só uma maior entra sozinha |
+| `roteador atualizar --estado` | Mostra a versão ativa, a anterior, a bloqueada, a última checagem e o último erro |
+
+- Antes do `--adotar`, e quando o plugin vem de outra pasta (o repositório de desenvolvimento), o
+  roteador só avisa que há versão nova. Nunca mexe nessa pasta.
+- `ROTEADOR_ATUALIZACAO=automatica|avisar|desligada`, no `~/.claude/roteador/.env`. Padrão: `automatica`.
+- A atualização executa o `claude` do PATH ou de `~/.local/bin`. Se ele estiver em outro lugar (o
+  timer tem um PATH curto), ponha `ROTEADOR_CONTINUIDADE_CLAUDE=/caminho/claude` no mesmo arquivo. O
+  `claude_bin` do projeto vale só para a retomada.
+- O repositório é privado: ponha em `ROTEADOR_GITHUB_TOKEN`, no mesmo arquivo, um token com leitura só
+  dele. Sem a variável, vale o `gh auth token`.
+- A chave que assina fica só no segredo `CHAVE_DE_ASSINATURA` do GitHub Actions; a pública vai no
+  binário (`rust/cli/src/chave-publica.bin`). Para trocá-la, publique antes uma versão que aceite as
+  duas. Quem controla o repositório ou o Actions consegue assinar: a assinatura não protege desse caso.
 
 Para desenvolver, sem o plugin instalado, aponte a raiz explicitamente com
 `ROTEADOR_PLUGIN=<raiz do repositório>` (o `CLAUDE_PLUGIN_ROOT` do Claude Code tem

@@ -7,7 +7,8 @@ pub const VERSAO_ATUAL: i64 = 2;
 pub const EXTENSOES: [&str; 4] = ["prevc", "execucao", "entrega_continua", "regras_projeto"];
 pub const SKILL_ENTREGA: &str = "entrega-continua";
 
-const DIRETAS: [&str; 14] = [
+const DIRETAS: [&str; 15] = [
+    "subagentes",
     "economia",
     "modo_padrao",
     "projeto",

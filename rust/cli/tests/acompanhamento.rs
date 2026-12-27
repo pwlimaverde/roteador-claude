@@ -706,3 +706,18 @@ fn agora() -> i64 {
         .unwrap()
         .as_secs() as i64
 }
+
+/// Chamada recusada não abre subagente: não entra na contagem. No modo `sombra`, nada é recusado.
+#[test]
+fn recusa_nao_conta_como_subagente_aberto_e_sombra_nao_recusa() {
+    let c = Cena::nova();
+    let pedido = format!("Trabalhe em {}.", c.worktree().display());
+    c.subagente(AGENTE, &[c.editando()], 5);
+    for _ in 0..30 {
+        let saida = c.lancar(&pedido);
+        assert!(saida.contains("deny"), "{saida}");
+        assert!(!saida.contains("subagentes"), "{saida}");
+    }
+    assert_eq!(c.p.rodar(&["modo", "sombra"], "").0, 0);
+    assert_eq!(c.lancar(&pedido), "");
+}
