@@ -50,10 +50,10 @@
   "janela_tarefa_anterior_min": 120,
   "log_max_bytes": 5242880,
   "economia": {
-    "modelo_coordenador": "claude-haiku-5-5",
-    "compactar_em": 130000,
+    "modelo_coordenador": "claude-opus-5-6",
+    "compactar_em": 200000,
     "compactador": "jev",
-    "direto_ate_tokens": 100000
+    "direto_ate_tokens": 200000
   },
   "relatorios": {
     "pasta": null,

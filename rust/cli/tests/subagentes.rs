@@ -170,3 +170,31 @@ fn sem_tarefa_guarda_o_texto_e_nao_cria_tarefa() {
     assert!(bruto(&p, ID).contains("relatório solto"));
     assert!(!p.estado().join("tarefas").exists());
 }
+
+/// O subagente da tarefa não obriga a delegar a pergunta seguinte sobre ela.
+#[test]
+fn subagente_anterior_nao_impede_a_resposta_direta() {
+    let p = projeto();
+    pre(&p);
+    post(&p, ID);
+    assert_eq!(subagentes(&p).len(), 1);
+    let tarefa = p.tarefa();
+    p.responder(json!({
+        "nivel": {"choice": "simples", "confidence": 0.99},
+        "especialista": {"choice": "general-purpose", "confidence": 0.9},
+        "risco": {"noul": 0.0}, "entregavel_texto": {"noul": 0.9}}));
+    let transcricao = p.base().join("t.jsonl");
+    let fala = json!({"type": "assistant", "message": {"model": "claude-haiku-5-5",
+        "usage": {"input_tokens": 60_000}}});
+    fs::write(&transcricao, format!("{fala}\n")).unwrap();
+    let v = p.evento(
+        "UserPromptSubmit",
+        json!({"prompt": format!("@{tarefa} o que significa esse erro?"),
+            "transcript_path": transcricao}),
+    );
+    let texto = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert_eq!((p.tarefa(), subagentes(&p).len()), (tarefa, 1));
+    assert!(texto.contains("responda você mesmo"), "{texto}");
+}

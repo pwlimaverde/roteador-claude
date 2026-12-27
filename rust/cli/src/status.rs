@@ -224,7 +224,10 @@ pub fn modo(c: &Caminhos, config: &Value, raiz: &Path, acao: &str) -> i32 {
         );
         println!("roteador: modo {acao}");
         if acao == "on" {
-            println!("Lembrete: ponha a sessão principal no Haiku com /model haiku.");
+            println!(
+                "Lembrete: ponha a sessão principal no modelo da configuração com /model {}.",
+                crate::economia::modelo_coordenador(config)
+            );
             crate::economia::ao_ligar(c, config);
         }
         return 0;
