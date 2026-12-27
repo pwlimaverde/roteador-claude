@@ -212,6 +212,8 @@ tarefas à espera do dono ou de um limite e tarefas com execução pendente nunc
 
 ## Instalação
 
+Numa VPS de produção não compile: use o pacote da release (veja "Sem compilar", abaixo).
+
 ```bash
 cd rust && cargo build --release && cd ..
 mkdir -p bin && cp rust/target/release/roteador bin/roteador   # no Windows: roteador.exe
@@ -266,6 +268,8 @@ Para desenvolver, sem o plugin instalado, aponte a raiz explicitamente com
 precedência quando existe).
 
 ## Verificação
+
+No PC de desenvolvimento. Na VPS de produção, nada compila: faça push e confira o CI.
 
 ```bash
 cd rust

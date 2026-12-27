@@ -26,14 +26,9 @@ Lidas por `rust-planejador`, `rust-implementador`, `rust-revisor`, `rust-publica
 
 ## Build e CI
 
-O padrão é o CI. O servidor tem 2 vCPU e 7,8 GB, divididos com a produção. Localmente, só `cargo fmt --all --check` e testes filtrados de um crate, um processo por vez:
+Nada compila no servidor (a VPS de produção): nem `cargo build`, `test`, `clippy`, `check` ou `run`, nem `docker build`. Ele tem pouco disco, 2 vCPU e 7,8 GB, divididos com a produção. Testes, lints, corpus e pacotes saem do CI: faça push da branch e espere. Localmente, só `cargo fmt --all --check`, que não compila.
 
-```bash
-cd rust && systemd-run --scope -p MemoryMax=2G -p CPUQuota=100% \
-  nice -n 19 cargo test --locked -j 1 -p roteador-nucleo <filtro> -- --test-threads=1
-```
-
-- Nunca rode build de release no servidor. Grave saída longa em arquivo e leia só as linhas de erro.
+- Para experimentar um binário, baixe o artefato do CI: `gh run download <id> -n roteador-x86_64-unknown-linux-musl`. O instalado vem sempre do pacote da release.
 - O CI que vale é o do SHA exato: `gh run list --commit <sha>`, e `gh run watch <id> --exit-status` para esperar.
 
 ## Limites
