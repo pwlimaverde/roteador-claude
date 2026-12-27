@@ -164,7 +164,7 @@ fn outro_endereco_so_com_autorizacao_do_usuario() {
     assert_eq!(codigo, 0, "{saida}");
 }
 
-/// `/roteador off` depois de um `cd` vale para o projeto, não para a subpasta.
+/// `/roteador:roteador off` depois de um `cd` vale para o projeto, não para a subpasta.
 #[test]
 fn modo_numa_subpasta_vale_para_o_projeto() {
     let a = Ambiente::novo();

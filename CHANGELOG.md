@@ -3,6 +3,89 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
+## [0.10.0] — 2026-12-27
+
+Inclui tudo o que está em 0.9.0, abaixo, que não teve release própria.
+
+### Acrescentado
+- `roteador mapa <arquivo>`: declarações de um arquivo Rust, Python, Dart, TypeScript ou JavaScript, com
+  as linhas, para ler só o trecho que importa.
+- `roteador gastos`: consumo por modelo, tarefa e agente, a partir das transcrições (`--json`).
+- `roteador porque <skill>`: por que ela foi ou não indicada na última mensagem.
+- `roteador catalogo enxugar`: propõe `skillOverrides` para as skills sem uso. Só propõe.
+- Modo `sombra`: decide e registra, sem mostrar nada à sessão nem trocar a conversa na compactação.
+  `roteador avaliar --sombra` compara com o que ela usou.
+- Reserva por palavras: sem resposta do classificador, a skill é escolhida pelas palavras da
+  mensagem, só com folga clara (`classificador.reserva`).
+- Pausa pela cota: a 90% da janela de 5 horas ou de 7 dias, a sessão é avisada para salvar o ponto e
+  parar; o verificador a retoma após a reabertura (`pausa_cota_pct`). Depende da linha de status.
+- Retomada em conversa limpa: pausa longa em conversa grande recomeça pelo ponto salvo, sem reler o
+  histórico (`retomada_limpa`). O ponto precisa ser posterior à última mensagem do usuário
+  e de no máximo 10 minutos antes do limite.
+- Sugestão de sessão nova quando o assunto muda em conversa grande, uma vez por sessão
+  (`economia.sessao_nova_acima_de`).
+- No modo `on`: limites para subagentes e saída de comandos, conferência do pedido, modelo fixado e
+  contagem de chamadas no despacho.
+- `roteador subagentes [--sessao <id>]`: mostra tarefa, situação, último passo e próximo passo de cada
+  subagente das sessões abertas, inclusive os de uma retomada em fork.
+- Andamento periódico: enquanto houver subagente trabalhando, a sessão principal recebe um resumo a
+  cada `andamento_min` (30 min por padrão; `0` desliga). O timer confere a cada 15 min.
+- Um agente por worktree: `Agent` e `SendMessage` são recusados quando outro agente já trabalha no
+  worktree. Basta o pedido citar o caminho; se ele não altera nada ali, a linha
+  `somente leitura: <caminho>` libera. A retomada em fork também espera.
+
+### Corrigido
+- Subagente parado por limite, ou que some sem entregar, volta à sessão principal com o estado
+  parcial. Quando o limite reabre, ela recebe o recado para continuá-lo com SendMessage.
+- Com a sessão original aberta, a retomada a acorda para continuar com os próprios subagentes. O fork
+  só sai se ela não responder em 10 min, e o início dele é avisado na hora.
+- O turno do aviso de início não encerra mais a retomada em fork: quem a conclui é o trabalhador dela.
+- Sessão que morre ao continuar o pedido volta a ser retomada: a fala dela sobre um recado do roteador
+  não conta mais como "alguém já continuou".
+- Com a retomada em fork no ar, a sessão original não recebe ordem de retomar o mesmo subagente, e o
+  `SendMessage` para ele é recusado.
+- Retomada em fork que falha, ou morre, sem deixar relatório: a sessão original recebe o aviso com os
+  subagentes a retomar, mesmo que já tenha lido o de início. O de início vencido não sai mais.
+- Recados respeitam `max_despertares_hora`, junto com os relatórios, e são conferidos na entrega.
+- O relatório da retomada não fica mais parado enquanto a sessão tem subagente em segundo plano.
+- Continuação parada num pedido de permissão não gera mais um fork.
+- `estado.json` da continuidade ilegível é copiado para `estado.ilegivel-<hora>-<pid>.json` antes de ser
+  regravado, com registro no log.
+- A máscara cobre `senha admin: X`, `sshpass -p X`, `redis-cli -a X`, tokens `npm_` curtos e JWT de corpo
+  vazio, e mantém frases como "a senha do admin: precisa ser trocada" e "use sshpass -p para passar a senha".
+
+### Limites conhecidos da máscara
+- Senha sem aspas dentro de um texto JSON cru (`{"cmd":"password=X"}`) é coberta, mas a troca pode levar
+  junto a aspa e a vírgula seguintes. Os JSON do próprio roteador são mascarados campo a campo.
+- `a senha é \"X\"`, com aspas escapadas em JSON cru, continua à vista, como na 0.8.1.
+- Senha em JSON dentro de `cat <<"EOF"` pode continuar à vista, e `mysql -port 3306` é lido como `-p` com senha.
+
+## [0.9.0] — sem release própria, publicada na 0.10.0
+
+### Acrescentado
+- `roteador atualizar`: atualização automática, uma vez por dia. Procura a release nova, confere a
+  assinatura Ed25519 e o SHA-256, testa o pacote e o ativa para as próximas sessões. Traz `--voltar`,
+  `--estado`, `--adotar` e a variável `ROTEADOR_ATUALIZACAO` (`automatica`, `avisar`, `desligada`).
+- A release publica `SHA256SUMS.sig`.
+
+### Alterado
+- O aviso de versões diferentes diz se quem ficou para trás foi o motor ou o plugin, e como corrigir.
+- `instalar --agendador` grava o lançador de caminho fixo, quando o canal de atualização existe.
+
+### Corrigido
+- A máscara de segredos cobre `senha do admin: X`, `curl -u usuario:X` (e o proxy, inclusive
+  repetidos ou com a opção entre aspas), `mysql -pX` (também `"-pX"`), `MYSQL_PWD=X` e demais nomes
+  terminados em `_pwd`, chaves terminadas em `_id` (`api_secret_id`), tokens `npm_…` e JWT de partes
+  curtas. Um JSON com `curl` ou `mysql` em texto continua válido depois de mascarado, e "senha do
+  login: o botão" fica intacto.
+- A atualização não executa o `claude_bin` da configuração do projeto: usa o `claude` do PATH ou de
+  `~/.local/bin`, ou o `ROTEADOR_CONTINUIDADE_CLAUDE` do `.env` do usuário.
+- `estado.json` do canal ilegível é copiado e avisado, e a versão que saiu com `--voltar` continua
+  bloqueada.
+- Trava de arquivo é solta na hora, mesmo que um processo filho recém-criado ainda tenha o descritor.
+- Teste de versão nova que estoura o prazo não bloqueia a versão: é repetido depois.
+- A retomada automática mantém o nível pedido na mensagem (`#rapido`) acima de `modelo_minimo`.
+
 ## [0.8.1] — 2026-12-26
 
 ### Acrescentado

@@ -6,7 +6,7 @@ members = ["nucleo", "cli", "ferramentas"]
 resolver = "2"
 
 [workspace.package]
-version = "0.8.1"
+version = "0.10.0"
 edition = "2021"
 # `std::fs::File::lock`/`try_lock` estabilizados no Rust 1.89.
 rust-version = "1.89"
@@ -24,6 +24,10 @@ jiff = "1.1.1"
 # Cliente HTTP do classificador (H5): síncrono, sem tokio; rustls com o provedor `ring`
 # (sem o `aws-lc-rs` padrão, que pede cmake e pesa no musl; ver `docs/libs/ureq.md`).
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+# Atualização automática: assinatura e SHA-256 com a `ring` que o TLS já traz; pacote `.tar.gz`.
+ring = { version = "0.17.14", default-features = false }
+tar = { version = "0.4.47", default-features = false }
+flate2 = "1.1.11"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [workspace.lints.rust]
@@ -35,7 +39,8 @@ expect_used = "deny"
 panic = "deny"
 
 [profile.release]
-opt-level = 3
+# Por tamanho: o binário tem teto de 6 MB, e o tempo do gancho é partida e rede (ver D91).
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"

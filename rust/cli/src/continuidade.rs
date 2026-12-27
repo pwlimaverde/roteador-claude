@@ -9,7 +9,7 @@ use crate::armazem::{acrescentar_linha, gravar_atomico, nome_do_erro, travar};
 use crate::brutos::{self, Origem};
 use crate::caminhos::{real, Caminhos};
 use crate::relogio::{agora, hora_local, reset_do_texto};
-use crate::{execucao, roteador, tarefas};
+use crate::{cota, execucao, relatorio, roteador, tarefas};
 use roteador_nucleo::formato;
 use roteador_nucleo::interno::PREFIXOS_RETORNO_INTERNO;
 use roteador_nucleo::json::{
@@ -68,6 +68,7 @@ fn padrao() -> Map<String, Value> {
         "claude_bin": null,
         "notificar_cmd": null,
         "acordar_sessao": true,
+        "andamento_min": 30,
         "max_despertares_hora": 4,
         "max_despertares_relatorio": 3,
         "espera_despertar_min": 60,
@@ -75,6 +76,10 @@ fn padrao() -> Map<String, Value> {
         "max_retomadas_paralelas": 2,
         "retomada_destacada": "auto",
         "oom_score_adj_trabalhador": 900,
+        "pausa_cota_pct": 90,
+        "retomada_limpa": true,
+        "retomada_limpa_min": 60,
+        "retomada_limpa_tokens": 150_000,
     });
     v.as_object().cloned().unwrap_or_default()
 }
@@ -323,6 +328,28 @@ impl<'a> Continuidade<'a> {
         estado
     }
 
+    /// Guarda uma cópia do estado ilegível antes de ele ser regravado: ele tem todas as sessões.
+    /// Sem conseguir ler ou copiar, devolve o erro, e nada é gravado por cima.
+    fn preservar_ilegivel(&self) -> io::Result<()> {
+        let arquivo = self.arq_estado();
+        let bytes = match fs::read(&arquivo) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.is_object()) {
+            return Ok(());
+        }
+        let nome = format!("estado.ilegivel-{}-{}.json", agora(), std::process::id());
+        let temporario = self.dir().join(format!("{nome}.tmp"));
+        gravar_atomico(&self.dir().join(&nome), &temporario, &bytes)?;
+        self.registrar_log(
+            "estado_ilegivel",
+            &[("copia", json!(nome)), ("bytes", json!(bytes.len()))],
+        );
+        Ok(())
+    }
+
     fn gravar_estado(&self, estado: &Map<String, Value>) -> io::Result<()> {
         fs::create_dir_all(self.dir())?;
         let temporario = self
@@ -340,6 +367,9 @@ impl<'a> Continuidade<'a> {
         fs::create_dir_all(self.dir())?;
         let resultado = {
             let _trava = travar(&self.dir().join("estado.lock"), Duration::from_secs(5))?;
+            if gravar {
+                self.preservar_ilegivel()?;
+            }
             let mut estado = self.ler_estado();
             let saida = corpo(self, &mut estado)?;
             if gravar {
@@ -761,9 +791,16 @@ impl<'a> Continuidade<'a> {
 
     /// Registro do processo que segura a sessão (`<claude>/sessions/<pid>.json`), se vivo.
     pub fn sessao_viva(&self, sid: &str) -> Option<Value> {
+        self.registros_vivos()
+            .into_iter()
+            .find(|d| campo(d, "sessionId").as_str() == Some(sid))
+    }
+
+    /// Registros de todas as sessões com processo vivo.
+    pub(crate) fn registros_vivos(&self) -> Vec<Value> {
         let pasta = self.c.claude_usuario.join("sessions");
-        let entradas = fs::read_dir(pasta).ok()?;
-        for entrada in entradas.flatten() {
+        let mut vivos = Vec::new();
+        for entrada in fs::read_dir(pasta).into_iter().flatten().flatten() {
             let caminho = entrada.path();
             if caminho.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
@@ -779,11 +816,32 @@ impl<'a> Continuidade<'a> {
                 Value::String(s) => s.trim().parse().unwrap_or(0),
                 _ => 0,
             };
-            if campo(&dado, "sessionId").as_str() == Some(sid) && processo_vivo(pid) {
-                return Some(dado);
+            if processo_vivo(pid) {
+                vivos.push(dado);
             }
         }
-        None
+        vivos
+    }
+
+    /// Ainda cabe um despertar nesta hora? O teto vale para relatórios e recados juntos.
+    pub(crate) fn vaga_de_despertar(
+        &self,
+        cfg: &Map<String, Value>,
+        s: &mut Map<String, Value>,
+        sid: &str,
+    ) -> bool {
+        let momento = agora();
+        let recentes = lista_mut(s, "despertares");
+        recentes.retain(|d| momento - de_iso(d).unwrap_or(momento) < 3600);
+        let n = recentes.len();
+        if (n as f64) < num(cfg, "max_despertares_hora") {
+            return true;
+        }
+        self.registrar_log(
+            "despertar_suprimido",
+            &[("sessao", curto(&json!(sid))), ("na_ultima_hora", json!(n))],
+        );
+        false
     }
 
     fn texto_despertar(
@@ -806,9 +864,8 @@ impl<'a> Continuidade<'a> {
         if !tem {
             return String::new();
         }
-        if self
-            .sessao_viva(&sid)
-            .is_some_and(|v| campo(&v, "status").as_str() == Some("busy"))
+        if self.sessao_viva(&sid).is_some_and(|v| em_turno(&v))
+            && !self.ocupada_so_com_subagentes(s, &sid)
         {
             self.registrar_log(
                 "despertar_adiado",
@@ -819,24 +876,7 @@ impl<'a> Continuidade<'a> {
             );
             return String::new();
         }
-        let momento = agora();
-        let recentes: Vec<Value> = s
-            .get("despertares")
-            .and_then(Value::as_array)
-            .map(|l| {
-                l.iter()
-                    .filter(|d| momento - de_iso(d).unwrap_or(momento) < 3600)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        if recentes.len() as f64 >= num(cfg, "max_despertares_hora") {
-            let n = recentes.len();
-            s.insert("despertares".into(), Value::Array(recentes));
-            self.registrar_log(
-                "despertar_suprimido",
-                &[("sessao", curto(&json!(sid))), ("na_ultima_hora", json!(n))],
-            );
+        if !self.vaga_de_despertar(cfg, s, &sid) {
             return String::new();
         }
         let (blocos, retirados) = self.retirar_relatorios(
@@ -854,9 +894,7 @@ impl<'a> Continuidade<'a> {
                 m.insert("despertares".into(), json!(n + 1));
             }
         }
-        let mut lista = recentes;
-        lista.push(agora_iso());
-        s.insert("despertares".into(), Value::Array(lista));
+        lista_mut(s, "despertares").push(agora_iso());
         s.insert("despertar_ids".into(), Value::Array(ids.clone()));
         s.insert("situacao".into(), json!("acordada"));
         s.insert("despertar_em".into(), agora_iso());
@@ -1009,11 +1047,18 @@ impl<'a> Continuidade<'a> {
         cfg: &Map<String, Value>,
         erro: &Value,
         texto: &str,
+        reset_da_cota: Option<i64>,
     ) {
         let detectado = agora();
-        let (mut reset, tipo) =
-            self.reset_do_transcript(s.get("transcript").unwrap_or(&Value::Null));
-        let mut fonte = reset.map(|_| "transcript");
+        // Pausa pela cota: não houve erro, e a transcrição pode ter o de uma janela anterior.
+        let (mut reset, tipo) = match reset_da_cota {
+            Some(r) => (Some(r), Value::Null),
+            None => self.reset_do_transcript(s.get("transcript").unwrap_or(&Value::Null)),
+        };
+        let mut fonte = reset.map(|_| match reset_da_cota {
+            Some(_) => "cota",
+            None => "transcript",
+        });
         if reset.is_none() && !texto.is_empty() {
             reset = reset_do_texto(texto, detectado);
             fonte = reset.map(|_| "texto");
@@ -1231,20 +1276,72 @@ impl<'a> Continuidade<'a> {
         }
     }
 
+    /// Perto do fim da cota: pede para salvar o ponto e parar, uma vez por sessão e por janela.
+    fn avisar_cota(&self, s: &mut Map<String, Value>, cfg: &Map<String, Value>) -> String {
+        if self.origem.is_some() || !self.no_projeto_ou_cwd(s) {
+            return String::new();
+        }
+        let Some(janela) = cota::no_fim(self.c, cfg) else {
+            return String::new();
+        };
+        let reset = iso(Some(janela.reset));
+        if campo(s.get("cota").unwrap_or(&Value::Null), "reset_em") == &reset {
+            return String::new();
+        }
+        let Some(config) = self.config_do_modo_visivel() else {
+            return String::new();
+        };
+        let relatar = self
+            .tarefa_corrente_do_roteador(s)
+            .map(|tid| roteador::pedido_do_ponto(&config, &tid));
+        s.insert(
+            "cota".into(),
+            json!({"reset_em": reset, "avisada_em": agora_iso(), "pausar": true}),
+        );
+        self.registrar_log(
+            "cota_no_fim",
+            &[
+                ("sessao", curto(s.get("sid").unwrap_or(&Value::Null))),
+                ("usado", json!(janela.usado)),
+                ("reset_em", reset),
+            ],
+        );
+        cota::texto(&janela, relatar.as_deref())
+    }
+
+    /// Configuração do roteador, salvo nos modos em que ele não interfere na sessão.
+    fn config_do_modo_visivel(&self) -> Option<Value> {
+        roteador::carregar_config(self.c).ok().filter(|config| {
+            !matches!(
+                roteador::ler_modo(self.c, config).as_str(),
+                "off" | "sombra"
+            )
+        })
+    }
+
+    /// A sessão parou a pedido do aviso de cota, com o ponto salvo? Devolve a reabertura.
+    fn pausa_pela_cota(&self, s: &Map<String, Value>, entrada: &Value) -> Option<i64> {
+        let aviso = s.get("cota")?;
+        let reset = de_iso(campo(aviso, "reset_em")).filter(|r| *r > agora())?;
+        if !verdadeiro(campo(aviso, "pausar")) || subagentes_trabalhando(entrada) {
+            return None;
+        }
+        let tid = self.tarefa_corrente_do_roteador(s)?;
+        let tarefa = tarefas::ler(&self.c.tarefas, &tid)?;
+        if campo(&tarefa, "estado").as_str() != Some("em_andamento") {
+            return None;
+        }
+        relatorio::ponto_salvo(self.c, &tid, de_iso(campo(aviso, "avisada_em"))?)?;
+        Some(reset)
+    }
+
     /// Tarefa corrente que mudou o repositório e ficou sem relatório, com o texto do pedido. Roda
     /// antes da trava do estado, que é de todas as sessões: o git pode levar até 1 s.
     fn relatorio_que_falta(&self, entrada: &Value) -> Option<(String, String)> {
-        let trabalhando = campo(entrada, "background_tasks")
-            .as_array()
-            .is_some_and(|l| {
-                l.iter().any(|t| {
-                    matches!(
-                        campo(t, "type").as_str(),
-                        Some("subagent" | "teammate" | "workflow")
-                    )
-                })
-            });
-        if self.origem.is_some() || trabalhando || verdadeiro(campo(entrada, "stop_hook_active")) {
+        if self.origem.is_some()
+            || subagentes_trabalhando(entrada)
+            || verdadeiro(campo(entrada, "stop_hook_active"))
+        {
             return None;
         }
         let tid = roteador::tarefa_corrente(self.c, campo(entrada, "session_id").as_str()?)?;
@@ -1258,7 +1355,10 @@ impl<'a> Continuidade<'a> {
         }
         let config = roteador::carregar_config(self.c).ok()?;
         if !roteador::lembrete_ligado(&config)
-            || roteador::ler_modo(self.c, &config) == "off"
+            || matches!(
+                roteador::ler_modo(self.c, &config).as_str(),
+                "off" | "sombra"
+            )
             || roteador::foto_do_repositorio(self.c)? == *antes
         {
             return None;
@@ -1360,6 +1460,7 @@ impl<'a> Continuidade<'a> {
             for chave in [
                 "pedido",
                 "pedido_em",
+                "mensagem_em",
                 "primeira_deteccao",
                 "ultimo_reset",
                 "tentativas",
@@ -1424,13 +1525,22 @@ impl<'a> Continuidade<'a> {
                 }
                 if inicio.starts_with(MARCA) {
                     s.insert("situacao".into(), json!("retomando"));
+                    abrir_turno_de_recado(s);
                 } else {
+                    s.shift_remove("turnos_de_recado");
                     s.insert("situacao".into(), json!("em_andamento"));
                     s.insert("tentativas".into(), json!(0));
                     s.insert("limite".into(), Value::Null);
                     s.insert("primeira_deteccao".into(), Value::Null);
                     s.shift_remove("ultimo_reset");
                     s.shift_remove("despertar_em");
+                    s.shift_remove("continuacao_em");
+                    // O usuário decidiu seguir: o aviso já dado não pausa mais a tarefa.
+                    if let Some(c) = s.get_mut("cota").and_then(Value::as_object_mut) {
+                        c.insert("pausar".into(), json!(false));
+                    }
+                    // De qualquer tamanho: um ponto salvo antes dela não a contém.
+                    s.insert("mensagem_em".into(), agora_iso());
                     // "ok", "continue", "sim": não apagam o pedido que descreve a tarefa.
                     if tamanho(strip(prompt)) >= 20
                         || !verdadeiro(s.get("pedido").unwrap_or(&Value::Null))
@@ -1440,14 +1550,20 @@ impl<'a> Continuidade<'a> {
                     }
                 }
                 if origem.is_none() {
-                    contexto = self.para_a_original(estado, cfg, sid, s, 0);
+                    contexto = juntar(&[
+                        &self.para_a_original(estado, cfg, sid, s, 0),
+                        &self.entregar_recados(estado, cfg, s, sid, false),
+                    ]);
                 }
+                contexto = juntar(&[&contexto, &self.avisar_cota(s, cfg)]);
             }
             "SessionStart" => {
                 if campo(entrada, "source").as_str() == Some("resume")
                     && origem.is_none()
-                    && s.get("situacao").and_then(Value::as_str) == Some("limite")
+                    && (s.get("situacao").and_then(Value::as_str) == Some("limite")
+                        || s.contains_key("continuacao_em"))
                 {
+                    s.shift_remove("continuacao_em");
                     // O usuário retomou a sessão à mão: ele assume, o agendador não mexe.
                     s.insert("situacao".into(), json!("assumida"));
                     lista_mut(s, "historico")
@@ -1476,6 +1592,7 @@ impl<'a> Continuidade<'a> {
                     }
                 }
                 let confirmados = self.confirmar_relatorios(estado, sid);
+                self.confirmar_recados(estado, sid);
                 let acordada = s.get("situacao").and_then(Value::as_str) == Some("acordada");
                 if !confirmados.is_empty() {
                     self.registrar_log(
@@ -1495,16 +1612,36 @@ impl<'a> Continuidade<'a> {
                     s.shift_remove("despertar_em");
                 }
                 // Com o pedido de relatório, a sessão segue trabalhando.
+                if contexto.is_empty() {
+                    fechar_turno_de_recado(s);
+                    s.shift_remove("continuacao_em");
+                }
+                // Quem conclui a retomada em fork é o trabalhador, não um turno da original.
                 if contexto.is_empty()
+                    && !retomada_em_fork(s)
                     && matches!(
                         s.get("situacao").and_then(Value::as_str),
                         Some("em_andamento" | "retomando" | "acordada")
                     )
                 {
-                    s.insert("situacao".into(), json!("concluida"));
+                    match self.pausa_pela_cota(s, entrada) {
+                        Some(reset) => self.registrar_limite(
+                            estado,
+                            s,
+                            cfg,
+                            &json!("cota no fim"),
+                            "",
+                            Some(reset),
+                        ),
+                        None => {
+                            s.insert("situacao".into(), json!("concluida"));
+                        }
+                    }
                 }
             }
             "StopFailure" => {
+                fechar_turno_de_recado(s);
+                self.devolver_recados(estado, sid);
                 let erro = ou(campo(entrada, "error"), &json!("unknown")).clone();
                 let texto = ["last_assistant_message", "error_details"]
                     .iter()
@@ -1532,14 +1669,18 @@ impl<'a> Continuidade<'a> {
                     .get("erros_retomaveis")
                     .and_then(Value::as_array)
                     .is_some_and(|l| l.contains(&erro));
-                if acordada || despertar_recente(s) {
+                s.shift_remove("continuacao_em");
+                if retomada_em_fork(s) {
+                    // Falhou só o turno do aviso; o trabalhador responde pela tarefa.
+                    devolver(self, estado);
+                } else if acordada || despertar_recente(s) {
                     // Só havia um relatório a mostrar: não há tarefa a retomar.
                     self.devolver_relatorios(estado, s, cfg, &erro);
                     devolver(self, estado);
                     s.insert("situacao".into(), json!("concluida"));
                 } else if retomaveis {
                     devolver(self, estado);
-                    self.registrar_limite(estado, s, cfg, &erro, &texto);
+                    self.registrar_limite(estado, s, cfg, &erro, &texto, None);
                 } else {
                     devolver(self, estado);
                     s.insert("situacao".into(), json!("falha"));
@@ -1557,13 +1698,45 @@ impl<'a> Continuidade<'a> {
                         let alterado = campo(entrada, "file_path").as_str().unwrap_or("");
                         let nome = Path::new(alterado).file_name();
                         if nome.is_some() && nome == arq.file_name() {
-                            contexto = self.texto_despertar(estado, cfg, s);
+                            contexto = self.entregar_recados(estado, cfg, s, sid, true);
+                            // O texto do relatório manda não executar nada: não vai junto.
+                            if contexto.is_empty() {
+                                contexto = self.texto_despertar(estado, cfg, s);
+                            }
+                            if !contexto.is_empty() {
+                                abrir_turno_de_recado(s);
+                            }
                         }
                     }
                 }
             }
             "PreToolUse" | "PostToolUse" => match campo(entrada, "tool_name").as_str() {
-                Some("Agent" | "Task") => self.registrar_despacho(s, entrada),
+                Some("Agent" | "Task") if evento == "PreToolUse" => {
+                    let recusa = self.worktree_ocupado(estado, entrada, sid);
+                    match recusa.filter(|_| self.config_do_modo_visivel().is_some()) {
+                        Some(recusa) => {
+                            self.registrar_log(
+                                "agente_recusado_worktree",
+                                &[("sessao", curto(&json!(sid)))],
+                            );
+                            contexto = recusa;
+                        }
+                        None => self.registrar_despacho(s, entrada),
+                    }
+                }
+                Some("SendMessage") if evento == "PreToolUse" => {
+                    contexto = self
+                        .mensagem_recusada(estado, entrada, sid)
+                        .filter(|_| self.config_do_modo_visivel().is_some())
+                        .unwrap_or_default();
+                }
+                Some("Agent" | "Task") => {
+                    self.registrar_despacho(s, entrada);
+                    // Num subagente o pedido não cabe: quem para é a sessão.
+                    if evento == "PostToolUse" && !verdadeiro(campo(entrada, "agent_id")) {
+                        contexto = self.avisar_cota(s, cfg);
+                    }
+                }
                 Some("SubagentHandback") if evento == "PostToolUse" => self.subagente_entregou(
                     s,
                     campo(entrada, "agent_id"),
@@ -1622,9 +1795,20 @@ impl<'a> Continuidade<'a> {
                     let saida = json!({"decision": "block", "reason": contexto});
                     return (0, Some(saida), None);
                 }
+                if !contexto.is_empty() && evento.as_str() == Some("PreToolUse") {
+                    let saida = json!({"hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": contexto,
+                    }});
+                    return (0, Some(saida), None);
+                }
                 let mut especifico = Map::new();
                 if !contexto.is_empty()
-                    && matches!(evento.as_str(), Some("UserPromptSubmit" | "SessionStart"))
+                    && matches!(
+                        evento.as_str(),
+                        Some("UserPromptSubmit" | "SessionStart" | "PostToolUse")
+                    )
                 {
                     especifico.insert("additionalContext".into(), json!(contexto));
                 }
@@ -1684,6 +1868,75 @@ pub fn juntar(partes: &[&str]) -> String {
         .join("\n")
 }
 
+/// O registro da sessão diz que há um turno em curso? `waiting` é o turno parado num pedido de
+/// permissão (conferido no Claude Code 2.1.358, com `waitingFor: "permission prompt"`).
+pub(crate) fn em_turno(registro: &Value) -> bool {
+    matches!(campo(registro, "status").as_str(), Some("busy" | "waiting"))
+}
+
+/// A tarefa está com o trabalhador de uma retomada em fork; esta é a sessão original.
+pub(crate) fn retomada_em_fork(s: &Map<String, Value>) -> bool {
+    s.get("situacao").and_then(Value::as_str) == Some("retomando")
+        && verdadeiro(s.get("retomada_fork").unwrap_or(&Value::Null))
+}
+
+/// Turnos que o roteador abriu nesta sessão (recado, relatório, retomada) guardados por vez.
+const TURNOS_DE_RECADO: usize = 10;
+
+/// O turno que começa agora é do roteador, não do dono: a fala dele não prova que alguém
+/// continuou a tarefa.
+fn abrir_turno_de_recado(s: &mut Map<String, Value>) {
+    fechar_turno_de_recado(s);
+    let lista = lista_mut(s, "turnos_de_recado");
+    lista.push(json!({"de": agora_iso(), "ate": null}));
+    let sobra = lista.len().saturating_sub(TURNOS_DE_RECADO);
+    lista.drain(..sobra);
+}
+
+/// Fim do turno aberto, se houver.
+pub(crate) fn fechar_turno_de_recado(s: &mut Map<String, Value>) {
+    if !s.contains_key("turnos_de_recado") {
+        return;
+    }
+    for t in lista_mut(s, "turnos_de_recado").iter_mut() {
+        if let Some(m) = t
+            .as_object_mut()
+            .filter(|m| !m.get("ate").is_some_and(verdadeiro))
+        {
+            m.insert("ate".into(), agora_iso());
+        }
+    }
+}
+
+/// Início e fim de cada turno do roteador. Sem fim, a sessão morreu nele ou ainda está nele:
+/// quem a retoma à mão passa por `UserPromptSubmit` ou `SessionStart`, que mudam a situação.
+pub(crate) fn turnos_de_recado(s: &Map<String, Value>) -> Vec<(i64, i64)> {
+    // A última linha do turno pode ser gravada logo depois do gancho `Stop`.
+    const FOLGA_S: i64 = 5;
+    s.get("turnos_de_recado")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let ate = de_iso(campo(t, "ate")).map_or(i64::MAX, |a| a + FOLGA_S);
+            Some((de_iso(campo(t, "de"))?, ate))
+        })
+        .collect()
+}
+
+fn subagentes_trabalhando(entrada: &Value) -> bool {
+    campo(entrada, "background_tasks")
+        .as_array()
+        .is_some_and(|l| {
+            l.iter().any(|t| {
+                matches!(
+                    campo(t, "type").as_str(),
+                    Some("subagent" | "teammate" | "workflow")
+                )
+            })
+        })
+}
+
 fn despertar_recente(s: &Map<String, Value>) -> bool {
     de_iso(s.get("despertar_em").unwrap_or(&Value::Null))
         .is_some_and(|q| (0..JANELA_DESPERTAR_MIN * 60).contains(&(agora() - q)))
@@ -1736,6 +1989,10 @@ pub fn podar(estado: &mut Map<String, Value>) {
     let avisos = lista_mut(estado, "avisos");
     let excesso = avisos.len().saturating_sub(30);
     avisos.drain(..excesso);
+    if estado.contains_key("recados") {
+        lista_mut(estado, "recados")
+            .retain(|r| de_iso(campo(r, "em")).is_some_and(|t| momento - t < 86_400));
+    }
     let relatorios = lista_mut(estado, "relatorios");
     relatorios.retain(|r| {
         let entregue = verdadeiro(campo(r, "entregue_em"));

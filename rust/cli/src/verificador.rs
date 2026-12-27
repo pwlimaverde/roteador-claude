@@ -14,11 +14,11 @@
 use crate::armazem::{nome_do_erro, travar};
 use crate::caminhos::Caminhos;
 use crate::continuidade::{
-    agora_iso, curto, de_iso, iso, minutos, norm, num, processo_vivo, proj, resumo, Continuidade,
-    Falha, ENV_ORIGEM, MARCA,
+    agora_iso, curto, de_iso, iso, minutos, norm, num, processo_vivo, proj, resumo,
+    turnos_de_recado, Continuidade, Falha, ENV_ORIGEM, MARCA,
 };
 use crate::relogio::{agora, hora_local, reset_do_texto};
-use crate::{execucao, tarefas};
+use crate::{economia, execucao, relatorio, tarefas};
 use roteador_nucleo::json::{campo, lista_mut, numero, objeto_mut, ou, texto_simples, verdadeiro};
 use roteador_nucleo::mascarar::mascarar;
 use roteador_nucleo::tempo::escrever_iso;
@@ -31,12 +31,18 @@ use std::process::{Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Prazo para a sessão original acordada começar a trabalhar, antes do fork.
+const ESPERA_DA_ORIGINAL_S: i64 = 10 * 60;
+
 /// Teto da espera do `claude -p` por tarefas em segundo plano (em ms).
 pub const ENV_ESPERA_SEGUNDO_PLANO: &str = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS";
 const MARGEM_ESPERA_MIN: f64 = 10.0;
 /// Relatório injetado e não confirmado por um `Stop` volta para a fila depois disto.
 const PRAZO_CONFIRMACAO_MIN: i64 = 30;
 const LIMITE_RELATORIO: usize = 5000;
+/// Quanto o ponto salvo pode anteceder o limite na retomada limpa. A pausa pela cota grava o ponto
+/// pouco antes de parar; mais que isto, houve trabalho que ele não conta.
+const PONTO_ANTES_DO_LIMITE_S: i64 = 10 * 60;
 
 // ------------------------------------------------------------ executor
 /// Por que o comando não terminou normalmente.
@@ -93,6 +99,22 @@ fn sem_janela(comando: &mut Command) {
     }
     #[cfg(not(windows))]
     let _ = comando;
+}
+
+/// Processo que sobrevive ao fim deste.
+pub fn destacar(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        // Grupo de processos próprio: um sinal ao grupo de quem lançou não o alcança.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
+    }
 }
 
 impl Executor for ExecutorReal {
@@ -204,7 +226,7 @@ fn curto_s(sid: &str) -> String {
 }
 
 /// `int(s.get("retomada_pid") or 0)`, com 0 para o que não for número.
-fn pid_de(s: &Value) -> i64 {
+pub(crate) fn pid_de(s: &Value) -> i64 {
     match campo(s, "retomada_pid") {
         Value::Number(n) => n
             .as_i64()
@@ -258,8 +280,9 @@ fn carimbo(segundos: i64) -> String {
         .collect()
 }
 
-/// Há mensagem de conversa (não erro de API) no transcript depois de `desde`?
-fn transcript_avancou(caminho: &Value, desde: i64) -> bool {
+/// Há conversa posterior a `desde` que não seja erro da API nem turno aberto pelo próprio
+/// roteador (`recados`)?
+fn transcript_avancou(caminho: &Value, desde: i64, recados: &[(i64, i64)]) -> bool {
     let Some(caminho) = caminho.as_str() else {
         return false;
     };
@@ -276,7 +299,10 @@ fn transcript_avancou(caminho: &Value, desde: i64) -> bool {
         if quando <= desde {
             return false;
         }
-        if !verdadeiro(campo(&dado, "isApiErrorMessage")) {
+        let do_recado = recados
+            .iter()
+            .any(|(de, ate)| (*de..=*ate).contains(&quando));
+        if !do_recado && !verdadeiro(campo(&dado, "isApiErrorMessage")) {
             return true;
         }
     }
@@ -311,7 +337,9 @@ fn executavel(p: &Path) -> bool {
 /// `shutil.which(nome)`.
 fn which(nome: &str) -> Option<PathBuf> {
     let caminho = std::env::var_os("PATH")?;
+    // Entrada relativa do PATH valeria dentro do projeto.
     std::env::split_paths(&caminho)
+        .filter(|d| d.is_absolute())
         .map(|d| d.join(nome))
         .find(|p| executavel(p))
 }
@@ -369,6 +397,8 @@ struct Preparo {
     copia: Map<String, Value>,
     execucoes: Vec<Value>,
     fork: bool,
+    /// Ponto da tarefa, quando a retomada é numa conversa limpa.
+    ponto: Option<String>,
     nome: String,
     enviar: Vec<String>,
     antes: Vec<(String, Value, Value)>,
@@ -461,18 +491,7 @@ impl<'a> Verificador<'a> {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            #[cfg(unix)]
-            {
-                // Grupo de processos próprio: um sinal ao grupo do verificador não o alcança.
-                use std::os::unix::process::CommandExt;
-                cmd.process_group(0);
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-                cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
-            }
+            destacar(&mut cmd);
             cmd.spawn()
         });
         match resultado {
@@ -555,10 +574,16 @@ impl<'a> Verificador<'a> {
                     vencidas.push(sid.clone());
                 }
             }
+            vencidas.extend(cont.continuacoes_perdidas(estado));
             let sinais = if seco {
                 Vec::new()
             } else {
-                self.sessoes_a_sinalizar(cont, estado, cfg)
+                cont.acompanhar(estado, cfg);
+                let mut destinos = self.sessoes_a_sinalizar(cont, estado, cfg);
+                destinos.extend(cont.destinos_de_recados(estado, cfg));
+                destinos.sort();
+                destinos.dedup();
+                destinos
             };
             let rodando: Vec<String> = objeto_mut(estado, "sessoes")
                 .iter()
@@ -1035,6 +1060,79 @@ impl<'a> Verificador<'a> {
         )
     }
 
+    /// Ponto com que retomar numa conversa limpa, em vez de reabrir a antiga. Só quando compensa:
+    /// a conversa é grande, a pausa foi longa (o cache dela venceu e seria relido inteiro) e o
+    /// relatório `parcial` deste pedido, gravado perto do limite, diz de onde continuar.
+    fn ponto_para_retomada_limpa(
+        &self,
+        s: &Map<String, Value>,
+        cfg: &Map<String, Value>,
+    ) -> Option<String> {
+        let limite = s.get("limite")?;
+        let parou = de_iso(campo(limite, "detectado_em"))?;
+        let pausa = agora() - parou;
+        if !verdadeiro(cfg.get("retomada_limpa")?)
+            || s.get("origem").is_some_and(verdadeiro)
+            || pausa < minutos(cfg, "retomada_limpa_min") as i64
+        {
+            return None;
+        }
+        let (_, tokens) = economia::uso(Path::new(s.get("transcript")?.as_str()?))?;
+        if (tokens as f64) < num(cfg, "retomada_limpa_tokens") {
+            return None;
+        }
+        let tid = campo(limite, "tarefa_id").as_str()?;
+        // Subagente parado no meio só é retomável pela conversa que o abriu.
+        let tarefa = tarefas::ler(&self.c.tarefas, tid)?;
+        let pela_metade = campo(&tarefa, "subagentes").as_array().is_some_and(|l| {
+            l.iter()
+                .any(|a| campo(a, "estado").as_str() != Some("completed"))
+        });
+        if pela_metade {
+            return None;
+        }
+        // A sessão trabalhou depois da parada, chamada pelo roteador: o ponto não contém isso.
+        if turnos_de_recado(s).iter().any(|(de, _)| *de > parou) {
+            return None;
+        }
+        // Deste pedido e do momento da parada: o trabalho posterior ao ponto não estaria nele.
+        let desde = de_iso(s.get("pedido_em")?)?.max(parou - PONTO_ANTES_DO_LIMITE_S);
+        // E posterior à última mensagem, mesmo curta ("não mexa no banco"): ela pode mudar o pedido.
+        // Sem esse horário (estado de versão anterior), não há como saber: reabre a conversa.
+        let desde = desde.max(de_iso(s.get("mensagem_em")?)? + 1);
+        let ponto = relatorio::ponto_salvo(self.c, tid, desde)?;
+        Some(fatiar(&ponto.corpo, LIMITE_RELATORIO).to_string())
+    }
+
+    /// Mensagem da retomada em conversa limpa: o ponto salvo substitui o histórico.
+    fn instrucao_limpa(
+        &self,
+        sid: &str,
+        s: &Map<String, Value>,
+        nome: Option<&str>,
+        execucoes: &[Value],
+        ponto: &str,
+    ) -> String {
+        let limite = s.get("limite").unwrap_or(&Value::Null);
+        let conversa = s
+            .get("transcript")
+            .filter(|v| verdadeiro(v))
+            .map(|t| format!(" A conversa antiga está em {}: consulte só o trecho que faltar, sem lê-la inteira.", texto_simples(t)))
+            .unwrap_or_default();
+        format!(
+            "{MARCA} Retomada automática em conversa limpa: a sessão {sid} parou em {} por {} e o horário de \
+             retomada chegou. Você não tem o histórico dela; o ponto salvo está abaixo.{conversa} Pedido do \
+             usuário: \"{}\". Antes de agir, confira o estado real (git status, arquivos e tarefas) e continue \
+             pelas pendências, sem refazer o que já foi concluído. {}{}{}\n\nPonto salvo da tarefa:\n{ponto}",
+            hora_local(de_iso(campo(limite, "detectado_em"))),
+            ou_texto(campo(limite, "erro"), "limite"),
+            ou_texto(s.get("pedido").unwrap_or(&Value::Null), "não registrado; veja o ponto salvo"),
+            Self::como_entregar(sid, nome),
+            self.bloco_tarefa(campo(limite, "tarefa_id"), true),
+            self.bloco_execucoes(execucoes),
+        )
+    }
+
     /// Mensagem da retomada. Com `origem`, a retomada roda em fork da sessão `origem`, viva.
     fn instrucao(
         &self,
@@ -1117,12 +1215,12 @@ impl<'a> Verificador<'a> {
     fn executar_retomada(
         &self,
         sid: &str,
-        s: &Map<String, Value>,
-        execucoes: &[Value],
+        p: &Preparo,
         cfg: &Map<String, Value>,
-        fork: bool,
-        nome: Option<&str>,
     ) -> Map<String, Value> {
+        let (s, execucoes, fork) = (&p.copia, &p.execucoes, p.fork);
+        let ponto = p.ponto.as_deref();
+        let nome = (!p.nome.is_empty()).then_some(p.nome.as_str());
         let falha = |motivo: String| {
             let mut m = Map::new();
             m.insert("ok".into(), json!(false));
@@ -1141,15 +1239,12 @@ impl<'a> Verificador<'a> {
                 return falha("claude_cmd_nao_suportado".into());
             }
         }
-        let mut comando = vec![
-            claude,
-            "-p".into(),
-            "--resume".into(),
-            sid.into(),
-            "--output-format".into(),
-            "json".into(),
-        ];
-        if fork {
+        let mut comando = vec![claude, "-p".into()];
+        if ponto.is_none() {
+            comando.extend(["--resume".into(), sid.into()]);
+        }
+        comando.extend(["--output-format".into(), "json".into()]);
+        if fork && ponto.is_none() {
             comando.push("--fork-session".into());
         }
         let permissao = cfg.get("permissao").unwrap_or(&Value::Null);
@@ -1157,7 +1252,10 @@ impl<'a> Verificador<'a> {
             comando.push("--permission-mode".into());
             comando.push(texto_simples(permissao));
         }
-        comando.push(self.instrucao(s, cfg, fork.then_some(sid), nome, execucoes));
+        comando.push(match ponto {
+            Some(p) => self.instrucao_limpa(sid, s, nome, execucoes, p),
+            None => self.instrucao(s, cfg, fork.then_some(sid), nome, execucoes),
+        });
         let mut ambiente: Vec<(String, String)> = vec![
             (ENV_ORIGEM.into(), sid.into()),
             (
@@ -1299,7 +1397,12 @@ impl<'a> Verificador<'a> {
             return None;
         }
         // Alguém já continuou (usuário, auto-continue nativo): há conversa nova no transcript.
-        if transcript_avancou(s.get("transcript").unwrap_or(&Value::Null), detectado + 120) {
+        // A fala da sessão sobre um recado, ou numa retomada que morreu no meio, não conta.
+        if transcript_avancou(
+            s.get("transcript").unwrap_or(&Value::Null),
+            detectado + 120,
+            &turnos_de_recado(&s),
+        ) {
             escrever(&format!(
                 "continuidade: {} -> já continuada por outro meio",
                 curto_s(sid)
@@ -1334,10 +1437,71 @@ impl<'a> Verificador<'a> {
             return None;
         }
         let fork = viva.is_some();
+        // A sessão original viva é a única que alcança os próprios subagentes: primeiro ela é
+        // acordada para continuar; o fork fica para quando ela não responder.
+        if fork
+            && verdadeiro(cfg.get("acordar_sessao").unwrap_or(&Value::Null))
+            && campo(&limite, "chamada_em").is_null()
+        {
+            escrever(&format!(
+                "continuidade: {} -> acordar a sessão original",
+                curto_s(sid)
+            ));
+            if !seco {
+                if let Some(l) = s.get_mut("limite").and_then(Value::as_object_mut) {
+                    l.insert("chamada_em".into(), agora_iso());
+                }
+                let tentativas = mais_um(s.get("tentativas"));
+                s.insert("tentativas".into(), tentativas);
+                s.insert(
+                    "proxima_verificacao".into(),
+                    iso(Some(momento + ESPERA_DA_ORIGINAL_S)),
+                );
+                lista_mut(&mut s, "historico")
+                    .push(json!({"em": agora_iso(), "evento": "original_chamada"}));
+                gravar_s(estado, &s);
+                let execucoes = self.execucoes_para_retomar(cont, &s);
+                let bloco = if execucoes.is_empty() {
+                    String::new()
+                } else {
+                    self.bloco_execucoes(&execucoes)
+                };
+                cont.pedir_continuacao(estado, sid, &s, &bloco);
+                cont.registrar_log("original_chamada", &[("sessao", json!(curto_s(sid)))]);
+            }
+            return None;
+        }
+        // Nunca dois agentes no mesmo worktree: espera quem já está trabalhando.
+        if let Some(a) = cont.ocupante_da_retomada(estado, sid, &s) {
+            escrever(&format!(
+                "continuidade: {} -> espera ({} ativo no worktree)",
+                curto_s(sid),
+                a.id
+            ));
+            if !seco {
+                s.insert(
+                    "proxima_verificacao".into(),
+                    iso(Some(momento + minutos(cfg, "intervalo_min") as i64)),
+                );
+                gravar_s(estado, &s);
+                cont.registrar_log(
+                    "retomada_espera_worktree",
+                    &[("sessao", json!(curto_s(sid))), ("agente", json!(a.id))],
+                );
+            }
+            return None;
+        }
+        let ponto = self.ponto_para_retomada_limpa(&s, cfg);
+        // Conversa limpa também é outra sessão: o relatório volta para a original.
+        let fork = fork || ponto.is_some();
         escrever(&format!(
             "continuidade: {} -> retomar ({})",
             curto_s(sid),
-            if fork { "fork" } else { "no lugar" }
+            match (&ponto, fork) {
+                (Some(_), _) => "conversa limpa",
+                (None, true) => "fork",
+                (None, false) => "no lugar",
+            }
         ));
         if seco {
             return None;
@@ -1347,12 +1511,18 @@ impl<'a> Verificador<'a> {
         s.insert("tentativas".into(), tentativas.clone());
         s.insert("retomada_iniciada_em".into(), agora_iso());
         s.insert("retomada_pid".into(), json!(std::process::id()));
+        s.insert("retomada_fork".into(), json!(fork));
+        // Vira `true` quando o relatório entra na fila; até lá, um trabalhador morto não deixou nada.
+        s.insert("retomada_relatorio".into(), json!(false));
+        s.shift_remove("retomada_causa");
         lista_mut(&mut s, "historico")
-            .push(json!({"em": agora_iso(), "evento": "retomando", "fork": fork}));
+            .push(json!({"em": agora_iso(), "evento": "retomando", "fork": fork, "limpa": ponto.is_some()}));
         let aviso = format!(
             "retomada automática da sessão {} iniciada ({}; tentativa {}/{}).",
             curto_s(sid),
-            if fork {
+            if ponto.is_some() {
+                "em conversa limpa, a partir do ponto salvo"
+            } else if fork {
                 "em sessão nova, a original segue aberta"
             } else {
                 "na própria sessão"
@@ -1370,6 +1540,9 @@ impl<'a> Verificador<'a> {
         }
         gravar_s(estado, &s);
         let cwd = proj(&s).clone();
+        if fork {
+            cont.avisar_inicio(estado, sid, &cwd, &aviso);
+        }
         cont.avisar(estado, cfg, &cwd, aviso, true);
         let execucoes = self.execucoes_para_retomar(cont, &s);
         let enviar: Vec<String> = execucoes
@@ -1395,6 +1568,7 @@ impl<'a> Verificador<'a> {
             copia: s,
             execucoes,
             fork,
+            ponto,
             nome,
             enviar,
             antes,
@@ -1426,13 +1600,18 @@ impl<'a> Verificador<'a> {
     ) -> Result<(), Falha> {
         let mut cont = self.cont();
         let preparo = cont.com_estado(!seco, |cont, estado| {
-            Ok(self.preparar(cont, estado, sid, cfg, seco))
+            let preparo = self.preparar(cont, estado, sid, cfg, seco);
+            Ok((preparo, cont.destinos_de_recados(estado, cfg)))
         })?;
+        let (preparo, destinos) = preparo;
+        // Aviso de início ou pedido de continuação: a sessão original sabe na hora.
+        if !seco && destinos.iter().any(|d| d == sid) {
+            self.sinalizar(&cont, sid);
+        }
         let Some(p) = preparo else {
             return Ok(());
         };
-        let nome = (!p.nome.is_empty()).then_some(p.nome.as_str());
-        let mut resultado = self.executar_retomada(sid, &p.copia, &p.execucoes, cfg, p.fork, nome);
+        let mut resultado = self.executar_retomada(sid, &p, cfg);
         // Retomada "ok" sem que cada execução listada confirme o recebimento da instrução
         // (registro `retomada` da execução) não conta como encaminhada.
         let ok_bruto = verdadeiro(resultado.get("ok").unwrap_or(&Value::Null));
@@ -1547,6 +1726,33 @@ impl<'a> Verificador<'a> {
                     nome_v,
                 );
             }
+            let causa = if verdadeiro(&r("limite")) {
+                "limite de uso de novo".to_string()
+            } else if ok {
+                "terminou sem texto".to_string()
+            } else if verdadeiro(&r("motivo")) {
+                texto_simples(&r("motivo"))
+            } else if verdadeiro(&r("subtype")) {
+                texto_simples(&r("subtype"))
+            } else {
+                format!("código {}", texto_simples(&r("codigo")))
+            };
+            if let Some(alvo) = &entregar_a {
+                let original = if alvo == sid {
+                    Some(&mut s)
+                } else {
+                    objeto_mut(estado, "sessoes")
+                        .get_mut(alvo)
+                        .and_then(Value::as_object_mut)
+                };
+                if let Some(m) = original {
+                    if guardado.is_some() {
+                        m.insert("retomada_relatorio".into(), json!(true));
+                    } else {
+                        m.insert("retomada_causa".into(), json!(causa));
+                    }
+                }
+            }
             let situacao = |m: &Map<String, Value>| {
                 m.get("situacao")
                     .and_then(Value::as_str)
@@ -1594,6 +1800,8 @@ impl<'a> Verificador<'a> {
                     s.insert("situacao".into(), json!("concluida"));
                 }
             }
+            // Este processo ainda vive, mas a retomada acabou: ela não conta mais como em curso.
+            s.shift_remove("retomada_pid");
             objeto_mut(estado, "sessoes").insert(sid.to_string(), Value::Object(s.clone()));
             if let (Some(chave), Some(d)) = (&destino_chave, &destino) {
                 objeto_mut(estado, "sessoes").insert(chave.clone(), Value::Object(d.clone()));
@@ -1659,13 +1867,6 @@ impl<'a> Verificador<'a> {
                     hora_alvo()
                 )
             } else {
-                let causa = if verdadeiro(&r("motivo")) {
-                    texto_simples(&r("motivo"))
-                } else if verdadeiro(&r("subtype")) {
-                    texto_simples(&r("subtype"))
-                } else {
-                    format!("código {}", texto_simples(&r("codigo")))
-                };
                 format!(
                     "retomada da sessão {} falhou ({causa}): {texto}. Sem nova tentativa \
                      automática; retome à mão (`claude --resume {sid}`).",
@@ -1674,7 +1875,12 @@ impl<'a> Verificador<'a> {
             };
             let cwd = proj(&s).clone();
             cont.avisar(estado, cfg, &cwd, msg, true);
-            Ok(guardado.is_some())
+            let mut chamar = guardado.is_some();
+            if let Some(alvo) = &entregar_a {
+                cont.avisar_fim(estado, alvo, &texto_simples(&cwd));
+                chamar |= cont.destinos_de_recados(estado, cfg).contains(alvo);
+            }
+            Ok(chamar)
         })?;
         let acordar = verdadeiro(cfg.get("acordar_sessao").unwrap_or(&Value::Null));
         if let (true, true, Some(alvo)) = (guardado, acordar, &entregar_a) {
@@ -1778,13 +1984,18 @@ pub fn comando(c: &Caminhos, args: &[String], desligado: bool) -> i32 {
         };
         return v.retomar(sid);
     }
-    match v.verificar(args.iter().any(|a| a == "--seco")) {
+    let seco = args.iter().any(|a| a == "--seco");
+    let codigo = match v.verificar(seco) {
         Ok(codigo) => codigo,
         Err(f) => {
             v.erro_verificador(&f);
             1
         }
+    };
+    if !seco {
+        crate::atualizar::agendada(c);
     }
+    codigo
 }
 
 #[cfg(test)]
@@ -2064,6 +2275,217 @@ mod testes {
             "timeout"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Pausa longa em conversa grande, com o ponto salvo. Os horários são em segundos atrás.
+    struct Pausa {
+        tokens: u64,
+        subagente: &'static str,
+        pedido: i64,
+        mensagem: Option<i64>,
+        recado: Option<i64>,
+        ponto: i64,
+        limite: i64,
+        origem: Option<&'static str>,
+        cfg: Value,
+    }
+
+    /// Caso em que a retomada limpa vale; cada teste muda uma condição.
+    fn pausa() -> Pausa {
+        Pausa {
+            tokens: 200_000,
+            subagente: "completed",
+            pedido: 9000,
+            mensagem: Some(8900),
+            recado: None,
+            ponto: 7300,
+            limite: 7200,
+            origem: None,
+            cfg: json!({}),
+        }
+    }
+
+    /// Roda o verificador sobre a pausa; devolve o comando usado e o estado final.
+    fn retomar_pausa(nome: &str, p: Pausa) -> (Vec<String>, Value) {
+        let base = base_temporaria(nome);
+        let c = caminhos(&base);
+        let tid = "T-20260101-0001";
+        let conversa = base.join("s1.jsonl");
+        let uso = json!({"type": "assistant", "message": {"model": "claude-opus-5-6",
+            "usage": {"input_tokens": p.tokens}}});
+        // O erro de limite entra como resposta sintética, sem uso.
+        let erro = json!({"type": "assistant", "message": {"model": "<synthetic>",
+            "usage": {"input_tokens": 0}}});
+        std::fs::write(&conversa, format!("{uso}\n{erro}\n")).unwrap();
+        std::fs::create_dir_all(&c.tarefas).unwrap();
+        std::fs::write(
+            c.tarefas.join(format!("{tid}.json")),
+            json!({"id": tid, "titulo": "bug", "estado": "em_andamento",
+                "subagentes": [{"id": "a1", "estado": p.subagente}]})
+            .to_string(),
+        )
+        .unwrap();
+        let modelo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modelos/config.json");
+        std::fs::copy(modelo, c.home.join("roteador.config.json")).unwrap();
+        let pasta = c.estado.join("relatorios/2026/01");
+        std::fs::create_dir_all(&pasta).unwrap();
+        std::fs::write(
+            pasta.join(format!("{tid}-bug.md")),
+            format!(
+                "---\ntarefa: {tid}\ntitulo: bug\nprojeto: app\ntipo: correcao\nsituacao: parcial\n\
+                 inicio: {0}\nfim: {0}\n---\n\n## Objetivo\na\n\n## O que foi feito\nb\n\n\
+                 ## Resultado\nc\n\n## Pendências\nfalta o teste\n",
+                escrever_iso(agora() - p.ponto)
+            ),
+        )
+        .unwrap();
+        let mut s = sessao_limite(&c, 1);
+        s["transcript"] = json!(conversa.to_string_lossy());
+        s["pedido_em"] = json!(escrever_iso(agora() - p.pedido));
+        if let Some(m) = p.mensagem {
+            s["mensagem_em"] = json!(escrever_iso(agora() - m));
+        }
+        if let Some(r) = p.recado {
+            s["turnos_de_recado"] = json!([{"de": escrever_iso(agora() - r), "ate": null}]);
+        }
+        s["limite"]["detectado_em"] = json!(escrever_iso(agora() - p.limite));
+        s["limite"]["tarefa_id"] = json!(tid);
+        if let Some(o) = p.origem {
+            s["origem"] = json!(o);
+        }
+        let mut cfg = json!({"retomada_destacada": false, "claude_bin": "/falso/claude"});
+        cfg.as_object_mut()
+            .unwrap()
+            .extend(p.cfg.as_object().unwrap().clone());
+        gravar_estado(&c, json!({"s1": s}), cfg);
+        let falso = Falso::ok(r#"{"result": "relatório da retomada", "subtype": "success"}"#);
+        Verificador::novo(&c, &falso).verificar(false).unwrap();
+        let comando = falso.ultimo.lock().unwrap().clone();
+        let estado = ler_estado(&c);
+        let _ = std::fs::remove_dir_all(&base);
+        (comando, estado)
+    }
+
+    #[test]
+    fn pausa_longa_em_conversa_grande_retoma_do_ponto_salvo() {
+        let (comando, estado) = retomar_pausa("limpa", pausa());
+        assert!(!comando.contains(&"--resume".to_string()), "{comando:?}");
+        assert!(!comando.contains(&"--fork-session".to_string()));
+        let texto = comando.last().unwrap();
+        for parte in ["conversa limpa", "corrige o bug", "falta o teste"] {
+            assert!(texto.contains(parte), "{parte}: {texto}");
+        }
+        // O dono está na sessão original: o relatório da conversa nova vai para ela.
+        let fila = estado["relatorios"].as_array().unwrap();
+        assert_eq!(fila.len(), 1, "{estado}");
+        assert_eq!(fila[0]["destino"], "s1");
+        assert!(texto_simples(&fila[0]["texto"]).contains("relatório da retomada"));
+    }
+
+    #[test]
+    fn sem_todas_as_condicoes_a_mesma_conversa_e_reaberta() {
+        let casos = [
+            (
+                "pequena",
+                Pausa {
+                    tokens: 50_000,
+                    ..pausa()
+                },
+            ),
+            (
+                "pela-metade",
+                Pausa {
+                    subagente: "interrompido",
+                    ..pausa()
+                },
+            ),
+            (
+                "pausa-curta",
+                Pausa {
+                    ponto: 1900,
+                    limite: 1800,
+                    ..pausa()
+                },
+            ),
+            (
+                "desligada",
+                Pausa {
+                    cfg: json!({"retomada_limpa": false}),
+                    ..pausa()
+                },
+            ),
+            // Já nasceu de uma retomada: o relatório iria para a sessão errada.
+            (
+                "com-origem",
+                Pausa {
+                    origem: Some("s0"),
+                    ..pausa()
+                },
+            ),
+            // Ponto de um pedido anterior, embora perto do limite.
+            (
+                "outro-pedido",
+                Pausa {
+                    pedido: 7250,
+                    ..pausa()
+                },
+            ),
+            // Mensagem curta depois do ponto: não vira pedido, mas o ponto não a contém.
+            (
+                "mensagem-depois-do-ponto",
+                Pausa {
+                    mensagem: Some(7250),
+                    ..pausa()
+                },
+            ),
+            // A sessão, chamada pelo roteador, trabalhou depois da parada e morreu.
+            (
+                "trabalho-depois-da-parada",
+                Pausa {
+                    recado: Some(600),
+                    ..pausa()
+                },
+            ),
+            // Estado gravado por versão anterior, sem o horário da última mensagem.
+            (
+                "sem-hora-da-mensagem",
+                Pausa {
+                    mensagem: None,
+                    ..pausa()
+                },
+            ),
+            // Ponto deste pedido, mas horas antes do limite: o que veio depois ficaria de fora.
+            (
+                "ponto-antigo",
+                Pausa {
+                    pedido: 8 * 3600 + 60,
+                    ponto: 8 * 3600,
+                    ..pausa()
+                },
+            ),
+            (
+                "fora-da-janela",
+                Pausa {
+                    ponto: 7200 + PONTO_ANTES_DO_LIMITE_S + 60,
+                    ..pausa()
+                },
+            ),
+        ];
+        for (nome, p) in casos {
+            let (comando, _) = retomar_pausa(nome, p);
+            assert!(comando.contains(&"--resume".to_string()), "{nome}");
+        }
+    }
+
+    #[test]
+    fn ponto_dentro_da_janela_ou_depois_do_limite_vale() {
+        for (nome, ponto) in [
+            ("na-janela", 7200 + PONTO_ANTES_DO_LIMITE_S - 60),
+            ("depois", 7000),
+        ] {
+            let (comando, _) = retomar_pausa(nome, Pausa { ponto, ..pausa() });
+            assert!(!comando.contains(&"--resume".to_string()), "{nome}");
+        }
     }
 
     #[test]
