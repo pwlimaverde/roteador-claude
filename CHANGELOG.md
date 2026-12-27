@@ -24,13 +24,15 @@ plano 49 (uma por fase entregue).
   não conta mais como "alguém já continuou".
 - Com a retomada em fork no ar, a sessão original não recebe ordem de retomar o mesmo subagente, e o
   `SendMessage` para ele é recusado.
+- Retomada em fork que falha, ou morre, sem deixar relatório: a sessão original recebe o aviso com os
+  subagentes a retomar, mesmo que já tenha lido o de início. O de início vencido não sai mais.
 - Recados respeitam `max_despertares_hora`, junto com os relatórios, e são conferidos na entrega.
 - O relatório da retomada não fica mais parado enquanto a sessão tem subagente em segundo plano.
 - Continuação parada num pedido de permissão não gera mais um fork.
 - `estado.json` da continuidade ilegível é copiado para `estado.ilegivel-<hora>-<pid>.json` antes de ser
   regravado, com registro no log.
 - A máscara cobre `senha admin: X`, `sshpass -p X`, `redis-cli -a X`, tokens `npm_` curtos e JWT de corpo
-  vazio, e mantém frases como "a senha do admin: precisa ser trocada".
+  vazio, e mantém frases como "a senha do admin: precisa ser trocada" e "use sshpass -p para passar a senha".
 
 ## [0.10.0] — não publicada
 

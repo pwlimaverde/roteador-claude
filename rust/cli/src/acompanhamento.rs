@@ -331,6 +331,13 @@ fn inicio_do_fork(estado: &Map<String, Value>, sid: &str) -> Option<i64> {
         .flatten()
 }
 
+/// O relatório da última retomada em fork de `sid` chegou à fila? `None` se quem a iniciou foi uma
+/// versão que não registrava isso.
+fn fork_deixou_relatorio(estado: &Map<String, Value>, sid: &str) -> Option<bool> {
+    inicio_do_fork(estado, sid)?;
+    campo(campo(estado.get("sessoes")?, sid), "retomada_relatorio").as_bool()
+}
+
 /// A reserva `r` é do lançamento de `a`, ou de uma mensagem a ele?
 fn da_chamada(r: &Value, a: &Agente) -> bool {
     campo(r, "agente").as_str() == Some(&a.id)
@@ -388,19 +395,27 @@ fn fase(a: &Agente) -> Option<&'static str> {
     }
 }
 
-/// O recado ainda corresponde ao estado dos subagentes? Um que terminou não é retomado, e o que
-/// está com a retomada em fork é assunto dela.
-fn vigente(r: &Value, agentes: &[Agente]) -> bool {
-    match (campo(r, "agente").as_str(), campo(r, "assunto").as_str()) {
-        (Some(id), _) => agentes
-            .iter()
-            .any(|a| a.id == id && a.no_fork.is_none() && fase(a) == campo(r, "fase").as_str()),
-        (None, Some("andamento")) => agentes.iter().any(|a| a.situacao == Situacao::Ativo),
-        _ => true,
-    }
-}
-
 impl Continuidade<'_> {
+    /// O recado ainda corresponde à situação? Um subagente que terminou não é retomado, o que está
+    /// com a retomada em fork é assunto dela, e o início e o fim dela valem um de cada vez.
+    fn vigente(
+        &self,
+        estado: &Map<String, Value>,
+        sid: &str,
+        r: &Value,
+        agentes: &[Agente],
+    ) -> bool {
+        match (campo(r, "agente").as_str(), campo(r, "assunto").as_str()) {
+            (Some(id), _) => agentes
+                .iter()
+                .any(|a| a.id == id && a.no_fork.is_none() && fase(a) == campo(r, "fase").as_str()),
+            (None, Some("andamento")) => agentes.iter().any(|a| a.situacao == Situacao::Ativo),
+            (None, Some("inicio")) => self.fork_em_curso(estado, sid),
+            (None, Some("fim")) => self.fork_sem_relatorio(estado, sid),
+            _ => true,
+        }
+    }
+
     /// Subagentes da sessão e das retomadas em fork dela que seguem vivas.
     pub fn agentes_de(&self, estado: &Map<String, Value>, sid: &str) -> Vec<Agente> {
         let mut lista = Vec::new();
@@ -409,8 +424,10 @@ impl Continuidade<'_> {
         }
         if let Some(inicio) = inicio_do_fork(estado, sid) {
             let rodando = self.fork_em_curso(estado, sid);
+            // Sem relatório, ninguém tratou deles: voltam a ser desta sessão.
+            let devolvidos = self.fork_sem_relatorio(estado, sid);
             for a in &mut lista {
-                a.no_fork = (a.atividade <= inicio).then_some(rodando);
+                a.no_fork = (a.atividade <= inicio && !devolvidos).then_some(rodando);
             }
         }
         for fork in ids_dos_forks(estado, sid) {
@@ -428,15 +445,24 @@ impl Continuidade<'_> {
         lista
     }
 
-    /// A retomada em fork de `sid` ainda roda? O processo do trabalhador responde antes de a
-    /// sessão nova se registrar.
+    /// A retomada em fork de `sid` acabou, por falha ou morte do trabalhador, sem deixar relatório?
+    fn fork_sem_relatorio(&self, estado: &Map<String, Value>, sid: &str) -> bool {
+        fork_deixou_relatorio(estado, sid) == Some(false) && !self.fork_em_curso(estado, sid)
+    }
+
+    /// A retomada em fork de `sid` ainda roda, ou espera nova tentativa? O processo do trabalhador
+    /// responde antes de a sessão nova se registrar.
     fn fork_em_curso(&self, estado: &Map<String, Value>, sid: &str) -> bool {
         let s = campo(estado.get("sessoes").unwrap_or(&Value::Null), sid);
         s.as_object().is_some_and(retomada_em_fork)
             || (verdadeiro(campo(s, "retomada_fork")) && processo_vivo(pid_de(s)))
-            || ids_dos_forks(estado, sid)
-                .iter()
-                .any(|f| self.sessao_viva(f).is_some())
+            || ids_dos_forks(estado, sid).iter().any(|f| {
+                let situacao = campo(estado.get("sessoes").unwrap_or(&Value::Null), f);
+                matches!(
+                    campo(situacao, "situacao").as_str(),
+                    Some("limite" | "retomando")
+                ) || self.sessao_viva(f).is_some()
+            })
     }
 
     /// Quem trabalha em `raiz` agora, ou parou nela por limite e pode ser retomado. `menos` tira
@@ -568,6 +594,42 @@ impl Continuidade<'_> {
         );
     }
 
+    /// A retomada em fork acabou sem relatório: a sessão original, que recebeu o aviso de início,
+    /// fica sabendo e reassume os subagentes. Uma vez por retomada; em `limite`, a própria sessão
+    /// ainda vai ser retomada.
+    pub fn avisar_fim(&self, estado: &mut Map<String, Value>, sid: &str, pasta: &str) {
+        let s = campo(estado.get("sessoes").unwrap_or(&Value::Null), sid).clone();
+        let inicio = campo(&s, "retomada_iniciada_em");
+        if campo(&s, "situacao").as_str() == Some("limite")
+            || campo(&s, "fim_avisado") == inicio
+            || !self.fork_sem_relatorio(estado, sid)
+        {
+            return;
+        }
+        let causa = campo(&s, "retomada_causa")
+            .as_str()
+            .unwrap_or("o processo dela morreu");
+        self.deixar_recado(
+            estado,
+            sid,
+            "fim",
+            format!(
+                "Fim: a retomada automática iniciada às {} parou sem deixar relatório ({causa}). O trabalho voltou para \
+                 esta sessão: avise o dono e confira o que ela já fez antes de refazer commit, push ou merge. \
+                 Subagente parado: retome com SendMessage, não abra outro.",
+                hora_local(de_iso(inicio))
+            ),
+            json!({"pasta": pasta}),
+        );
+        if let Some(m) = estado
+            .get_mut("sessoes")
+            .and_then(|m| m.get_mut(sid))
+            .and_then(Value::as_object_mut)
+        {
+            m.insert("fim_avisado".into(), inicio.clone());
+        }
+    }
+
     /// Pede à sessão original, viva, que continue com os subagentes que ela já tem.
     pub fn pedir_continuacao(
         &self,
@@ -615,6 +677,7 @@ impl Continuidade<'_> {
             else {
                 continue;
             };
+            self.avisar_fim(estado, &viva.sid, &viva.cwd);
             let agentes = self.agentes_de(estado, &viva.sid);
             let antes = s.get("agentes_avisados").cloned().unwrap_or(json!({}));
             let mut avisados = Map::new();
@@ -728,7 +791,8 @@ impl Continuidade<'_> {
                     return false;
                 }
                 let agentes = self.agentes_de(estado, sid);
-                saem.any(|r| vigente(r, &agentes)) && self.vaga_de_despertar(cfg, &mut s, sid)
+                saem.any(|r| self.vigente(estado, sid, r, &agentes))
+                    && self.vaga_de_despertar(cfg, &mut s, sid)
             })
             .collect()
     }
@@ -751,8 +815,11 @@ impl Continuidade<'_> {
             .and_then(Value::as_str)
             .map(str::to_string);
         let agentes = self.agentes_de(estado, sid);
-        lista_mut(estado, "recados")
-            .retain(|r| !Self::recado_sai(r, sid, situacao.as_deref()) || vigente(r, &agentes));
+        let mut recados = std::mem::take(lista_mut(estado, "recados"));
+        recados.retain(|r| {
+            !Self::recado_sai(r, sid, situacao.as_deref()) || self.vigente(estado, sid, r, &agentes)
+        });
+        *lista_mut(estado, "recados") = recados;
         let ha = lista_mut(estado, "recados")
             .iter()
             .any(|r| Self::recado_sai(r, sid, situacao.as_deref()));
