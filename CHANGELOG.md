@@ -10,10 +10,16 @@ plano 49 (uma por fase entregue).
   cerca de 10 chamadas de ferramenta, e delega o trabalho grande ou isolável no modelo indicado. O
   pedido ao subagente passa a exigir a evidência de cada fato.
 - Resposta direta: vale em modelo igual ou superior ao do nível (Haiku, Sonnet, Opus), e um subagente
-  anterior na tarefa não a impede mais.
+  anterior na tarefa não a impede mais. Se ele consta como em andamento, o texto traz o `agent_id` e
+  manda usar SendMessage em vez de abrir outro.
 - Padrões de `economia`: `modelo_coordenador` `claude-opus-5-6`, `compactar_em` 200000 e
   `direto_ate_tokens` 200000. Um `config.json` já existente não é alterado; veja como atualizar no README.
 - `/roteador:roteador on` indica o modelo da configuração, em vez de sempre o Haiku.
+
+### Corrigido
+- `/roteador:roteador on` não grava mais o limite de compactação por cima de um limite geral
+  (`autoCompactWindow` no topo do `settings.json`) ou de outra forma do nome do modelo (`[1m]`, data,
+  apelido). `/roteador:roteador compactar <n>` continua gravando.
 
 ## [0.8.1] — 2026-12-26
 

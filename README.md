@@ -112,7 +112,7 @@ sessão. Como ela recebe todos os pedidos e cresce, o roteador cuida do tamanho:
 
 | Automático | Controle |
 |---|---|
-| **Compactação por tamanho.** `/roteador:roteador on` grava o limite do Claude Code para o modelo recomendado (200 mil tokens), no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões e subagentes desse modelo e não troca um limite já escolhido | `/roteador:roteador compactar 200k` ou `auto` |
+| **Compactação por tamanho.** `/roteador:roteador on` grava o limite do Claude Code para o modelo recomendado (200 mil tokens), no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões e subagentes desse modelo e não troca um limite já escolhido, seja o do modelo ou o geral (`autoCompactWindow` no topo do arquivo) | `/roteador:roteador compactar 200k` ou `auto` |
 | **Compactação sem resumo.** O Jev diz o que ainda importa: saídas de ferramenta, relatórios de subagente e respostas longas dispensadas são encurtadas ou saem; o resto fica palavra por palavra, e o que você escreveu nunca é tocado. Leva menos de 1 s | `/roteador:roteador compactador jev` ou `claude` |
 | **Resumo com as tarefas.** Quando a etapa acima não reduz o bastante (comum em sessão só de coordenação), falha ou você passa instruções ao `/compact`, vale o resumo do Claude Code. Ele mantém as tarefas abertas e os `agent_id` dos subagentes | sempre, exceto em `off` |
 | **Resposta direta.** Pergunta simples, com a sessão até 200 mil tokens e em modelo igual ou superior ao do nível (Haiku, Sonnet, Opus), é respondida nela mesma, sem subagente. Em modelo de outra família, só se for o próprio modelo do nível | `/roteador:roteador direto 80k`, `on` ou `off` |
