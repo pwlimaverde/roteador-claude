@@ -25,6 +25,7 @@ plano 49 (uma por fase entregue).
   `~/.local/bin`, ou o `ROTEADOR_CONTINUIDADE_CLAUDE` do `.env` do usuário.
 - `estado.json` do canal ilegível é copiado e avisado, e a versão que saiu com `--voltar` continua
   bloqueada.
+- Trava de arquivo é solta na hora, mesmo que um processo filho recém-criado ainda tenha o descritor.
 - Teste de versão nova que estoura o prazo não bloqueia a versão: é repetido depois.
 - A retomada automática mantém o nível pedido na mensagem (`#rapido`) acima de `modelo_minimo`.
 
