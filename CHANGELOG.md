@@ -5,6 +5,12 @@ plano 49 (uma por fase entregue).
 
 ## [Não lançado]
 
+### Acrescentado
+- `roteador subagentes encerrar <id>...`: tira da lista o subagente cujo trabalho outra sessão já concluiu.
+  Ele deixa de aparecer como "PODE RETOMAR" e de reservar worktree; se voltar a escrever, conta de novo.
+- `retencao.tarefa_terminada_horas` (12): a tarefa sem relatório vira `concluida` quando os subagentes
+  dela pararam, não há execução pendente e nada mudou nesse prazo. Antes, só fechava após 14 dias.
+
 ### Alterado
 - Modo `on`: a sessão principal deixa de ser só coordenadora. Ela responde, confere e faz o que cabe em
   cerca de 10 chamadas de ferramenta, e delega o trabalho grande ou isolável no modelo indicado. O
@@ -27,6 +33,15 @@ plano 49 (uma por fase entregue).
 - `/roteador:roteador on` não grava mais o limite de compactação por cima de um limite geral
   (`autoCompactWindow` no topo do `settings.json`) ou de outra forma do nome do modelo (`[1m]`, data,
   apelido). `/roteador:roteador compactar <n>` continua gravando.
+- Máscara: `mysql -port 3306`, "token de atualização: 256 bits" e o `; ssh -p22` depois de um `mysql -pX`
+  não são mais apagados; um JSON com `export MYSQL_PWD=x` continua válido; e `sshpass -p com mosh x` sai
+  mascarado.
+- A trava do `SendMessage` vale também para o nome do agente, e não só para o id.
+- Reserva de worktree: caminho relativo no pedido também conta, e, sem caminho nenhum, vale a pasta atual.
+- Subagente parado aparece uma vez só na mesma mensagem, mesmo quando um fork falho é lido depois.
+- Com um subagente parado e outro livre, o aviso cita também o livre. Depois de um fork com relatório, todos
+  os avisos mandam conferir o relatório antes de retomar.
+- `/roteador:roteador on` avisa quando um limite geral impede o `compactar_em` do `config.json`.
 
 ## [0.10.0] — 2026-12-27
 

@@ -69,6 +69,7 @@
     "lembrete": true
   },
   "retencao": {
+    "tarefa_terminada_horas": 12,
     "tarefa_parada_dias": 14,
     "tarefa_final_dias": 90,
     "sessao_dias": 30,

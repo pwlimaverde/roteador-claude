@@ -336,7 +336,7 @@ impl Aspa {
 
 /// Aspas abertas no ponto `lido`, desde o começo da linha.
 #[derive(Default)]
-struct Abertas {
+pub(crate) struct Abertas {
     lido: usize,
     pilha: Vec<Aspa>,
 }
@@ -369,6 +369,44 @@ impl Abertas {
                 _ => self.lido += 1,
             }
         }
+    }
+}
+
+/// Onde acaba o valor sem aspas em `de..ate`: antes da aspa que fecha o texto de fora, se logo depois
+/// dela o JSON continua ou a palavra termina (`{"c":"export X_PWD=x"}`). Sem ela, em `ate`.
+pub(crate) fn antes_da_aspa_de_fora(
+    texto: &str,
+    de: usize,
+    ate: usize,
+    abertas: &mut Abertas,
+) -> usize {
+    let b = texto.as_bytes();
+    let valor = texto.get(de..ate).unwrap_or_default();
+    if !valor.contains(['"', '\'']) {
+        return ate;
+    }
+    abertas.avancar(b, de);
+    let mut i = de;
+    while let Some(p) = texto.get(i..ate).and_then(|t| t.find(['\\', '"', '\''])) {
+        let (aspa, fim) = Aspa::ler(b, i + p);
+        i = fim;
+        let Some(aspa) = aspa.filter(|a| abertas.pilha.contains(a)) else {
+            continue;
+        };
+        if fim <= ate && continua_o_json(texto.get(fim..).unwrap_or_default()) {
+            return (fim - aspa.tamanho()).max(de);
+        }
+    }
+    ate
+}
+
+/// O que vem depois da aspa que fecha um texto: fim da palavra, `}`, `]` ou a vírgula e o próximo
+/// valor.
+fn continua_o_json(resto: &str) -> bool {
+    match resto.chars().next() {
+        None | Some('}' | ']') => true,
+        Some(',') => resto[1..].trim_start().starts_with(['"', '{', '[']),
+        Some(c) => c.is_whitespace(),
     }
 }
 
@@ -463,10 +501,50 @@ fn valor_mysql(
     inicio: usize,
     abertas: &mut Abertas,
 ) -> Option<(usize, usize)> {
+    if de_outro_programa(texto, opcao) || porta_por_extenso(texto.get(inicio..)?) {
+        return None;
+    }
     abertas.avancar(texto.as_bytes(), inicio);
     let aspa = aspa_do_argumento(texto, opcao);
     let fim = fim_do_valor(texto, inicio, &abertas.pilha, aspa);
     Some((inicio, fim))
+}
+
+/// `-port 3306`: a opção `--port` com um hífen só, e não a senha `ort`.
+fn porta_por_extenso(depois_do_p: &str) -> bool {
+    depois_do_p.strip_prefix("ort").is_some_and(|r| {
+        r.strip_prefix('=')
+            .unwrap_or_else(|| r.trim_start_matches([' ', '\t']))
+            .starts_with(|c: char| c.is_ascii_digit())
+            && !r.starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// O `-p` de um comando depois do `mysql`, na mesma linha (`mysql -pX; ssh -p22 h`). Só programas
+/// conhecidos e sem aspa no trecho: em `mysql -e "a; b" -pX`, o `;` é do argumento.
+fn de_outro_programa(texto: &str, opcao: usize) -> bool {
+    const PROGRAMAS: [&str; 12] = [
+        "ssh", "scp", "sftp", "autossh", "mosh", "docker", "podman", "mkdir", "cp", "nmap",
+        "rsync", "install",
+    ];
+    /// Quanto se volta a partir da opção: sem teto, cada `-p` releria a linha.
+    const TETO: usize = 200;
+    let b = texto.as_bytes();
+    let desde = opcao.saturating_sub(TETO);
+    let Some(p) = b.get(desde..opcao).and_then(|t| {
+        t.iter()
+            .rposition(|c| matches!(c, b';' | b'&' | b'|' | b'\n'))
+    }) else {
+        return false;
+    };
+    let trecho = texto.get(desde + p + 1..opcao).unwrap_or_default();
+    let mut palavras = trecho.split_whitespace().skip_while(|p| *p == "sudo");
+    let programa = palavras.next().unwrap_or_default();
+    let minusculas = trecho.to_ascii_lowercase();
+    PROGRAMAS.contains(&programa.rsplit('/').next().unwrap_or(programa))
+        && !trecho.contains(['"', '\'', '\\'])
+        && !minusculas.contains("mysql")
+        && !minusculas.contains("mariadb")
 }
 
 /// Valor junto da opção ou separado dela por espaço ou `=`.
@@ -500,6 +578,47 @@ const LIGACAO: [&str; 20] = [
     "and", "or", "is", "with", "for", "when",
 ];
 
+/// Outros programas que se chamam pelo `sshpass`; nome exato, para não casar com "sua" e "show".
+const PROGRAMAS_COM_SENHA: [&str; 20] = [
+    "mosh",
+    "ansible",
+    "ansible-playbook",
+    "su",
+    "env",
+    "lftp",
+    "curl",
+    "psql",
+    "mysql",
+    "docker",
+    "kubectl",
+    "bash",
+    "sh",
+    "timeout",
+    "nohup",
+    "rclone",
+    "restic",
+    "borg",
+    "unison",
+    "telnet",
+];
+
+/// Há uma opção (`-x`) ou um `usuario@host` logo adiante, na mesma linha? Prosa não tem.
+fn tem_cara_de_comando(resto: &str) -> bool {
+    /// Palavras lidas: sem teto, cada comando releria a linha.
+    const TETO: usize = 8;
+    let linha = resto.split('\n').next().unwrap_or_default();
+    linha.split_whitespace().take(TETO).any(|p| {
+        let opcao = p.strip_prefix('-').is_some_and(|o| {
+            o.trim_start_matches('-')
+                .starts_with(|c: char| c.is_ascii_alphabetic())
+        });
+        let destino = p.split_once('@').is_some_and(|(u, h)| {
+            !u.is_empty() && h.starts_with(|c: char| c.is_ascii_alphanumeric())
+        });
+        opcao || destino
+    })
+}
+
 /// `sshpass -p para passar a senha` é uma frase; `sshpass -p para ssh x`, um comando.
 fn valor_sshpass(
     texto: &str,
@@ -526,7 +645,9 @@ fn valor_sshpass(
     let nome = nome.trim_start_matches(['"', '\'', '\\']);
     let programa = ["ssh", "scp", "sftp", "rsync", "sudo", "autossh", "git"]
         .iter()
-        .any(|p| nome.starts_with(p));
+        .any(|p| nome.starts_with(p))
+        || PROGRAMAS_COM_SENHA.contains(&nome)
+        || tem_cara_de_comando(texto.get(fim..)?);
     // O texto pode acabar aqui, ou a aspa de fora fechar: sem outra palavra, é a senha.
     let continua = seguinte.starts_with(|c: char| c.is_alphanumeric() || c == '-');
     let prosa = continua && !programa;
@@ -571,6 +692,14 @@ fn fim_do_valor(texto: &str, inicio: usize, abertas: &[Aspa], mut trecho: Option
     let mut i = inicio;
     while let Some(c) = texto.get(i..).and_then(|t| t.chars().next()) {
         if c == '\n' || (trecho.is_none() && c.is_whitespace()) {
+            break;
+        }
+        // O `;` no fim da palavra separa comandos; no meio dela, pode ser uma senha sem aspas.
+        if c == ';'
+            && trecho.is_none()
+            && b.get(i.wrapping_sub(1)) != Some(&b'\\')
+            && b.get(i + 1).is_none_or(u8::is_ascii_whitespace)
+        {
             break;
         }
         if !matches!(c, '\\' | '"' | '\'') {

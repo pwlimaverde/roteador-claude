@@ -1083,7 +1083,10 @@ fn com_relatorio_do_fork_a_decisao_manda_conferir_antes_de_retomar() {
     let c = Cena::nova();
     tarefa_com_subagente(&c, limite(900));
     em_retomada(&c, pid_morto());
-    c.mudar(|s| s["retomada_relatorio"] = json!(true));
+    c.mudar(|s| {
+        s["situacao"] = json!("continuada");
+        s["retomada_relatorio"] = json!(true);
+    });
     let aviso = "confira o relatório dela antes de retomar";
     for nivel in ["simples", "rotina"] {
         let texto = perguntar(&c, nivel);
@@ -1137,9 +1140,10 @@ fn encerrar_tira_o_subagente_de_todas_as_listas() {
     assert!(recado.contains("PODE RETOMAR"), "{recado}");
     assert!(recado.contains("subagentes encerrar"), "{recado}");
     let wt = c.worktree().display().to_string();
-    assert!(c
-        .lancar(&format!("corrija em {wt}"))
-        .contains("já tem um agente"));
+    // Pedido completo: a conferência do pedido não o devolve antes da guarda.
+    let pedido = format!("Corrija {wt}/a.rs. Pronto quando os testes passarem.");
+    let recusa = c.lancar(&pedido);
+    assert!(recusa.contains("já tem um agente"), "{recusa}");
 
     let (codigo, saida, erro) = c.p.rodar(&["subagentes", "encerrar", AGENTE], "");
     assert_eq!(codigo, 0, "{erro}");
@@ -1152,7 +1156,8 @@ fn encerrar_tira_o_subagente_de_todas_as_listas() {
     let texto = perguntar(&c, "simples");
     assert!(texto.contains("já concluiu o trabalho dele"), "{texto}");
     assert!(!texto.contains("Consta como em andamento"), "{texto}");
-    assert_eq!(c.lancar(&format!("corrija em {wt}")), "");
+    let saida = c.lancar(&pedido);
+    assert!(!saida.contains("deny"), "{saida}");
 
     // Retomado de propósito e parado outra vez, depois do encerramento.
     let arq = c.p.base().join("continuidade/estado.json");

@@ -1,6 +1,6 @@
 //! Regras de segredo, aplicadas em ordem.
 
-use crate::comandos::{Leituras, COMANDOS, TROCA};
+use crate::comandos::{antes_da_aspa_de_fora, Abertas, Leituras, COMANDOS, TROCA};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -25,6 +25,9 @@ macro_rules! entre_aspas {
 /// Compilar os regexes, com `\w`, `\b` e `\d` Unicode, custa alguns milissegundos por processo,
 /// mais que o resto do gancho; só se compila o padrão que pode casar. Cada condição é uma
 /// consequência direta do padrão, então o resultado não muda.
+///
+/// Os grupos `livre` e `valor` são o trecho sem aspas próprias: ele acaba antes da aspa que fecha o
+/// texto de fora, para o JSON continuar válido.
 type Regra = (&'static str, &'static str, fn(&str) -> bool);
 
 const REGRAS: [Regra; 16] = [
@@ -34,12 +37,12 @@ const REGRAS: [Regra; 16] = [
         |t| t.contains("-----BEGIN"),
     ),
     (
-        r"(?i)\b(?:postgres(?:ql)?|redis|rediss|mysql|mongodb(?:\+srv)?|amqp)://\S+",
+        r"(?i)\b(?:postgres(?:ql)?|redis|rediss|mysql|mongodb(?:\+srv)?|amqp)://(?P<livre>\S+)",
         "<url-banco>",
         |t| t.contains("://"),
     ),
     (
-        r"(?i)\bhttps?://[^\s/@]+:[^\s/@]+@\S+",
+        r"(?i)\bhttps?://[^\s/@]+:[^\s/@]+@(?P<livre>\S+)",
         "<url-com-credencial>",
         |t| t.contains("://"),
     ),
@@ -87,7 +90,7 @@ const REGRAS: [Regra; 16] = [
         concat!(
             r"(?i)\b(",
             nome_secreto!(),
-            r#"["'\\]{0,4}\s*[:=]\s*)(?:(\\")(?:[^"\\\n]|\\\\(?:\\.|[^\\"\n])|\\[^"\\\n])*(?:\\")?|(")(?:[^"\\\n]|\\.)*"?|(')(?:[^'\\\n]|\\.)*'?)[^\s,;&|}\])]*"#
+            r#"["'\\]{0,4}\s*[:=]\s*)(?:(\\")(?:[^"\\\n]|\\\\(?:\\.|[^\\"\n])|\\[^"\\\n])*(?:\\")?|(")(?:[^"\\\n]|\\.)*"?|(')(?:[^'\\\n]|\\.)*'?)(?P<livre>[^\s,;&|}\])]*)"#
         ),
         "${1}${2}${3}${4}<segredo>${2}${3}${4}",
         |t| t.contains([':', '=']) && tem_nome_secreto(t),
@@ -97,7 +100,7 @@ const REGRAS: [Regra; 16] = [
         concat!(
             r"(?i)\b(",
             nome_secreto!(),
-            r#")["'\\]{0,4}\s*[:=]\s*(?:(?:basic|bearer)\s+)?(?:[^\s"'\\]|\\[^\s"])\S*"#
+            r#")["'\\]{0,4}\s*[:=]\s*(?:(?:basic|bearer)\s+)?(?P<livre>(?:[^\s"'\\]|\\[^\s"])\S*)"#
         ),
         "${1}=<segredo>",
         |t| t.contains([':', '=']) && tem_nome_secreto(t),
@@ -121,7 +124,7 @@ const REGRAS: [Regra; 16] = [
             nome_secreto!(),
             r"|--pass)(?:\s+|=)(?:",
             entre_aspas!(),
-            r#"|[^\s"'<-]\S*)"#
+            r#"|(?P<livre>[^\s"'<-]\S*))"#
         ),
         "${1} <segredo>",
         |t| t.contains('-') && tem_nome_secreto(t),
@@ -139,7 +142,7 @@ const REGRAS: [Regra; 16] = [
         |t| contem(t, &["basic"]),
     ),
     // `(?i)` com dobra Unicode: só letras ASCII aqui, sem formas especiais.
-    (r"(?i)\bbearer\s+\S+", "Bearer <segredo>", |t| {
+    (r"(?i)\bbearer\s+(?P<livre>\S+)", "Bearer <segredo>", |t| {
         contem(t, &["bearer"])
     }),
     (r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b", "<usuario@host>", |t| {
@@ -175,7 +178,51 @@ struct Troca {
     por: String,
 }
 
+/// Unidades que, depois de um número, fazem dele uma medida: "token de atualização: 256 bits".
+const UNIDADES: [&str; 27] = [
+    "bit",
+    "bits",
+    "byte",
+    "bytes",
+    "kb",
+    "mb",
+    "gb",
+    "kib",
+    "mib",
+    "ms",
+    "segundo",
+    "segundos",
+    "minuto",
+    "minutos",
+    "hora",
+    "horas",
+    "dia",
+    "dias",
+    "caractere",
+    "caracteres",
+    "dígitos",
+    "chars",
+    "characters",
+    "seconds",
+    "minutes",
+    "hours",
+    "days",
+];
+
+/// `numero` seguido, na mesma linha, de uma unidade de medida?
+fn medida(numero: &str, resto: &str) -> bool {
+    let unidade = resto
+        .trim_start_matches([' ', '\t'])
+        .split(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or_default();
+    numero.len() <= 6
+        && numero.bytes().all(|b| b.is_ascii_digit())
+        && UNIDADES.contains(&unidade.to_lowercase().as_str())
+}
+
 fn trocas(re: &Regex, texto: &str, troca: &str) -> Vec<Troca> {
+    let mut abertas = Abertas::default();
     re.captures_iter(texto)
         .filter_map(|c: Captures| {
             let prosa = c.name("valor").is_some_and(|v| {
@@ -189,12 +236,19 @@ fn trocas(re: &Regex, texto: &str, troca: &str) -> Vec<Troca> {
                         .take_while(|c| *c != '\n')
                         .any(char::is_alphabetic)
             });
-            let tudo = c.get(0).filter(|_| !prosa)?;
+            let medida = c
+                .name("valor")
+                .is_some_and(|v| medida(v.as_str(), texto.get(v.end()..).unwrap_or_default()));
+            let tudo = c.get(0).filter(|_| !prosa && !medida)?;
+            let livre = c.name("livre").or_else(|| c.name("valor"));
+            let ate = livre.map_or(tudo.end(), |l| {
+                antes_da_aspa_de_fora(texto, l.start(), l.end(), &mut abertas)
+            });
             let mut por = String::new();
             c.expand(troca, &mut por);
             Some(Troca {
                 de: tudo.start(),
-                ate: tudo.end(),
+                ate,
                 por,
             })
         })
@@ -732,6 +786,94 @@ mod testes {
             "<usuario@host> no <ip>"
         );
         assert_eq!(mascarar("Bearer abcdefghijkl"), "Bearer <segredo>");
+    }
+
+    /// Texto comum perto de um comando ou de um nome de segredo: só a senha sai.
+    #[test]
+    fn texto_comum_fica() {
+        for (texto, esperado) in [
+            ("mysql -port 3306", "mysql -port 3306"),
+            (
+                "mysql -port=3306 -pX1 db",
+                "mysql -port=3306 -p<segredo> db",
+            ),
+            (
+                "token de atualização: 256 bits",
+                "token de atualização: 256 bits",
+            ),
+            ("mysql -pX1; ssh -p22 h", "mysql -p<segredo>; ssh -p22 h"),
+            (
+                "mysql -pX1 db && sudo ssh -p22 h",
+                "mysql -p<segredo> db && sudo ssh -p22 h",
+            ),
+            // Continuam escondidos.
+            ("mysql -port", "mysql -p<segredo>"),
+            ("mysql -port3306 db", "mysql -p<segredo> db"),
+            (
+                "token de atualização: 256abc",
+                "token de atualização: <segredo>",
+            ),
+            ("senha do cofre: 256", "senha do cofre: <segredo>"),
+            (
+                "mysql -pX1; mysql -pX2 db",
+                "mysql -p<segredo>; mysql -p<segredo> db",
+            ),
+            (
+                "mysql -e \"select 1; select 2\" -pX1",
+                "mysql -e \"select 1; select 2\" -p<segredo>",
+            ),
+            (
+                "mysql -pX1; ssh h mysql -pX2",
+                "mysql -p<segredo>; ssh h mysql -p<segredo>",
+            ),
+            ("mysql -pX1;X2 db", "mysql -p<segredo> db"),
+            ("mysql -pX1\\; db", "mysql -p<segredo> db"),
+        ] {
+            assert_eq!(mascarar(texto), esperado, "{texto}");
+        }
+    }
+
+    /// O valor sem aspas acaba antes da aspa do JSON, em qualquer regra e nível.
+    #[test]
+    fn json_continua_valido() {
+        for texto in [
+            r#"{"c":"export MYSQL_PWD=Q1"}"#,
+            r#"{"c":"export MYSQL_PWD=Q1","d":1}"#,
+            r#"["export MYSQL_PWD=Q1", {"d":1}]"#,
+            r#"{"c":"export MYSQL_PWD='Q1'"}"#,
+            r#"{"c":"curl -H Authorization: Bearer Q1abcdef"}"#,
+            r#"{"c":"ver Bearer Q1abcdef"}"#,
+            r#"{"c":"postgres://u:Q1@h/db"}"#,
+            r#"{"c":"https://u:Q1@h/db"}"#,
+            r#"{"c":"cli --password Q1"}"#,
+            r#"{"c":"senha do admin: Q1"}"#,
+            r#"{"c":"{\"d\":\"export MYSQL_PWD=Q1\"}"}"#,
+            "{\n  \"c\": \"export MYSQL_PWD=Q1\"\n}",
+        ] {
+            serde_json::from_str::<Value>(texto).unwrap();
+            let m = mascarar(texto);
+            assert!(!m.contains("Q1"), "{texto}\n{m}");
+            assert!(serde_json::from_str::<Value>(&m).is_ok(), "{texto}\n{m}");
+        }
+        // Aspa que não fecha nada é da senha.
+        for texto in ["MYSQL_PWD=Q1\"}Q2", "\"MYSQL_PWD=Q1\"Q2 x\""] {
+            let m = mascarar(texto);
+            assert!(!m.contains("Q1") && !m.contains("Q2"), "{texto}\n{m}");
+        }
+    }
+
+    #[test]
+    fn sshpass_com_palavra_de_ligacao_como_senha() {
+        for comando in ["mosh x", "ssh x", "outro -v x", "outro ana@h"] {
+            let m = mascarar(&format!("sshpass -p com {comando}"));
+            assert!(m.starts_with("sshpass -p <segredo>"), "{m}");
+        }
+        for prosa in [
+            "use sshpass -p para passar a senha",
+            "sshpass -p com sua senha",
+        ] {
+            assert_eq!(mascarar(prosa), prosa);
+        }
     }
 
     /// Só as regras, sem a leitura do shell.

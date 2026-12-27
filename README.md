@@ -203,12 +203,14 @@ FIM
 |---|---|---|
 | `relatorios.pasta` | `null` | Outra pasta, relativa ao projeto (ex.: `docs/relatorios`, para versionar) |
 | `relatorios.lembrete` | `true` | Pedido de relatório ao parar |
+| `retencao.tarefa_terminada_horas` | 12 | Tarefa sem relatório, com todos os subagentes parados e sem execução pendente, vira `concluida` |
 | `retencao.tarefa_parada_dias` | 14 | Tarefa aberta sem atividade vira `abandonada`; uma mensagem com `@T-…` a retoma |
 | `retencao.tarefa_final_dias` | 90 | Tarefa concluída ou abandonada é apagada |
 | `retencao.sessao_dias` | 30 | Estado e cache de sessão |
 | `retencao.brutos_dias` | 30 | Textos integrais dos subagentes |
 
-A limpeza roda no início de uma sessão, no máximo uma vez por dia; `0` desliga cada prazo. Relatórios,
+A limpeza roda no início de uma sessão, no máximo uma vez por dia (o fechamento das tarefas
+terminadas, em todo início); `0` desliga cada prazo. Relatórios,
 tarefas à espera do dono ou de um limite e tarefas com execução pendente nunca são tocados.
 
 ## Instalação
@@ -302,7 +304,8 @@ Versão 0.10.0. Para clonar e continuar em outra máquina:
 
 - VPS: o plugin atende as sessões do monorepo desde 2026-12-24. O timer da continuidade usa
   `bin/roteador verificar` (`docs/migracao-vps.md`).
-- Subagentes: `bin/roteador subagentes [--sessao <id>]` mostra o que cada um está fazendo. A sessão
+- Subagentes: `bin/roteador subagentes [--sessao <id>]` mostra o que cada um está fazendo, e
+  `bin/roteador subagentes encerrar <id>...` tira da lista o que outra sessão já concluiu. A sessão
   principal recebe o andamento a cada 30 min (`andamento_min` no `config.json` da continuidade) e é
   avisada quando um deles para por limite.
 - Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).
