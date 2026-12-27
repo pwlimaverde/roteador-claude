@@ -888,16 +888,16 @@ mod testes {
     #[test]
     fn atribuicao_com_espaco_escapado_ou_aspas_coladas() {
         for antes in ["", "\"", "don't ", "x\" ", "' | "] {
-            for valor in ["Q1\\ Q2", "Q1'Q2 Q3'", "\"Q1 Q2\"'Q3 Q4'"] {
+            for valor in ["Z1\\ Z2", "Z1'Z2 Z3'", "\"Z1 Z2\"'Z3 Z4'"] {
                 let texto = format!("{antes}export MYSQL_PWD={valor} ls");
                 let m = mascarar(&texto);
-                assert!(!m.contains('Q'), "{texto}\n{m}");
+                assert!(!m.contains('Z'), "{texto}\n{m}");
                 assert!(m.ends_with(" ls"), "{texto}\n{m}");
             }
         }
         // Outro nome de segredo dentro do valor não desfaz a troca.
-        let m = mascarar("A_PWD=x'Q1 B_PWD=Q2' ls");
-        assert!(!m.contains('Q'), "{m}");
+        let m = mascarar("A_PWD=x'Z1 B_PWD=Z2' ls");
+        assert!(!m.contains('Z'), "{m}");
         // Aspa que não fecha não leva o resto da linha.
         assert_eq!(
             mascarar("MYSQL_PWD=it's no servidor"),

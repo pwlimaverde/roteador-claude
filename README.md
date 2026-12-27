@@ -260,8 +260,8 @@ seguem na versão em que nasceram. Tudo fica em `~/.claude/roteador-plugin/`, o 
 - A atualização executa o `claude` do PATH ou de `~/.local/bin`. Se ele estiver em outro lugar (o
   timer tem um PATH curto), ponha `ROTEADOR_CONTINUIDADE_CLAUDE=/caminho/claude` no mesmo arquivo. O
   `claude_bin` do projeto vale só para a retomada.
-- O repositório é privado: ponha em `ROTEADOR_GITHUB_TOKEN`, no mesmo arquivo, um token com leitura só
-  dele. Sem a variável, vale o `gh auth token`.
+- O repositório é público: baixar não exige token. Se houver `ROTEADOR_GITHUB_TOKEN`, no mesmo arquivo,
+  ou `gh auth token`, ele vai no pedido e precisa ser válido.
 - A chave que assina fica só no segredo `CHAVE_DE_ASSINATURA` do GitHub Actions; a pública vai no
   binário (`rust/cli/src/chave-publica.bin`). Para trocá-la, publique antes uma versão que aceite as
   duas. Quem controla o repositório ou o Actions consegue assinar: a assinatura não protege desse caso.
@@ -308,7 +308,7 @@ Versão 0.10.0. Para clonar e continuar em outra máquina:
   `bin/roteador subagentes encerrar <id>...` tira da lista o que outra sessão já concluiu. A sessão
   principal recebe o andamento a cada 30 min (`andamento_min` no `config.json` da continuidade) e é
   avisada quando um deles para por limite.
-- Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).
+- Licença: ainda nenhuma; o repositório é público e a escolha é do dono (D62).
 
 ## Fluxo de trabalho
 
@@ -316,7 +316,7 @@ Versão 0.10.0. Para clonar e continuar em outra máquina:
   `dev` é a integração e a branch padrão; `feature/*` sai da `dev` e volta com `--no-ff`;
   `release/*` e `hotfix/*` voltam para `main` e `dev`.
 - Commits em pt-br (`feat:`, `fix:`, `docs:`, `chore:`), comentários em pt-br.
-- Remoto `origin` em `github.com/pwlimaverde/roteador-claude` (privado). O CI
+- Remoto `origin` em `github.com/pwlimaverde/roteador-claude` (público). O CI
   (`.github/workflows/ci.yml`) roda nos pushes e PRs: formatação, clippy, testes,
   build de release, validação do plugin e binários para Linux (musl) e Windows.
 

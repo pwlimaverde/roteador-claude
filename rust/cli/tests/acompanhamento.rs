@@ -453,16 +453,10 @@ fn em_retomada(c: &Cena, pid: u32) {
     });
 }
 
-/// PID de um processo que já terminou.
+/// PID que nenhum processo tem: passa do máximo do Linux e, por ser ímpar, não existe no Windows.
+/// O de um processo encerrado não serve: o Windows o reaproveita logo, e o teste falha às vezes.
 fn pid_morto() -> u32 {
-    let mut filho = std::process::Command::new(env!("CARGO_BIN_EXE_roteador"))
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    filho.wait().unwrap();
-    filho.id()
+    i32::MAX as u32
 }
 
 #[test]
