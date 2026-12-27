@@ -4,10 +4,11 @@
 //! Uma passada só: cada busca continua de onde a anterior parou, então o tempo cresce com o
 //! tamanho do texto, e não com o número de argumentos vezes o tamanho.
 
+use crate::shell::Leitor;
 use regex::Regex;
 use std::sync::OnceLock;
 
-const TROCA: &str = "<segredo>";
+pub(crate) const TROCA: &str = "<segredo>";
 
 /// O comando vai do nome ao fim da linha, incluída a continuação com `\`.
 macro_rules! ate_o_fim_da_linha {
@@ -51,20 +52,6 @@ fn opcao_mysql() -> Option<&'static Regex> {
     padrao(&C, r#"\s(?:\\*["'])?-p"#)
 }
 
-pub(crate) fn mascarar_curl(texto: &str) -> String {
-    match (curl(), opcao_curl()) {
-        (Some(comando), Some(opcao)) => mascarar(texto, comando, opcao, valor_curl),
-        _ => texto.to_string(),
-    }
-}
-
-pub(crate) fn mascarar_mysql(texto: &str) -> String {
-    match (mysql(), opcao_mysql()) {
-        (Some(comando), Some(opcao)) => mascarar(texto, comando, opcao, valor_mysql),
-        _ => texto.to_string(),
-    }
-}
-
 /// Só até o `-p` do próprio `sshpass`: o que vem depois é do comando que ele executa.
 fn sshpass() -> Option<&'static Regex> {
     static C: Celula = OnceLock::new();
@@ -84,18 +71,239 @@ fn opcao_redis() -> Option<&'static Regex> {
     padrao(&C, r#"\s(?:\\*["'])?-a"#)
 }
 
-pub(crate) fn mascarar_sshpass(texto: &str) -> String {
-    match (sshpass(), opcao_mysql()) {
-        (Some(comando), Some(opcao)) => mascarar(texto, comando, opcao, valor_sshpass),
-        _ => texto.to_string(),
+/// O comando depois da quebra de linha de um JSON (`\nmysql -pX`): ali, o `n` é do escape, e o nome
+/// não começa uma palavra.
+fn curl_escapado() -> Option<&'static Regex> {
+    static C: Celula = OnceLock::new();
+    padrao(&C, concat!(r"\\[nrt][Cc]url\b", ate_o_fim_da_linha!()))
+}
+
+fn mysql_escapado() -> Option<&'static Regex> {
+    static C: Celula = OnceLock::new();
+    padrao(
+        &C,
+        concat!(
+            r"\\[nrt](?i-u:(?:mysql|mariadb)[\w-]*)",
+            ate_o_fim_da_linha!()
+        ),
+    )
+}
+
+fn sshpass_escapado() -> Option<&'static Regex> {
+    static C: Celula = OnceLock::new();
+    padrao(
+        &C,
+        r#"\\[nrt](?i-u:sshpass)(?:\s+-(?:[ev]+|[fdP]\s*[^\s-]\S*))*\s+(?:\\*["'])?-p"#,
+    )
+}
+
+fn redis_escapado() -> Option<&'static Regex> {
+    static C: Celula = OnceLock::new();
+    padrao(
+        &C,
+        concat!(r"\\[nrt](?i-u:redis-cli\b)", ate_o_fim_da_linha!()),
+    )
+}
+
+type Padrao = fn() -> Option<&'static Regex>;
+
+/// Um comando que leva senha na linha.
+pub(crate) struct Comando {
+    /// Sem nenhum destes, em minúsculas, no texto, o comando não está nele.
+    pub(crate) nomes: &'static [&'static str],
+    comando: Padrao,
+    escapado: Padrao,
+    opcao: Padrao,
+    valor: Valor,
+    /// O valor é `usuario:senha`.
+    usuario: bool,
+}
+
+pub(crate) const COMANDOS: [Comando; 4] = [
+    Comando {
+        nomes: &["curl"],
+        comando: curl,
+        escapado: curl_escapado,
+        opcao: opcao_curl,
+        valor: valor_curl,
+        usuario: true,
+    },
+    Comando {
+        nomes: &["mysql", "mariadb"],
+        comando: mysql,
+        escapado: mysql_escapado,
+        opcao: opcao_mysql,
+        valor: valor_mysql,
+        usuario: false,
+    },
+    Comando {
+        nomes: &["sshpass"],
+        comando: sshpass,
+        escapado: sshpass_escapado,
+        opcao: opcao_mysql,
+        valor: valor_sshpass,
+        usuario: false,
+    },
+    Comando {
+        nomes: &["redis-cli"],
+        comando: redis,
+        escapado: redis_escapado,
+        opcao: opcao_redis,
+        valor: valor_separado,
+        usuario: false,
+    },
+];
+
+impl Comando {
+    /// Início e fim de cada senha, lendo só a linha dela.
+    pub(crate) fn senhas(&self, texto: &str) -> Vec<(usize, usize)> {
+        achar(texto, (self.comando)(), (self.opcao)(), self.valor)
+            .into_iter()
+            .filter(|s| s.fim > s.inicio)
+            .map(|s| (s.inicio, s.fim))
+            .collect()
+    }
+
+    /// As senhas que a gramática do shell leva além do que `senhas` acha.
+    pub(crate) fn alem_da_linha(&self, leituras: &mut Leituras) -> Vec<(usize, usize)> {
+        let texto = leituras.texto;
+        let mut lista = Vec::new();
+        for (comando, escape) in [((self.comando)(), 0), ((self.escapado)(), 2)] {
+            for s in achar(texto, comando, (self.opcao)(), self.valor) {
+                // Depois de um escape, a leitura da linha não tem o que preservar: ela só vale se o
+                // shell não disser nada.
+                let lido = if escape > 0 { s.inicio } else { s.fim };
+                let fim = leituras.fim(s.comando + escape, s.opcao, s.inicio, lido);
+                let fim = if fim > lido { fim } else { s.fim };
+                let novo = fim > s.fim || (escape > 0 && fim > s.inicio);
+                let valor = texto.get(s.inicio..fim).unwrap_or_default();
+                if novo && (!self.usuario || tem_senha(valor)) {
+                    lista.push((s.inicio, fim));
+                }
+            }
+        }
+        lista
     }
 }
 
-pub(crate) fn mascarar_redis(texto: &str) -> String {
-    match (redis(), opcao_redis()) {
-        (Some(comando), Some(opcao)) => mascarar(texto, comando, opcao, valor_separado),
-        _ => texto.to_string(),
+/// Leituras do mesmo texto pela gramática do shell, feitas só quando pedidas.
+pub(crate) struct Leituras<'a> {
+    texto: &'a str,
+    /// Começo e fim do corpo de cada heredoc.
+    corpos: Vec<(usize, usize)>,
+    inteiro: Option<Leitor>,
+    corpo: Option<(usize, Leitor)>,
+    linha: Option<(usize, usize, Leitor)>,
+}
+
+impl<'a> Leituras<'a> {
+    pub(crate) fn novas(texto: &'a str) -> Leituras<'a> {
+        Leituras {
+            texto,
+            corpos: heredocs(texto),
+            inteiro: None,
+            corpo: None,
+            linha: None,
+        }
     }
+
+    /// Fim da senha: o mais distante entre `lido` e o que o shell diria no texto inteiro, no corpo
+    /// do heredoc e na linha. Uma aspa sem par, comum na prosa, estraga umas leituras e não as
+    /// outras. Senha não tem quebra de linha, e só pontuação a mais é da frase.
+    fn fim(&mut self, comando: usize, opcao: usize, valor: usize, lido: usize) -> usize {
+        let texto = self.texto;
+        let inteiro = self
+            .inteiro
+            .get_or_insert_with(|| Leitor::novo(texto))
+            .fim(comando, opcao, valor);
+
+        let n = self.corpos.partition_point(|c| c.1 <= opcao);
+        let corpo = self.corpos.get(n).filter(|c| c.0 <= comando).copied();
+        let corpo = corpo.and_then(|(de, ate)| {
+            if self.corpo.as_ref().is_none_or(|(lido, _)| *lido != de) {
+                self.corpo = Some((de, Leitor::novo(texto.get(de..ate)?)));
+            }
+            let (_, leitor) = self.corpo.as_mut()?;
+            Some(leitor.fim(comando - de, opcao - de, valor - de)? + de)
+        });
+
+        if self
+            .linha
+            .as_ref()
+            .is_none_or(|l| !(l.0..=l.1).contains(&comando))
+        {
+            let de = texto
+                .get(..comando)
+                .and_then(|t| t.rfind('\n'))
+                .map_or(0, |q| q + 1);
+            let ate = fim_da_linha(texto, comando);
+            let leitor = Leitor::novo(texto.get(de..ate).unwrap_or_default());
+            self.linha = Some((de, ate, leitor));
+        }
+        let linha = self.linha.as_mut().and_then(|(de, ate, leitor)| {
+            let de = *de;
+            (valor < *ate)
+                .then(|| leitor.fim(comando - de, opcao - de, valor - de))
+                .flatten()
+                .map(|f| f + de)
+        });
+
+        [inteiro, corpo, linha]
+            .into_iter()
+            .flatten()
+            .filter(|f| {
+                texto
+                    .get(lido..*f)
+                    .is_some_and(|a| a.contains(char::is_alphanumeric) && !a.contains('\n'))
+            })
+            .fold(lido, usize::max)
+    }
+}
+
+/// Fim da linha em que está `i`, incluídas as continuações com `\`.
+fn fim_da_linha(texto: &str, mut i: usize) -> usize {
+    while let Some(q) = texto.get(i..).and_then(|t| t.find('\n')) {
+        let antes = texto.get(i..i + q).unwrap_or_default();
+        if !antes.trim_end_matches('\r').ends_with('\\') {
+            return i + q;
+        }
+        i += q + 1;
+    }
+    texto.len()
+}
+
+/// Corpo de cada `<<EOF`, `<<-EOF`, `<<'EOF'` e `<<"EOF"`: as aspas dele não são do comando.
+fn heredocs(texto: &str) -> Vec<(usize, usize)> {
+    /// Cada abertura sem fim custa uma leitura do resto do texto.
+    const TETO: usize = 64;
+    static C: Celula = OnceLock::new();
+    let mut corpos = Vec::new();
+    if !texto.contains("<<") {
+        return corpos;
+    }
+    let Some(re) = padrao(&C, r#"<<-?[ \t]*(?:\\|["'])?([A-Za-z_]\w*)["']?[^\n]*\n"#) else {
+        return corpos;
+    };
+    let mut pos = 0;
+    for _ in 0..TETO {
+        let Some(c) = re.captures_at(texto, pos) else {
+            break;
+        };
+        let (Some(abre), Some(nome)) = (c.get(0), c.get(1)) else {
+            break;
+        };
+        pos = abre.end();
+        let mut fim = pos;
+        for linha in texto.get(pos..).unwrap_or_default().split_inclusive('\n') {
+            if linha.trim() == nome.as_str() {
+                corpos.push((pos, fim));
+                pos = fim;
+                break;
+            }
+            fim += linha.len();
+        }
+    }
+    corpos
 }
 
 /// Aspa e o nível de escape dela: `"` é 0, `\"` é 1 (JSON dentro de texto), `\\\"` é 2.
@@ -196,9 +404,20 @@ fn pular_espacos(texto: &str) -> &str {
 /// Onde começa e termina o trecho a trocar, dado o casamento da opção.
 type Valor = fn(&str, usize, usize, &mut Abertas) -> Option<(usize, usize)>;
 
-fn mascarar(texto: &str, comando: &Regex, opcao: &Regex, valor: Valor) -> String {
-    let mut saida = String::with_capacity(texto.len());
-    let mut copiado = 0;
+/// Uma senha achada na linha, com o começo do comando e da opção dela. É vazia se a linha não mostra
+/// senha ali, o que o shell pode desmentir.
+struct Senha {
+    comando: usize,
+    opcao: usize,
+    inicio: usize,
+    fim: usize,
+}
+
+fn achar(texto: &str, comando: Option<&Regex>, opcao: Option<&Regex>, valor: Valor) -> Vec<Senha> {
+    let mut lista = Vec::new();
+    let (Some(comando), Some(opcao)) = (comando, opcao) else {
+        return lista;
+    };
     let mut pos = 0;
     let mut abertas = Abertas::default();
     // A opção achada adiante serve aos comandos seguintes: buscar de novo a cada um seria reler.
@@ -214,18 +433,22 @@ fn mascarar(texto: &str, comando: &Regex, opcao: &Regex, valor: Valor) -> String
             };
             pos = o.end();
             if let Some((inicio, fim)) = valor(texto, o.start(), o.end(), &mut abertas) {
-                saida.push_str(texto.get(copiado..inicio).unwrap_or_default());
-                saida.push_str(TROCA);
-                copiado = fim;
-                pos = fim;
+                lista.push(Senha {
+                    comando: c.start(),
+                    opcao: o.start(),
+                    inicio,
+                    fim,
+                });
+                if fim > inicio {
+                    pos = fim;
+                }
             }
         }
         if proxima.is_none() {
             break;
         }
     }
-    saida.push_str(texto.get(copiado..).unwrap_or_default());
-    saida
+    lista
 }
 
 /// Aspa que abre o argumento da opção (`"-pX"`); o casamento começa por um espaço.
@@ -243,7 +466,7 @@ fn valor_mysql(
     abertas.avancar(texto.as_bytes(), inicio);
     let aspa = aspa_do_argumento(texto, opcao);
     let fim = fim_do_valor(texto, inicio, &abertas.pilha, aspa);
-    (fim > inicio).then_some((inicio, fim))
+    Some((inicio, fim))
 }
 
 /// Valor junto da opção ou separado dela por espaço ou `=`.
@@ -268,7 +491,7 @@ fn valor_separado(
     inicio = texto.len() - resto.len();
     abertas.avancar(b, inicio);
     let fim = fim_do_valor(texto, inicio, &abertas.pilha, aspa);
-    (fim > inicio).then_some((inicio, fim))
+    Some((inicio, fim))
 }
 
 /// Palavras que, depois de "use sshpass -p", continuam a frase.
@@ -317,11 +540,15 @@ fn valor_curl(
     abertas: &mut Abertas,
 ) -> Option<(usize, usize)> {
     let (inicio, fim) = valor_separado(texto, opcao, fim_da_opcao, abertas)?;
-    // Só com senha: `curl -u ana` pergunta por ela.
-    let (_, senha) = texto.get(inicio..fim)?.split_once(':')?;
-    senha
-        .contains(|c| !matches!(c, '"' | '\'' | '\\'))
-        .then_some((inicio, fim))
+    let com_senha = tem_senha(texto.get(inicio..fim)?);
+    Some((inicio, if com_senha { fim } else { inicio }))
+}
+
+/// `curl -u ana` pergunta pela senha; `ana:X` a leva.
+fn tem_senha(valor: &str) -> bool {
+    valor
+        .split_once(':')
+        .is_some_and(|(_, senha)| senha.contains(|c| !matches!(c, '"' | '\'' | '\\')))
 }
 
 /// Depois da aspa em `i` vem algo que encerra um texto, e não a continuação da palavra?
@@ -388,6 +615,33 @@ mod testes {
     use super::*;
     use std::time::{Duration, Instant};
 
+    fn mascarar(texto: &str, qual: usize) -> String {
+        let mut saida = String::new();
+        let mut copiado = 0;
+        for (inicio, fim) in COMANDOS[qual].senhas(texto) {
+            saida.push_str(&texto[copiado..inicio]);
+            saida.push_str(TROCA);
+            copiado = fim;
+        }
+        saida + &texto[copiado..]
+    }
+
+    fn mascarar_curl(texto: &str) -> String {
+        mascarar(texto, 0)
+    }
+
+    fn mascarar_mysql(texto: &str) -> String {
+        mascarar(texto, 1)
+    }
+
+    fn mascarar_sshpass(texto: &str) -> String {
+        mascarar(texto, 2)
+    }
+
+    fn mascarar_redis(texto: &str) -> String {
+        mascarar(texto, 3)
+    }
+
     #[test]
     fn os_padroes_compilam() {
         for re in [
@@ -398,6 +652,10 @@ mod testes {
             sshpass(),
             redis(),
             opcao_redis(),
+            curl_escapado(),
+            mysql_escapado(),
+            sshpass_escapado(),
+            redis_escapado(),
         ] {
             assert!(re.is_some());
         }

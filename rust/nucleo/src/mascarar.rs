@@ -1,6 +1,6 @@
 //! Regras de segredo, aplicadas em ordem.
 
-use crate::comandos::{mascarar_curl, mascarar_mysql, mascarar_redis, mascarar_sshpass};
+use crate::comandos::{Leituras, COMANDOS, TROCA};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -168,28 +168,144 @@ const PROSA: [&str; 77] = [
     "was", "has", "see", "when", "if",
 ];
 
-fn aplicar(re: &Regex, texto: &str, troca: &str) -> String {
-    re.replace_all(texto, |c: &Captures| {
-        let prosa = c.name("valor").is_some_and(|v| {
-            let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
-            // Sozinha, a palavra pode ser a senha.
-            PROSA.contains(&palavra.to_lowercase().as_str())
-                && texto
-                    .get(v.end()..)
-                    .unwrap_or_default()
-                    .chars()
-                    .take_while(|c| *c != '\n')
-                    .any(char::is_alphabetic)
-        });
-        let mut saida = String::new();
-        if prosa {
-            saida.push_str(&c[0]);
-        } else {
-            c.expand(troca, &mut saida);
+/// Trecho do texto a trocar.
+struct Troca {
+    de: usize,
+    ate: usize,
+    por: String,
+}
+
+fn trocas(re: &Regex, texto: &str, troca: &str) -> Vec<Troca> {
+    re.captures_iter(texto)
+        .filter_map(|c: Captures| {
+            let prosa = c.name("valor").is_some_and(|v| {
+                let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
+                // Sozinha, a palavra pode ser a senha.
+                PROSA.contains(&palavra.to_lowercase().as_str())
+                    && texto
+                        .get(v.end()..)
+                        .unwrap_or_default()
+                        .chars()
+                        .take_while(|c| *c != '\n')
+                        .any(char::is_alphabetic)
+            });
+            let tudo = c.get(0).filter(|_| !prosa)?;
+            let mut por = String::new();
+            c.expand(troca, &mut por);
+            Some(Troca {
+                de: tudo.start(),
+                ate: tudo.end(),
+                por,
+            })
+        })
+        .collect()
+}
+
+/// Origem de um byte que veio de uma troca, e não do texto original.
+const INSERIDO: usize = usize::MAX;
+
+/// O texto em troca e, se pedido, a posição de cada byte dele no original.
+struct Rastro {
+    texto: String,
+    origem: Option<Vec<usize>>,
+}
+
+impl Rastro {
+    fn trocar(&mut self, lista: &[Troca]) {
+        if lista.is_empty() {
+            return;
+        }
+        let mut texto = String::with_capacity(self.texto.len());
+        let mut origem = self.origem.as_ref().map(|o| Vec::with_capacity(o.len()));
+        let mut copiado = 0;
+        for t in lista {
+            texto.push_str(self.texto.get(copiado..t.de).unwrap_or_default());
+            texto.push_str(&t.por);
+            if let (Some(nova), Some(velha)) = (&mut origem, &self.origem) {
+                nova.extend_from_slice(velha.get(copiado..t.de).unwrap_or_default());
+                let (antes, depois) = mantidos(
+                    self.texto.get(t.de..t.ate).unwrap_or_default().as_bytes(),
+                    &t.por,
+                );
+                nova.extend_from_slice(velha.get(t.de..t.de + antes).unwrap_or_default());
+                nova.extend(std::iter::repeat_n(INSERIDO, t.por.len() - antes - depois));
+                nova.extend_from_slice(velha.get(t.ate - depois..t.ate).unwrap_or_default());
+            }
+            copiado = t.ate;
+        }
+        texto.push_str(self.texto.get(copiado..).unwrap_or_default());
+        if let (Some(nova), Some(velha)) = (&mut origem, &self.origem) {
+            nova.extend_from_slice(velha.get(copiado..).unwrap_or_default());
+        }
+        self.texto = texto;
+        self.origem = origem;
+    }
+
+    /// Tira do texto o que ainda resta dos trechos do original (ordenados e sem sobreposição).
+    fn esconder(self, trechos: &[(usize, usize)]) -> String {
+        let Some(origem) = self.origem else {
+            return self.texto;
+        };
+        let dentro = |o: usize| {
+            let n = trechos.partition_point(|t| t.1 <= o);
+            trechos.get(n).is_some_and(|t| t.0 <= o)
+        };
+        let mut saida = String::with_capacity(self.texto.len());
+        // A última coisa escrita foi a marca posta aqui: outra logo depois a repetiria.
+        let mut posta = false;
+        for (i, c) in self.texto.char_indices() {
+            let o = origem.get(i).copied().unwrap_or(INSERIDO);
+            if o != INSERIDO && dentro(o) {
+                if !saida.ends_with(TROCA) {
+                    saida.push_str(TROCA);
+                    posta = true;
+                }
+                continue;
+            }
+            let repete = posta
+                && o == INSERIDO
+                && self
+                    .texto
+                    .get(i..)
+                    .is_some_and(|resto| resto.starts_with(TROCA));
+            if repete {
+                saida.truncate(saida.len() - TROCA.len());
+            }
+            posta = false;
+            saida.push(c);
         }
         saida
-    })
-    .into_owned()
+    }
+}
+
+/// Quantos bytes do começo e do fim de `antes` a troca `por` mantém (o nome do campo, as aspas).
+/// A marca (`<segredo>`) nunca conta como mantida.
+fn mantidos(antes: &[u8], por: &str) -> (usize, usize) {
+    let (abre, fecha) = (
+        por.rfind('<').unwrap_or(por.len()),
+        por.rfind('>').map_or(0, |f| f + 1),
+    );
+    let novo = por.as_bytes();
+    let iguais = |a: &mut dyn Iterator<Item = (&u8, &u8)>| a.take_while(|(x, y)| x == y).count();
+    let comeco = iguais(&mut antes.iter().zip(novo)).min(abre);
+    let fim = iguais(&mut antes.iter().rev().zip(novo.iter().rev()));
+    let fim = fim
+        .min(novo.len() - fecha.max(comeco))
+        .min(antes.len() - comeco);
+    (comeco, fim)
+}
+
+/// Ordena e junta os trechos que se tocam.
+fn unir(mut trechos: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    trechos.sort_unstable();
+    let mut lista: Vec<(usize, usize)> = Vec::new();
+    for (de, ate) in trechos {
+        match lista.last_mut().filter(|u| de <= u.1) {
+            Some(ultimo) => ultimo.1 = ultimo.1.max(ate),
+            None => lista.push((de, ate)),
+        }
+    }
+    lista
 }
 
 /// O texto tem algum nome de campo secreto? Os nomes são comparados sem caixa e só em ASCII.
@@ -296,32 +412,58 @@ pub fn mascarar(texto: &str) -> String {
     aplicar_regras(texto, true)
 }
 
+/// Senhas de linha de comando que a leitura por linha mostraria inteiras ou em parte.
+fn senhas_do_shell(texto: &str) -> Vec<(usize, usize)> {
+    if !texto.contains(['"', '\'', '\\']) {
+        return Vec::new();
+    }
+    let mut leituras = None;
+    let mut lista = Vec::new();
+    for c in COMANDOS.iter().filter(|c| contem(texto, c.nomes)) {
+        let l = leituras.get_or_insert_with(|| Leituras::novas(texto));
+        lista.extend(c.alem_da_linha(l));
+    }
+    unir(lista)
+}
+
 /// Sem o filtro, toda regra é aplicada; o resultado tem de ser o mesmo.
 fn aplicar_regras(texto: &str, filtrar: bool) -> String {
-    let mut saida = texto.to_string();
+    // A leitura do shell só tira do resultado das regras, nunca muda o que elas leem: o que elas
+    // escondem continua escondido, mesmo que uma aspa solta estrague essa leitura.
+    aplicar_com(texto, filtrar, &senhas_do_shell(texto))
+}
+
+fn aplicar_com(texto: &str, filtrar: bool, trechos: &[(usize, usize)]) -> String {
+    let mut saida = Rastro {
+        texto: texto.to_string(),
+        origem: (!trechos.is_empty()).then(|| (0..texto.len()).collect()),
+    };
     for (i, (_, troca, pode_casar)) in REGRAS.iter().enumerate() {
         if i == ANTES_DOS_COMANDOS {
-            if !filtrar || contem(&saida, &["curl"]) {
-                saida = mascarar_curl(&saida);
-            }
-            if !filtrar || contem(&saida, &["mysql", "mariadb"]) {
-                saida = mascarar_mysql(&saida);
-            }
-            if !filtrar || contem(&saida, &["sshpass"]) {
-                saida = mascarar_sshpass(&saida);
-            }
-            if !filtrar || contem(&saida, &["redis-cli"]) {
-                saida = mascarar_redis(&saida);
+            for c in &COMANDOS {
+                if filtrar && !contem(&saida.texto, c.nomes) {
+                    continue;
+                }
+                let senhas = c.senhas(&saida.texto).into_iter();
+                let lista: Vec<Troca> = senhas
+                    .map(|(de, ate)| Troca {
+                        de,
+                        ate,
+                        por: TROCA.to_string(),
+                    })
+                    .collect();
+                saida.trocar(&lista);
             }
         }
-        if filtrar && !pode_casar(&saida) {
+        if filtrar && !pode_casar(&saida.texto) {
             continue;
         }
         if let Some(re) = padrao(i) {
-            saida = aplicar(re, &saida, troca);
+            let lista = trocas(re, &saida.texto, troca);
+            saida.trocar(&lista);
         }
     }
-    saida
+    saida.esconder(trechos)
 }
 
 #[cfg(test)]
@@ -590,5 +732,150 @@ mod testes {
             "<usuario@host> no <ip>"
         );
         assert_eq!(mascarar("Bearer abcdefghijkl"), "Bearer <segredo>");
+    }
+
+    /// Só as regras, sem a leitura do shell.
+    fn so_regras(texto: &str) -> String {
+        aplicar_com(texto, true, &[])
+    }
+
+    /// `parte` sai de `todo` tirando caracteres, sem pôr nem trocar nenhum?
+    fn subsequencia(parte: &str, todo: &str) -> bool {
+        let mut resto = todo.chars();
+        parte.chars().all(|c| resto.any(|r| r == c))
+    }
+
+    /// O que já estava escondido continua assim: a leitura do shell só tira texto.
+    fn so_tira(texto: &str) {
+        let (regras, tudo) = (so_regras(texto), mascarar(texto));
+        let parte = tudo.replace(TROCA, "");
+        assert!(
+            subsequencia(&parte, &regras.replace(TROCA, "")),
+            "{texto}\n{regras}\n{tudo}"
+        );
+    }
+
+    /// Senhas (`Q1`, `Q2`, `Senha9`, `hunter`) das revisões da leitura de aspas. Nenhuma parte pode
+    /// sobrar, e `FICA` não pode sumir.
+    #[test]
+    fn senha_que_o_shell_le_inteira_sai_inteira() {
+        for texto in [
+            "git commit -m \"t\n\ncorpo\n\" && mysql -p'Q1\", Q2' db FICA",
+            r"mysql -p'Q1'\'' Q2' db FICA",
+            "mysql -pQ1\" \"Q2 db FICA",
+            r"curl -u 'ana:Q1'\'' Q2' https://h FICA",
+            r"sshpass -p 'Q1'\'' Q2' ssh h FICA",
+            r"redis-cli -a 'Q1'\'' Q2' ping FICA",
+            r"sshpass -p '<Q1 Q2\' ssh h FICA",
+            r"sh -c 'mysql -p'\''Q1 Q2'\'' db' FICA",
+            r#"ssh h 'sh -c "mysql -p\"Q1 Q2\" db"' FICA"#,
+            "5 \" de tela e curl -u ana:'&Senha9\"' h FICA",
+            "Monitor de 27\" e curl -u ana:'&Senha9\"' h FICA",
+            "5 \" de tela e mysql -p'#Senha9\"' h FICA",
+            "mysql -p'ab& hunter\"!cd' h FICA",
+            "X=$(curl -s -u 'ana:Senha9' https://h/x); echo 'FICA'",
+            "curl -u ana:'Senha9' https://h/x; echo 'FICA'",
+            r#"sh -c 'mysql -p'"'"'Q1 Q2'"'"' db' FICA"#,
+            r#"sh -c 'curl -u '"'"'ana:Q1 Q2'"'"' h' FICA"#,
+            // JSON em texto, com o comando no começo de uma linha dele.
+            r#"{"c":"cat <<\"EOF\"\nx\nEOF\nmysql -pQ1 db","u":"FICA"}"#,
+            r#"{"c":"echo a\nmysql -p'Q1 Q2' db\nls","u":"FICA"}"#,
+            r#"{"c":"ls\nmysql -pQ1\\\"Q2 FICA","u":"x"}"#,
+            r#"{"c":"ls\ncurl -u ana:Senha9 https://h","u":"FICA"}"#,
+            r#"{"c":"ls\nsshpass -p Senha9 ssh h","u":"FICA"}"#,
+            r#"{"c":"ls\nredis-cli -a Senha9 ping","u":"FICA"}"#,
+            // Heredoc: a aspa sem par de fora ou de outra linha não muda a leitura do corpo.
+            "cat <<\"EOF\"\n{\"c\":\"mysql -p'Q1 Q2' db\",\"u\":\"FICA\"}\nEOF",
+            "echo 5\\\" && cat <<'EOF'\ndon't\nmysql -p'Q1\", Q2' db FICA\nEOF",
+            "cat <<EOF >a\n{\"password\":\"Q1\"}\nEOF\nmysql -p\"Q1 Q2\" db FICA",
+        ] {
+            let m = mascarar(texto);
+            for parte in ["Q1", "Q2", "Senha9", "hunter"] {
+                assert!(!m.contains(parte), "{texto}\n{m}");
+            }
+            // O que as regras já apagam junto não volta.
+            assert_eq!(
+                m.contains("FICA"),
+                so_regras(texto).contains("FICA"),
+                "{texto}\n{m}"
+            );
+            so_tira(texto);
+        }
+    }
+
+    /// Prosa com aspas: o resultado das regras não muda.
+    #[test]
+    fn prosa_com_aspas_fica_como_estava() {
+        for texto in [
+            "- \"mariadb -h h -p'hunter'\" e A 5\" B",
+            "Rode \"mysql -phunter\"e depois corrija",
+            "Rode \"mysql -phunter\". Depois, don't reinicie",
+            "use \"mysql -p\"*. Depois",
+            "curl -u ana https://h e \"outra coisa\"",
+            "rode \"mysql -p\" e digite a senha",
+            r#"{"c":"ls\ncurl -u ana https://h","u":"x"}"#,
+            r#"{"cmd":"mysql -phunter","user":"ana"}"#,
+        ] {
+            assert_eq!(mascarar(texto), so_regras(texto), "{texto}");
+        }
+    }
+
+    /// Pedaços sorteados, com e sem sentido: nada que as regras escondem reaparece.
+    #[test]
+    fn a_leitura_do_shell_so_tira_texto() {
+        const PARTES: [&str; 28] = [
+            "mysql -p",
+            "curl -u ana:",
+            "sshpass -p ",
+            "redis-cli -a ",
+            "Q1",
+            "Q2",
+            " ",
+            " ",
+            "'",
+            "'",
+            "\"",
+            "\"",
+            "\\\"",
+            "\\",
+            "'\\''",
+            "\n",
+            "\\n",
+            "don't",
+            "é",
+            ";",
+            "&",
+            "senha: ",
+            "--password ",
+            "<<EOF\n",
+            "\nEOF\n",
+            "{\"c\":\"",
+            "\"}",
+            "https://u:p@h/x",
+        ];
+        let mut semente: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..20_000 {
+            let mut texto = String::new();
+            for _ in 0..14 {
+                semente ^= semente << 13;
+                semente ^= semente >> 7;
+                semente ^= semente << 17;
+                let n = usize::try_from(semente % PARTES.len() as u64).unwrap_or(0);
+                texto.push_str(PARTES[n]);
+            }
+            so_tira(&texto);
+        }
+    }
+
+    #[test]
+    fn troca_mantem_a_origem_do_que_fica() {
+        for (antes, por, esperado) in [
+            ("senha=abc", "senha=<segredo>", (6, 0)),
+            ("\"x\": \"abc\"", "\"x\": \"<segredo>\"", (6, 1)),
+            ("hunto>", "<segredo>", (0, 0)),
+            ("<a", "<segredo>", (0, 0)),
+        ] {
+            assert_eq!(mantidos(antes.as_bytes(), por), esperado, "{antes}");
+        }
     }
 }
