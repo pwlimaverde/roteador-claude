@@ -167,7 +167,7 @@ biblioteca sintética desses testes; não a troque pela real.
 | Onde | Como |
 |---|---|
 | PC de desenvolvimento | os comandos abaixo |
-| VPS de produção | **não rode a suíte nem build de release**: faça push e use o CI. Só o teste filtrado de um crate, como em `.claude/regras-agentes-rust.md` |
+| VPS de produção | **nada compila**, nem um teste filtrado: faça push e use o CI. Só `cargo fmt --all --check` roda ali |
 | CI (`.github/workflows/ci.yml`) | jobs `rust`, `windows`, `release`, `plugin` e `binarios` |
 
 ```bash
