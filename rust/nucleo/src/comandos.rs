@@ -115,6 +115,8 @@ pub(crate) struct Comando {
     escapado: Padrao,
     opcao: Padrao,
     valor: Valor,
+    /// O valor é `usuario:senha`.
+    usuario: bool,
 }
 
 pub(crate) const COMANDOS: [Comando; 4] = [
@@ -124,6 +126,7 @@ pub(crate) const COMANDOS: [Comando; 4] = [
         escapado: curl_escapado,
         opcao: opcao_curl,
         valor: valor_curl,
+        usuario: true,
     },
     Comando {
         nomes: &["mysql", "mariadb"],
@@ -131,6 +134,7 @@ pub(crate) const COMANDOS: [Comando; 4] = [
         escapado: mysql_escapado,
         opcao: opcao_mysql,
         valor: valor_mysql,
+        usuario: false,
     },
     Comando {
         nomes: &["sshpass"],
@@ -138,6 +142,7 @@ pub(crate) const COMANDOS: [Comando; 4] = [
         escapado: sshpass_escapado,
         opcao: opcao_mysql,
         valor: valor_sshpass,
+        usuario: false,
     },
     Comando {
         nomes: &["redis-cli"],
@@ -145,6 +150,7 @@ pub(crate) const COMANDOS: [Comando; 4] = [
         escapado: redis_escapado,
         opcao: opcao_redis,
         valor: valor_separado,
+        usuario: false,
     },
 ];
 
@@ -153,6 +159,7 @@ impl Comando {
     pub(crate) fn senhas(&self, texto: &str) -> Vec<(usize, usize)> {
         achar(texto, (self.comando)(), (self.opcao)(), self.valor)
             .into_iter()
+            .filter(|s| s.fim > s.inicio)
             .map(|s| (s.inicio, s.fim))
             .collect()
     }
@@ -163,8 +170,14 @@ impl Comando {
         let mut lista = Vec::new();
         for (comando, escape) in [((self.comando)(), 0), ((self.escapado)(), 2)] {
             for s in achar(texto, comando, (self.opcao)(), self.valor) {
-                let fim = leituras.fim(s.comando + escape, s.opcao, s.inicio, s.fim);
-                if fim > s.fim || escape > 0 {
+                // Depois de um escape, a leitura da linha não tem o que preservar: ela só vale se o
+                // shell não disser nada.
+                let lido = if escape > 0 { s.inicio } else { s.fim };
+                let fim = leituras.fim(s.comando + escape, s.opcao, s.inicio, lido);
+                let fim = if fim > lido { fim } else { s.fim };
+                let novo = fim > s.fim || (escape > 0 && fim > s.inicio);
+                let valor = texto.get(s.inicio..fim).unwrap_or_default();
+                if novo && (!self.usuario || tem_senha(valor)) {
                     lista.push((s.inicio, fim));
                 }
             }
@@ -391,7 +404,8 @@ fn pular_espacos(texto: &str) -> &str {
 /// Onde começa e termina o trecho a trocar, dado o casamento da opção.
 type Valor = fn(&str, usize, usize, &mut Abertas) -> Option<(usize, usize)>;
 
-/// Uma senha achada na linha, com o começo do comando e da opção dela.
+/// Uma senha achada na linha, com o começo do comando e da opção dela. É vazia se a linha não mostra
+/// senha ali, o que o shell pode desmentir.
 struct Senha {
     comando: usize,
     opcao: usize,
@@ -425,7 +439,9 @@ fn achar(texto: &str, comando: Option<&Regex>, opcao: Option<&Regex>, valor: Val
                     inicio,
                     fim,
                 });
-                pos = fim;
+                if fim > inicio {
+                    pos = fim;
+                }
             }
         }
         if proxima.is_none() {
@@ -450,7 +466,7 @@ fn valor_mysql(
     abertas.avancar(texto.as_bytes(), inicio);
     let aspa = aspa_do_argumento(texto, opcao);
     let fim = fim_do_valor(texto, inicio, &abertas.pilha, aspa);
-    (fim > inicio).then_some((inicio, fim))
+    Some((inicio, fim))
 }
 
 /// Valor junto da opção ou separado dela por espaço ou `=`.
@@ -475,7 +491,7 @@ fn valor_separado(
     inicio = texto.len() - resto.len();
     abertas.avancar(b, inicio);
     let fim = fim_do_valor(texto, inicio, &abertas.pilha, aspa);
-    (fim > inicio).then_some((inicio, fim))
+    Some((inicio, fim))
 }
 
 /// Palavras que, depois de "use sshpass -p", continuam a frase.
@@ -524,11 +540,15 @@ fn valor_curl(
     abertas: &mut Abertas,
 ) -> Option<(usize, usize)> {
     let (inicio, fim) = valor_separado(texto, opcao, fim_da_opcao, abertas)?;
-    // Só com senha: `curl -u ana` pergunta por ela.
-    let (_, senha) = texto.get(inicio..fim)?.split_once(':')?;
-    senha
-        .contains(|c| !matches!(c, '"' | '\'' | '\\'))
-        .then_some((inicio, fim))
+    let com_senha = tem_senha(texto.get(inicio..fim)?);
+    Some((inicio, if com_senha { fim } else { inicio }))
+}
+
+/// `curl -u ana` pergunta pela senha; `ana:X` a leva.
+fn tem_senha(valor: &str) -> bool {
+    valor
+        .split_once(':')
+        .is_some_and(|(_, senha)| senha.contains(|c| !matches!(c, '"' | '\'' | '\\')))
 }
 
 /// Depois da aspa em `i` vem algo que encerra um texto, e não a continuação da palavra?

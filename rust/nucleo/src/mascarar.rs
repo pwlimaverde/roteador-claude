@@ -775,9 +775,12 @@ mod testes {
             "mysql -p'ab& hunter\"!cd' h FICA",
             "X=$(curl -s -u 'ana:Senha9' https://h/x); echo 'FICA'",
             "curl -u ana:'Senha9' https://h/x; echo 'FICA'",
+            r#"sh -c 'mysql -p'"'"'Q1 Q2'"'"' db' FICA"#,
+            r#"sh -c 'curl -u '"'"'ana:Q1 Q2'"'"' h' FICA"#,
             // JSON em texto, com o comando no começo de uma linha dele.
             r#"{"c":"cat <<\"EOF\"\nx\nEOF\nmysql -pQ1 db","u":"FICA"}"#,
             r#"{"c":"echo a\nmysql -p'Q1 Q2' db\nls","u":"FICA"}"#,
+            r#"{"c":"ls\nmysql -pQ1\\\"Q2 FICA","u":"x"}"#,
             r#"{"c":"ls\ncurl -u ana:Senha9 https://h","u":"FICA"}"#,
             r#"{"c":"ls\nsshpass -p Senha9 ssh h","u":"FICA"}"#,
             r#"{"c":"ls\nredis-cli -a Senha9 ping","u":"FICA"}"#,
@@ -790,7 +793,12 @@ mod testes {
             for parte in ["Q1", "Q2", "Senha9", "hunter"] {
                 assert!(!m.contains(parte), "{texto}\n{m}");
             }
-            assert!(m.contains("FICA"), "{texto}\n{m}");
+            // O que as regras já apagam junto não volta.
+            assert_eq!(
+                m.contains("FICA"),
+                so_regras(texto).contains("FICA"),
+                "{texto}\n{m}"
+            );
             so_tira(texto);
         }
     }
@@ -804,6 +812,8 @@ mod testes {
             "Rode \"mysql -phunter\". Depois, don't reinicie",
             "use \"mysql -p\"*. Depois",
             "curl -u ana https://h e \"outra coisa\"",
+            "rode \"mysql -p\" e digite a senha",
+            r#"{"c":"ls\ncurl -u ana https://h","u":"x"}"#,
             r#"{"cmd":"mysql -phunter","user":"ana"}"#,
         ] {
             assert_eq!(mascarar(texto), so_regras(texto), "{texto}");
