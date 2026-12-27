@@ -565,6 +565,23 @@ fn porta_por_extenso(depois_do_p: &str) -> bool {
     })
 }
 
+/// As palavras entre o `ssh` e o `-p` são só opções e os valores delas? Depois do host, o `-p` pode
+/// ser a senha do comando remoto (`ssh h client -uroot -p4821`).
+fn antes_do_host<'a>(programa: &str, palavras: &mut impl Iterator<Item = &'a str>) -> bool {
+    while let Some(palavra) = palavras.next() {
+        let Some(letras) = palavra.strip_prefix('-') else {
+            return false;
+        };
+        // `-i chave`, `-vi chave`: a última letra pede valor, que é a palavra seguinte.
+        let pede_valor =
+            |c: char| "BbcDEeFIiJLlmOoPpQRSWw".contains(c) || (c == 'M' && programa == "autossh");
+        if letras.find(pede_valor) == letras.len().checked_sub(1) && !letras.is_empty() {
+            palavras.next();
+        }
+    }
+    true
+}
+
 /// O `-p` de um comando depois do `mysql`, na mesma linha (`mysql -pX; ssh -p22 h`). Só programas
 /// conhecidos, com um valor que o `-p` deles aceita (`docker login -pX` leva senha), e sem aspa no
 /// trecho: em `mysql -e "a; b" -pX`, o `;` é do argumento.
@@ -595,8 +612,11 @@ fn de_outro_programa(texto: &str, opcao: usize, inicio: usize) -> bool {
             .chars()
             .all(|c| c.is_ascii_digit() || extras.contains(c))
     };
-    let aceita = match programa.rsplit('/').next().unwrap_or(programa) {
-        "ssh" | "scp" | "sftp" | "autossh" | "mosh" => valor.len() <= 5 && portas(""),
+    let programa = programa.rsplit('/').next().unwrap_or(programa);
+    let aceita = match programa {
+        "ssh" | "scp" | "sftp" | "autossh" | "mosh" => {
+            valor.len() <= 5 && portas("") && antes_do_host(programa, &mut palavras)
+        }
         "nmap" => portas(",-"),
         // `-p8080:80`; sem os dois-pontos, pode ser a senha do `login` ou de um cliente no contêiner.
         "docker" | "podman" => {
@@ -837,6 +857,10 @@ mod testes {
             "mysql a; docker login -u ana -p4821 reg.io",
             "mysql a; docker login -u ana -p48:21 reg.io",
             "mysql a; ssh h client -uroot -pQZ1",
+            "mysql a; ssh h client -uroot -p4821",
+            "mysql a; ssh -v -i chave ana@h client -uroot -p4821",
+            "mysql a; ssh -p22 h client -uroot -p4821",
+            "mysql a; ssh -M h -p4821",
             "mysql a; mkdir -pQZ1",
         ] {
             let saida = mascarar(texto);
@@ -846,6 +870,11 @@ mod testes {
         }
         for texto in [
             "mysql a; ssh -p22 h",
+            "mysql a; ssh -p 22 h",
+            "ssh -p22 h",
+            "ssh -p 22 h",
+            "mysql a; ssh -v -i chave -o A=b -l ana -p22 h",
+            "mysql a; autossh -M 0 -p22 h",
             "mysql a; docker run -p8080:80 img",
             "mysql a; docker run -p127.0.0.1:53:53/udp img",
             "mysql a; mkdir -pv x",
