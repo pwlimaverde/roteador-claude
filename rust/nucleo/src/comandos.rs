@@ -336,7 +336,7 @@ impl Aspa {
 
 /// Aspas abertas no ponto `lido`, desde o começo da linha.
 #[derive(Default)]
-struct Abertas {
+pub(crate) struct Abertas {
     lido: usize,
     pilha: Vec<Aspa>,
 }
@@ -369,6 +369,89 @@ impl Abertas {
                 _ => self.lido += 1,
             }
         }
+    }
+}
+
+/// Fim da palavra do shell que é o valor de uma atribuição (`X_PWD=a'b c'`, `X_PWD=a\ b`), com `de`
+/// logo depois do `=`. `None` quando a leitura não é segura: aspa que não fecha perto, na mesma
+/// linha ("PWD=it's"), ou chamada de função (`senha=ler("a b")`).
+pub(crate) fn fim_da_atribuicao(texto: &str, de: usize, abertas: &mut Abertas) -> Option<usize> {
+    /// Bytes lidos adiante: sem teto, cada atribuição releria a linha.
+    const TETO: usize = 512;
+    let b = texto.as_bytes();
+    abertas.avancar(b, de);
+    let mut trecho: Option<Aspa> = None;
+    let mut i = de;
+    while let Some(c) = texto.get(i..).and_then(|t| t.chars().next()) {
+        if i - de > TETO {
+            return None;
+        }
+        if c == '\n'
+            || (trecho.is_none() && (c.is_whitespace() || matches!(c, ';' | '&' | '|' | ')')))
+        {
+            break;
+        }
+        if trecho.is_none() && c == '(' {
+            return None;
+        }
+        if !matches!(c, '\\' | '"' | '\'') {
+            i += c.len_utf8();
+            continue;
+        }
+        let (aspa, fim) = Aspa::ler(b, i);
+        let Some(aspa) = aspa else {
+            // `\ ` é um espaço dentro da palavra.
+            i = fim + usize::from(b.get(fim) == Some(&b' '));
+            continue;
+        };
+        let de_fora = abertas.pilha.contains(&aspa) && encerra(texto, fim);
+        match trecho {
+            Some(t) if t == aspa => trecho = None,
+            Some(_) if de_fora => return None,
+            Some(_) => {}
+            None if de_fora => return Some(fim - aspa.tamanho()),
+            None => trecho = Some(aspa),
+        }
+        i = fim;
+    }
+    trecho.is_none().then_some(i)
+}
+
+/// Onde acaba o valor sem aspas em `de..ate`: antes da aspa que fecha o texto de fora, se logo depois
+/// dela o JSON continua ou a palavra termina (`{"c":"export X_PWD=x"}`). Sem ela, em `ate`.
+pub(crate) fn antes_da_aspa_de_fora(
+    texto: &str,
+    de: usize,
+    ate: usize,
+    abertas: &mut Abertas,
+) -> usize {
+    let b = texto.as_bytes();
+    let valor = texto.get(de..ate).unwrap_or_default();
+    if !valor.contains(['"', '\'']) {
+        return ate;
+    }
+    abertas.avancar(b, de);
+    let mut i = de;
+    while let Some(p) = texto.get(i..ate).and_then(|t| t.find(['\\', '"', '\''])) {
+        let (aspa, fim) = Aspa::ler(b, i + p);
+        i = fim;
+        let Some(aspa) = aspa.filter(|a| abertas.pilha.contains(a)) else {
+            continue;
+        };
+        if fim <= ate && continua_o_json(texto.get(fim..).unwrap_or_default()) {
+            return (fim - aspa.tamanho()).max(de);
+        }
+    }
+    ate
+}
+
+/// O que vem depois da aspa que fecha um texto: fim da palavra, `}`, `]` ou a vírgula e o próximo
+/// valor.
+fn continua_o_json(resto: &str) -> bool {
+    match resto.chars().next() {
+        None | Some('}' | ']') => true,
+        Some(',') => resto[1..].trim_start().starts_with(['"', '{', '[']),
+        Some(c) => c.is_whitespace(),
     }
 }
 
@@ -463,10 +546,98 @@ fn valor_mysql(
     inicio: usize,
     abertas: &mut Abertas,
 ) -> Option<(usize, usize)> {
+    if de_outro_programa(texto, opcao, inicio) || porta_por_extenso(texto.get(inicio..)?) {
+        return None;
+    }
     abertas.avancar(texto.as_bytes(), inicio);
     let aspa = aspa_do_argumento(texto, opcao);
     let fim = fim_do_valor(texto, inicio, &abertas.pilha, aspa);
     Some((inicio, fim))
+}
+
+/// `-port 3306`: a opção `--port` com um hífen só, e não a senha `ort`.
+fn porta_por_extenso(depois_do_p: &str) -> bool {
+    depois_do_p.strip_prefix("ort").is_some_and(|r| {
+        r.strip_prefix('=')
+            .unwrap_or_else(|| r.trim_start_matches([' ', '\t']))
+            .starts_with(|c: char| c.is_ascii_digit())
+            && !r.starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// As palavras entre o `ssh` e o `-p` são só opções e os valores delas? Depois do host, o `-p` pode
+/// ser a senha do comando remoto (`ssh h client -uroot -p4821`).
+fn antes_do_host<'a>(programa: &str, palavras: &mut impl Iterator<Item = &'a str>) -> bool {
+    while let Some(palavra) = palavras.next() {
+        let Some(letras) = palavra.strip_prefix('-') else {
+            return false;
+        };
+        // `-i chave`, `-vi chave`: a última letra pede valor, que é a palavra seguinte.
+        let pede_valor =
+            |c: char| "BbcDEeFIiJLlmOoPpQRSWw".contains(c) || (c == 'M' && programa == "autossh");
+        if letras.find(pede_valor) == letras.len().checked_sub(1) && !letras.is_empty() {
+            palavras.next();
+        }
+    }
+    true
+}
+
+/// O `-p` de um comando depois do `mysql`, na mesma linha (`mysql -pX; ssh -p22 h`). Só programas
+/// conhecidos, com um valor que o `-p` deles aceita (`docker login -pX` leva senha), e sem aspa no
+/// trecho: em `mysql -e "a; b" -pX`, o `;` é do argumento.
+fn de_outro_programa(texto: &str, opcao: usize, inicio: usize) -> bool {
+    /// Quanto se volta a partir da opção: sem teto, cada `-p` releria a linha.
+    const TETO: usize = 200;
+    let b = texto.as_bytes();
+    let desde = opcao.saturating_sub(TETO);
+    let Some(p) = b.get(desde..opcao).and_then(|t| {
+        t.iter()
+            .rposition(|c| matches!(c, b';' | b'&' | b'|' | b'\n'))
+    }) else {
+        return false;
+    };
+    let trecho = texto.get(desde + p + 1..opcao).unwrap_or_default();
+    let mut palavras = trecho.split_whitespace().skip_while(|p| *p == "sudo");
+    let programa = palavras.next().unwrap_or_default();
+    let valor = texto
+        .get(inicio..)
+        .unwrap_or_default()
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '&' | '|' | ')' | '"' | '\'' | '\\')
+        })
+        .next()
+        .unwrap_or_default();
+    let portas = |extras: &str| {
+        valor
+            .chars()
+            .all(|c| c.is_ascii_digit() || extras.contains(c))
+    };
+    let programa = programa.rsplit('/').next().unwrap_or(programa);
+    let aceita = match programa {
+        "ssh" | "scp" | "sftp" | "autossh" | "mosh" => {
+            valor.len() <= 5 && portas("") && antes_do_host(programa, &mut palavras)
+        }
+        "nmap" => portas(",-"),
+        // `-p8080:80`; sem os dois-pontos, pode ser a senha do `login` ou de um cliente no contêiner.
+        "docker" | "podman" => {
+            let valor = valor.trim_end_matches("/tcp").trim_end_matches("/udp");
+            valor.contains(':')
+                && valor
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | '-'))
+                && !palavras.any(|p| matches!(p, "login" | "exec"))
+        }
+        // Aqui `-p` não tem valor: no máximo, outras letras de opção (`mkdir -pv`).
+        "mkdir" | "cp" | "rsync" | "install" => {
+            valor.len() <= 3 && valor.chars().all(|c| c.is_ascii_lowercase())
+        }
+        _ => false,
+    };
+    let minusculas = trecho.to_ascii_lowercase();
+    aceita
+        && !trecho.contains(['"', '\'', '\\'])
+        && !minusculas.contains("mysql")
+        && !minusculas.contains("mariadb")
 }
 
 /// Valor junto da opção ou separado dela por espaço ou `=`.
@@ -500,6 +671,56 @@ const LIGACAO: [&str; 20] = [
     "and", "or", "is", "with", "for", "when",
 ];
 
+/// Outros programas que se chamam pelo `sshpass`; nome exato, para não casar com "sua" e "show".
+const PROGRAMAS_COM_SENHA: [&str; 20] = [
+    "mosh",
+    "ansible",
+    "ansible-playbook",
+    "su",
+    "env",
+    "lftp",
+    "curl",
+    "psql",
+    "mysql",
+    "docker",
+    "kubectl",
+    "bash",
+    "sh",
+    "timeout",
+    "nohup",
+    "rclone",
+    "restic",
+    "borg",
+    "unison",
+    "telnet",
+];
+
+/// Há um programa seguido de opção (`-x`) ou de `usuario@host`, na mesma linha? Prosa não tem.
+/// Em "-p ou -e", depois da palavra não vem programa.
+fn tem_cara_de_comando(resto: &str) -> bool {
+    /// Palavras lidas: sem teto, cada comando releria a linha.
+    const TETO: usize = 8;
+    let linha = resto.split('\n').next().unwrap_or_default();
+    let mut palavras = linha
+        .split_whitespace()
+        .take(TETO)
+        // O próximo `sshpass` é outro comando: a opção dele não conta.
+        .take_while(|p| !p.contains("sshpass"));
+    if palavras.next().is_none_or(|p| p.starts_with('-')) {
+        return false;
+    }
+    palavras.any(|p| {
+        let opcao = p.strip_prefix('-').is_some_and(|o| {
+            o.trim_start_matches('-')
+                .starts_with(|c: char| c.is_ascii_alphabetic())
+        });
+        let destino = p.split_once('@').is_some_and(|(u, h)| {
+            !u.is_empty() && h.starts_with(|c: char| c.is_ascii_alphanumeric())
+        });
+        opcao || destino
+    })
+}
+
 /// `sshpass -p para passar a senha` é uma frase; `sshpass -p para ssh x`, um comando.
 fn valor_sshpass(
     texto: &str,
@@ -526,7 +747,9 @@ fn valor_sshpass(
     let nome = nome.trim_start_matches(['"', '\'', '\\']);
     let programa = ["ssh", "scp", "sftp", "rsync", "sudo", "autossh", "git"]
         .iter()
-        .any(|p| nome.starts_with(p));
+        .any(|p| nome.starts_with(p))
+        || PROGRAMAS_COM_SENHA.contains(&nome)
+        || tem_cara_de_comando(texto.get(fim..)?);
     // O texto pode acabar aqui, ou a aspa de fora fechar: sem outra palavra, é a senha.
     let continua = seguinte.starts_with(|c: char| c.is_alphanumeric() || c == '-');
     let prosa = continua && !programa;
@@ -573,6 +796,14 @@ fn fim_do_valor(texto: &str, inicio: usize, abertas: &[Aspa], mut trecho: Option
         if c == '\n' || (trecho.is_none() && c.is_whitespace()) {
             break;
         }
+        // O `;` no fim da palavra separa comandos; no meio dela, pode ser uma senha sem aspas.
+        if c == ';'
+            && trecho.is_none()
+            && b.get(i.wrapping_sub(1)) != Some(&b'\\')
+            && b.get(i + 1).is_none_or(u8::is_ascii_whitespace)
+        {
+            break;
+        }
         if !matches!(c, '\\' | '"' | '\'') {
             i += c.len_utf8();
             continue;
@@ -614,6 +845,45 @@ fn fim_do_valor(texto: &str, inicio: usize, abertas: &[Aspa], mut trecho: Option
 mod testes {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// Depois do `mysql`, o `-p` de outro programa só fica se for porta ou opção sem valor.
+    #[test]
+    fn opcao_p_de_outro_programa_so_fica_se_nao_for_senha() {
+        use crate::mascarar::mascarar;
+        for texto in [
+            "mysql a; docker login -u ana -pQZ1 reg.io",
+            "mysql a; docker exec -i db client -uroot -pQZ1",
+            "mysql a && sudo podman login -pQZ1 reg.io",
+            "mysql a; docker login -u ana -p4821 reg.io",
+            "mysql a; docker login -u ana -p48:21 reg.io",
+            "mysql a; ssh h client -uroot -pQZ1",
+            "mysql a; ssh h client -uroot -p4821",
+            "mysql a; ssh -v -i chave ana@h client -uroot -p4821",
+            "mysql a; ssh -p22 h client -uroot -p4821",
+            "mysql a; ssh -M h -p4821",
+            "mysql a; mkdir -pQZ1",
+        ] {
+            let saida = mascarar(texto);
+            for senha in ["QZ1", "4821", "48:21"] {
+                assert!(!saida.contains(senha), "{texto} -> {saida}");
+            }
+        }
+        for texto in [
+            "mysql a; ssh -p22 h",
+            "mysql a; ssh -p 22 h",
+            "ssh -p22 h",
+            "ssh -p 22 h",
+            "mysql a; ssh -v -i chave -o A=b -l ana -p22 h",
+            "mysql a; autossh -M 0 -p22 h",
+            "mysql a; docker run -p8080:80 img",
+            "mysql a; docker run -p127.0.0.1:53:53/udp img",
+            "mysql a; mkdir -pv x",
+            "mysql a; nmap -p80,443 h",
+        ] {
+            let saida = mascarar(texto);
+            assert!(!saida.contains("<segredo>"), "{texto} -> {saida}");
+        }
+    }
 
     fn mascarar(texto: &str, qual: usize) -> String {
         let mut saida = String::new();

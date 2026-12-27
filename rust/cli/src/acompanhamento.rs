@@ -34,6 +34,9 @@ const TEXTO_FINAL_S: i64 = 120;
 /// Prazo para a sessão acordada aparecer trabalhando na continuação que recebeu.
 const CONTINUACAO_S: i64 = 10 * 60;
 const PARCIAL: usize = 1500;
+/// Depois de um fork com relatório: o mesmo aviso em todo lugar que fala do subagente.
+const JA_TRATADO: &str = "a retomada automática já tratou dele; confira o relatório dela antes de \
+                          retomar com SendMessage, sem abrir outro";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Situacao {
@@ -76,6 +79,10 @@ pub struct Agente {
     pub chamada: String,
     /// Retomada em fork que assumiu o trabalho dele: `Some(true)` se ela ainda roda.
     pub no_fork: Option<bool>,
+    /// Nome dado no lançamento, que o `SendMessage` também aceita; vazio se não houve.
+    pub nome: String,
+    /// `subagentes encerrar`: outra sessão já concluiu o trabalho dele.
+    pub encerrado: bool,
 }
 
 /// Sessão com processo vivo.
@@ -160,6 +167,8 @@ pub fn analisar(transcript: &Path, id: &str, sessao: &str) -> Option<Agente> {
         transcript: transcript.to_path_buf(),
         chamada: String::new(),
         no_fork: None,
+        nome: String::new(),
+        encerrado: false,
     };
     let calado = agora() - atividade;
     let mut entregou = false;
@@ -188,6 +197,9 @@ pub fn analisar(transcript: &Path, id: &str, sessao: &str) -> Option<Agente> {
                 a.reset = reset_do_texto(&texto, a.atividade);
             }
             Some("assistant") => {
+                // Voltou a escrever depois do erro: a hora dele não vale mais.
+                a.atividade = atividade;
+                a.reset = None;
                 if !texto.trim().is_empty() {
                     a.texto = texto;
                     a.situacao = if calado < TEXTO_FINAL_S {
@@ -214,6 +226,8 @@ pub fn analisar(transcript: &Path, id: &str, sessao: &str) -> Option<Agente> {
                 }
             }
             Some("user") => {
+                a.atividade = atividade;
+                a.reset = None;
                 let retorno = blocos
                     .iter()
                     .any(|b| campo(b, "type").as_str() == Some("tool_result"));
@@ -274,6 +288,7 @@ pub fn da_sessao(transcript: &Path, sid: &str) -> Vec<Agente> {
                 .unwrap_or("?")
                 .to_string();
             a.chamada = campo(&meta, "toolUseId").as_str().unwrap_or("").to_string();
+            a.nome = campo(&meta, "name").as_str().unwrap_or("").to_string();
             a.descricao = campo(&meta, "description")
                 .as_str()
                 .unwrap_or("")
@@ -355,15 +370,20 @@ fn aguardando(r: &Value, agentes: &[Agente]) -> bool {
         && chamado.is_none_or(|a| !campo(r, "agente").is_null() && a.atividade <= em)
 }
 
-/// Worktrees que o pedido cita. Interpretar em texto livre se é para mexer ou não falha nos dois
-/// sentidos, então citar basta. Fica de fora só o declarado na linha `somente leitura: <caminho>`.
-fn worktrees_citados(texto: &str) -> Vec<PathBuf> {
-    let (Some(caminho), Some(leitura)) = (
+/// Worktrees que o pedido cita, por caminho absoluto ou relativo a `pasta`. Interpretar em texto
+/// livre se é para mexer ou não falha nos dois sentidos, então citar basta. Sem nenhum citado,
+/// vale o da própria `pasta`, que o subagente herda. Fica de fora só o declarado na linha
+/// `somente leitura: <caminho>`.
+fn worktrees_citados(texto: &str, pasta: &Path) -> Vec<PathBuf> {
+    let (Some(absoluto), Some(relativo), Some(leitura)) = (
         regex(r#"(?:[A-Za-z]:[\\/]|/)[^\s`"'<>|*?,;()\[\]]+"#),
+        regex(r#"(?:^|[\s`"'(\[=])((?:\.{1,2}|[\w.-]+)[\\/][^\s`"'<>|*?,;()\[\]]*)"#),
         regex(r"(?i)^[\s>*-]*somente leitura\s*:"),
     ) else {
         return Vec::new();
     };
+    let aqui = raiz_git(pasta);
+    let limpo = |c: &str| c.trim_end_matches(['.', ':', '!']).to_string();
     let mut citados = Vec::new();
     let mut so_leitura = Vec::new();
     for linha in texto.lines() {
@@ -372,17 +392,63 @@ fn worktrees_citados(texto: &str) -> Vec<PathBuf> {
         } else {
             &mut citados
         };
-        destino.extend(
-            caminho
-                .find_iter(linha)
-                .filter_map(|m| raiz_git(Path::new(m.as_str().trim_end_matches(['.', ':', '!']))))
-                .filter(|r| ligado(r)),
-        );
+        let absolutos = absoluto
+            .find_iter(linha)
+            .filter_map(|m| raiz_git(Path::new(&limpo(m.as_str()))));
+        let relativos = relativo
+            .captures_iter(linha)
+            .filter_map(|c| c.get(1))
+            .filter_map(|m| {
+                let caminho = pasta.join(limpo(m.as_str()));
+                // "e/ou" também parece caminho: na própria pasta, só conta o que existe.
+                raiz_git(&caminho).filter(|r| aqui.as_ref() != Some(r) || caminho.exists())
+            });
+        destino.extend(absolutos.chain(relativos).filter(|r| ligado(r)));
+    }
+    if citados.is_empty() {
+        citados.extend(aqui.filter(|r| ligado(r)));
     }
     citados.sort();
     citados.dedup();
     citados.retain(|r| !so_leitura.contains(r));
     citados
+}
+
+/// Completa os subagentes com o que só o estado sabe: o nome do lançamento e o encerramento.
+/// Quem voltou a escrever depois de encerrado foi retomado de propósito e conta de novo.
+fn completar(estado: &Map<String, Value>, agentes: &mut [Agente]) {
+    let encerrados = estado.get("agentes_encerrados").unwrap_or(&Value::Null);
+    let nomes = estado.get("nomes_agentes").and_then(Value::as_array);
+    for a in agentes {
+        let em = de_iso(campo(encerrados, &a.id));
+        if a.situacao != Situacao::Ativo && em.is_some_and(|em| a.atividade <= em) {
+            a.situacao = Situacao::Terminou;
+            a.encerrado = true;
+        }
+        let dado = nomes
+            .into_iter()
+            .flatten()
+            .find(|n| da_chamada(n, a))
+            .and_then(|n| campo(n, "nome").as_str());
+        if let Some(nome) = dado {
+            a.nome = nome.to_string();
+        }
+    }
+}
+
+/// Guarda o nome do subagente que está sendo lançado: a transcrição dele só traz o id.
+fn registrar_nome(estado: &mut Map<String, Value>, entrada: &Value) {
+    let nome = campo(campo(entrada, "tool_input"), "name").as_str();
+    let chamada = campo(entrada, "tool_use_id").as_str();
+    let (Some(nome), Some(chamada)) = (
+        nome.filter(|n| !n.is_empty()),
+        chamada.filter(|c| !c.is_empty()),
+    ) else {
+        return;
+    };
+    let lista = lista_mut(estado, "nomes_agentes");
+    lista.retain(|n| campo(n, "chamada").as_str() != Some(chamada));
+    lista.push(json!({"nome": nome, "chamada": chamada, "em": escrever_iso(agora())}));
 }
 
 /// O que há a dizer à sessão principal sobre um subagente parado.
@@ -442,6 +508,7 @@ impl Continuidade<'_> {
                 }
             }
         }
+        completar(estado, &mut lista);
         lista
     }
 
@@ -486,6 +553,7 @@ impl Continuidade<'_> {
                 }
             }
         }
+        completar(estado, &mut lista);
         let reservas = estado.get("reservas_worktree").and_then(Value::as_array);
         // Quem só leu até aqui ainda não mexeu no worktree, mas foi lançado para ele.
         let reservou = |a: &Agente| {
@@ -533,6 +601,24 @@ impl Continuidade<'_> {
             && da_sessao(t, sid)
                 .iter()
                 .any(|a| a.situacao == Situacao::Ativo)
+    }
+
+    /// Algum dos subagentes `ids` ainda trabalha, parou sem entregar ou escreveu há menos de `prazo`
+    /// segundos? O registro da tarefa diz `completed` na primeira parada e não vê quem foi retomado.
+    pub fn trabalho_em_aberto(
+        &self,
+        estado: &Map<String, Value>,
+        sessoes: &[&str],
+        ids: &[&str],
+        prazo: i64,
+    ) -> bool {
+        sessoes.iter().any(|sid| {
+            self.agentes_de(estado, sid).iter().any(|a| {
+                ids.contains(&a.id.as_str())
+                    && !a.encerrado
+                    && (a.situacao != Situacao::Terminou || agora() - a.atividade < prazo)
+            })
+        })
     }
 
     // ------------------------------------------------------------ recados
@@ -826,6 +912,12 @@ impl Continuidade<'_> {
         if acordar && (!ha || !self.vaga_de_despertar(cfg, s, sid)) {
             return String::new();
         }
+        // Quem tem recado próprio, ou já saiu numa lista, não se repete nas outras.
+        let mut citados: Vec<String> = lista_mut(estado, "recados")
+            .iter()
+            .filter(|r| Self::recado_sai(r, sid, situacao.as_deref()))
+            .filter_map(|r| campo(r, "agente").as_str().map(str::to_string))
+            .collect();
         let mut textos = Vec::new();
         let mut continuar = false;
         for r in lista_mut(estado, "recados").iter_mut() {
@@ -835,7 +927,13 @@ impl Continuidade<'_> {
             continuar |= campo(r, "assunto").as_str() == Some("continuar");
             let mut texto = texto_simples(campo(r, "texto"));
             if let Some(pasta) = campo(r, "pasta").as_str() {
-                texto += &self.linhas(&agentes, pasta);
+                let ineditos: Vec<Agente> = agentes
+                    .iter()
+                    .filter(|a| !citados.contains(&a.id))
+                    .cloned()
+                    .collect();
+                texto += &self.linhas(&ineditos, pasta);
+                citados.extend(ineditos.into_iter().map(|a| a.id));
             }
             if let Some(depois) = campo(r, "depois").as_str().filter(|d| !d.is_empty()) {
                 texto += &format!("\n{depois}");
@@ -974,8 +1072,7 @@ impl Continuidade<'_> {
                 "a retomada automática faz o trabalho dele em outra sessão; não retome aqui".into()
             }
             (Situacao::Limite | Situacao::Falhou | Situacao::Calado, _) if a.no_fork.is_some() => {
-                "a retomada automática já tratou dele; confira o relatório dela antes de retomar"
-                    .into()
+                JA_TRATADO.into()
             }
             (Situacao::Limite, Some(r)) if r > agora() => format!(
                 "retomar com SendMessage para `{}` depois de {}",
@@ -983,7 +1080,11 @@ impl Continuidade<'_> {
                 hora_local(Some(r))
             ),
             (Situacao::Limite, _) => {
-                format!("PODE RETOMAR agora com SendMessage para `{}`", a.id)
+                format!(
+                    "PODE RETOMAR agora com SendMessage para `{0}` (se outra sessão já concluiu o trabalho dele, \
+                     não retome: `roteador subagentes encerrar {0}`)",
+                    a.id
+                )
             }
             (Situacao::Falhou | Situacao::Calado, _) => {
                 format!("conferir o erro e retomar `{}`", a.id)
@@ -1033,11 +1134,14 @@ impl Continuidade<'_> {
 
     /// Subagentes de todas as sessões abertas.
     fn agentes_vivos(&self, estado: &Map<String, Value>) -> Vec<Agente> {
-        self.sessoes_vivas()
+        let mut lista: Vec<Agente> = self
+            .sessoes_vivas()
             .iter()
             .filter_map(|v| transcricao(self.c, estado, &v.sid).map(|t| da_sessao(&t, &v.sid)))
             .flatten()
-            .collect()
+            .collect();
+        completar(estado, &mut lista);
+        lista
     }
 
     /// Recusa do `Agent` quando o worktree citado no pedido já tem dono.
@@ -1048,6 +1152,7 @@ impl Continuidade<'_> {
         sid: &str,
     ) -> Option<String> {
         let pedido = campo(entrada, "tool_input");
+        registrar_nome(estado, entrada);
         let tipo = campo(pedido, "subagent_type").as_str().unwrap_or("");
         if campo(pedido, "isolation").as_str() == Some("worktree")
             || matches!(tipo, "Explore" | "Plan")
@@ -1055,7 +1160,8 @@ impl Continuidade<'_> {
             return None;
         }
         let texto = campo(pedido, "prompt").as_str().unwrap_or("");
-        let raizes = worktrees_citados(texto);
+        let pasta = campo(entrada, "cwd").as_str().unwrap_or("");
+        let raizes = worktrees_citados(texto, Path::new(pasta));
         let momento = agora();
         // A reserva dura enquanto o subagente lançado existir na sessão viva. Antes da
         // transcrição dele, ou se o lançamento não vingou, vale por um prazo curto.
@@ -1125,10 +1231,24 @@ impl Continuidade<'_> {
         sid: &str,
     ) -> Option<String> {
         let para = campo(campo(entrada, "tool_input"), "to").as_str()?;
-        let alvo = self
-            .agentes_de(estado, sid)
-            .into_iter()
-            .find(|a| a.id == para && a.sessao == sid)?;
+        let mut agentes = self.agentes_de(estado, sid);
+        agentes.retain(|a| a.sessao == sid);
+        let ordem = |a: &Agente| {
+            let nomes = estado.get("nomes_agentes").and_then(Value::as_array);
+            nomes.and_then(|l| l.iter().position(|n| da_chamada(n, a)))
+        };
+        // Nome repetido: vale o do último lançamento.
+        let alvo = agentes
+            .iter()
+            .find(|a| a.id == para)
+            .or_else(|| {
+                agentes
+                    .iter()
+                    .filter(|a| a.nome == para)
+                    .max_by_key(|a| (ordem(a), a.atividade))
+            })?
+            .clone();
+        let para = alvo.id.as_str();
         if alvo.situacao == Situacao::Ativo {
             return None;
         }
@@ -1184,19 +1304,28 @@ impl Continuidade<'_> {
     }
 
     /// Dos subagentes `ids` da sessão, os que não podem receber mensagem agora, com o motivo:
-    /// a retomada em fork assumiu o trabalho, ou o limite ainda não reabriu.
+    /// a retomada em fork assumiu o trabalho ou já o tratou, outra sessão o concluiu, ou o limite
+    /// ainda não reabriu.
     pub fn sem_mensagem(&self, sid: &str, ids: &[String]) -> Vec<(String, String)> {
         self.agentes_de(&self.ler_estado(), sid)
             .into_iter()
             .filter(|a| a.sessao == sid && ids.contains(&a.id))
             .filter_map(|a| {
                 let motivo = match (a.situacao, a.reset) {
+                    _ if a.encerrado => {
+                        "outra sessão já concluiu o trabalho dele; não o retome nem o refaça".into()
+                    }
                     (Situacao::Limite | Situacao::Falhou | Situacao::Calado, _)
                         if a.no_fork == Some(true) =>
                     {
                         "a retomada automática faz o trabalho dele em outra sessão; não mande \
                          SendMessage nem abra outro, espere o relatório dela"
                             .into()
+                    }
+                    (Situacao::Limite | Situacao::Falhou | Situacao::Calado, _)
+                        if a.no_fork.is_some() =>
+                    {
+                        JA_TRATADO.into()
                     }
                     (Situacao::Limite, Some(r)) if r > agora() => format!(
                         "parado por limite; SendMessage só depois de {}, sem abrir outro",
@@ -1234,13 +1363,72 @@ impl Continuidade<'_> {
     }
 }
 
+/// `subagentes encerrar <id>...`: o trabalho deles já foi concluído por outra sessão. Saem da
+/// lista e dos recados, e liberam o worktree.
+fn encerrar(c: &Caminhos, ids: &[String]) -> i32 {
+    let gravado = Continuidade::nova(c).com_estado(true, |cont, estado| {
+        let sessoes: Vec<String> = estado
+            .get("sessoes")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|m| m.keys().cloned())
+            .chain(cont.sessoes_vivas().into_iter().map(|v| v.sid))
+            .collect();
+        let conhecidos: Vec<Agente> = sessoes
+            .iter()
+            .flat_map(|sid| cont.agentes_de(estado, sid))
+            .collect();
+        let do_fork = |a: &Agente| a.no_fork == Some(true) && a.situacao != Situacao::Terminou;
+        let mut recusados = Vec::new();
+        for id in ids {
+            match conhecidos.iter().find(|a| a.id == *id) {
+                None => recusados.push(format!(
+                    "{id}: nenhum subagente com este id nas últimas 24 h"
+                )),
+                Some(a) if a.situacao == Situacao::Ativo => {
+                    recusados.push(format!("{id}: ainda está trabalhando"));
+                }
+                Some(a) if do_fork(a) => recusados.push(format!(
+                    "{id}: a retomada automática ainda faz o trabalho dele, em outra sessão; espere o relatório dela"
+                )),
+                Some(_) => {
+                    objeto_mut(estado, "agentes_encerrados")
+                        .insert(id.clone(), json!(escrever_iso(agora())));
+                    cont.registrar_log("subagente_encerrado", &[("agente", json!(id))]);
+                }
+            }
+        }
+        Ok(recusados)
+    });
+    match gravado {
+        Ok(recusados) => {
+            for id in ids.iter().filter(|id| {
+                !recusados
+                    .iter()
+                    .any(|r| r.split(':').next() == Some(id.as_str()))
+            }) {
+                println!("{id}: encerrado");
+            }
+            for r in &recusados {
+                eprintln!("{r}");
+            }
+            i32::from(!recusados.is_empty())
+        }
+        Err(e) => {
+            eprintln!("não foi possível gravar o estado: {}", e.0);
+            1
+        }
+    }
+}
+
 /// `subagentes [--sessao <id>]`: o estado de cada subagente das sessões abertas do projeto.
 pub fn comando(c: &Caminhos, args: &[String]) -> i32 {
     let so = match args {
         [] => None,
         [opcao, sid] if opcao == "--sessao" => Some(sid.as_str()),
+        [acao, ids @ ..] if acao == "encerrar" && !ids.is_empty() => return encerrar(c, ids),
         _ => {
-            eprintln!("uso: roteador subagentes [--sessao <id>]");
+            eprintln!("uso: roteador subagentes [--sessao <id> | encerrar <id>...]");
             return 2;
         }
     };
@@ -1262,7 +1450,7 @@ pub fn comando(c: &Caminhos, args: &[String]) -> i32 {
     }
     for v in &sessoes {
         for a in cont.agentes_de(&estado, &v.sid) {
-            if !vistos.contains(&a.id) {
+            if !a.encerrado && !vistos.contains(&a.id) {
                 linhas.push(format!(
                     "{} · sessão {}",
                     cont.linha_do_agente(&a, &v.cwd),

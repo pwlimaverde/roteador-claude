@@ -1,6 +1,8 @@
 //! Regras de segredo, aplicadas em ordem.
 
-use crate::comandos::{Leituras, COMANDOS, TROCA};
+use crate::comandos::{
+    antes_da_aspa_de_fora, fim_da_atribuicao, Abertas, Leituras, COMANDOS, TROCA,
+};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -25,6 +27,9 @@ macro_rules! entre_aspas {
 /// Compilar os regexes, com `\w`, `\b` e `\d` Unicode, custa alguns milissegundos por processo,
 /// mais que o resto do gancho; só se compila o padrão que pode casar. Cada condição é uma
 /// consequência direta do padrão, então o resultado não muda.
+///
+/// Os grupos `livre` e `valor` são o trecho sem aspas próprias: ele acaba antes da aspa que fecha o
+/// texto de fora, para o JSON continuar válido.
 type Regra = (&'static str, &'static str, fn(&str) -> bool);
 
 const REGRAS: [Regra; 16] = [
@@ -34,12 +39,12 @@ const REGRAS: [Regra; 16] = [
         |t| t.contains("-----BEGIN"),
     ),
     (
-        r"(?i)\b(?:postgres(?:ql)?|redis|rediss|mysql|mongodb(?:\+srv)?|amqp)://\S+",
+        r"(?i)\b(?:postgres(?:ql)?|redis|rediss|mysql|mongodb(?:\+srv)?|amqp)://(?P<livre>\S+)",
         "<url-banco>",
         |t| t.contains("://"),
     ),
     (
-        r"(?i)\bhttps?://[^\s/@]+:[^\s/@]+@\S+",
+        r"(?i)\bhttps?://[^\s/@]+:[^\s/@]+@(?P<livre>\S+)",
         "<url-com-credencial>",
         |t| t.contains("://"),
     ),
@@ -87,7 +92,7 @@ const REGRAS: [Regra; 16] = [
         concat!(
             r"(?i)\b(",
             nome_secreto!(),
-            r#"["'\\]{0,4}\s*[:=]\s*)(?:(\\")(?:[^"\\\n]|\\\\(?:\\.|[^\\"\n])|\\[^"\\\n])*(?:\\")?|(")(?:[^"\\\n]|\\.)*"?|(')(?:[^'\\\n]|\\.)*'?)[^\s,;&|}\])]*"#
+            r#"["'\\]{0,4}\s*[:=]\s*)(?:(\\")(?:[^"\\\n]|\\\\(?:\\.|[^\\"\n])|\\[^"\\\n])*(?:\\")?|(")(?:[^"\\\n]|\\.)*"?|(')(?:[^'\\\n]|\\.)*'?)(?P<livre>[^\s,;&|}\])]*)"#
         ),
         "${1}${2}${3}${4}<segredo>${2}${3}${4}",
         |t| t.contains([':', '=']) && tem_nome_secreto(t),
@@ -97,7 +102,7 @@ const REGRAS: [Regra; 16] = [
         concat!(
             r"(?i)\b(",
             nome_secreto!(),
-            r#")["'\\]{0,4}\s*[:=]\s*(?:(?:basic|bearer)\s+)?(?:[^\s"'\\]|\\[^\s"])\S*"#
+            r#")["'\\]{0,4}\s*[:=]\s*(?:(?:basic|bearer)\s+)?(?P<livre>(?:[^\s"'\\]|\\[^\s"])\S*)"#
         ),
         "${1}=<segredo>",
         |t| t.contains([':', '=']) && tem_nome_secreto(t),
@@ -121,7 +126,7 @@ const REGRAS: [Regra; 16] = [
             nome_secreto!(),
             r"|--pass)(?:\s+|=)(?:",
             entre_aspas!(),
-            r#"|[^\s"'<-]\S*)"#
+            r#"|(?P<livre>[^\s"'<-]\S*))"#
         ),
         "${1} <segredo>",
         |t| t.contains('-') && tem_nome_secreto(t),
@@ -139,7 +144,7 @@ const REGRAS: [Regra; 16] = [
         |t| contem(t, &["basic"]),
     ),
     // `(?i)` com dobra Unicode: só letras ASCII aqui, sem formas especiais.
-    (r"(?i)\bbearer\s+\S+", "Bearer <segredo>", |t| {
+    (r"(?i)\bbearer\s+(?P<livre>\S+)", "Bearer <segredo>", |t| {
         contem(t, &["bearer"])
     }),
     (r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b", "<usuario@host>", |t| {
@@ -175,30 +180,149 @@ struct Troca {
     por: String,
 }
 
+/// Unidades que, depois de um número, fazem dele uma medida: "token de atualização: 256 bits".
+const UNIDADES: [&str; 27] = [
+    "bit",
+    "bits",
+    "byte",
+    "bytes",
+    "kb",
+    "mb",
+    "gb",
+    "kib",
+    "mib",
+    "ms",
+    "segundo",
+    "segundos",
+    "minuto",
+    "minutos",
+    "hora",
+    "horas",
+    "dia",
+    "dias",
+    "caractere",
+    "caracteres",
+    "dígitos",
+    "chars",
+    "characters",
+    "seconds",
+    "minutes",
+    "hours",
+    "days",
+];
+
+/// `numero` seguido, na mesma linha, de uma unidade de medida?
+fn medida(numero: &str, resto: &str) -> bool {
+    let unidade = resto
+        .trim_start_matches([' ', '\t'])
+        .split(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or_default();
+    numero.len() <= 6
+        && numero.bytes().all(|b| b.is_ascii_digit())
+        && UNIDADES.contains(&unidade.to_lowercase().as_str())
+}
+
+/// Onde começa o valor, se `trecho` é uma atribuição do shell (`NOME=valor`) com aspa ou escape.
+fn valor_da_atribuicao(trecho: &str) -> Option<usize> {
+    let (nome, valor) = trecho.split_once('=')?;
+    let de_nome = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    (!nome.is_empty() && nome.chars().all(de_nome) && valor.contains(['\\', '"', '\'']))
+        .then_some(nome.len() + 1)
+}
+
+/// Fim do casamento, encurtado se a aspa que fecha o texto de fora vier antes.
+fn fim_da_troca(c: &Captures, texto: &str, abertas: &mut Abertas) -> usize {
+    match c.name("livre").or_else(|| c.name("valor")) {
+        Some(l) => antes_da_aspa_de_fora(texto, l.start(), l.end(), abertas),
+        None => c.get(0).map_or(0, |t| t.end()),
+    }
+}
+
+/// O próximo casamento a partir de `pos` e o fim dele. Até `lido`, onde um casamento anterior já
+/// chegou, a busca é por janelas que dobram: num JSON sem espaços cada casamento vai até o fim da
+/// linha, e reler tudo a cada um seria quadrático.
+fn proximo<'t>(
+    re: &Regex,
+    texto: &'t str,
+    pos: usize,
+    lido: usize,
+    abertas: &mut Abertas,
+) -> Option<(Captures<'t>, usize)> {
+    let mut janela = 512;
+    let mut limite = if pos < lido {
+        pos.saturating_add(janela)
+    } else {
+        texto.len()
+    };
+    while limite < texto.len() {
+        while !texto.is_char_boundary(limite) {
+            limite += 1;
+        }
+        // Só vale o que acaba antes do limite; o resto do texto poderia alongar o que chega a ele.
+        if let Some(c) = re.captures_at(texto.get(..limite)?, pos) {
+            let ate = fim_da_troca(&c, texto, abertas);
+            if ate < limite {
+                return Some((c, ate));
+            }
+        }
+        janela = janela.saturating_mul(2);
+        limite = pos.saturating_add(janela);
+    }
+    let c = re.captures_at(texto, pos)?;
+    let ate = fim_da_troca(&c, texto, abertas);
+    Some((c, ate))
+}
+
 fn trocas(re: &Regex, texto: &str, troca: &str) -> Vec<Troca> {
-    re.captures_iter(texto)
-        .filter_map(|c: Captures| {
-            let prosa = c.name("valor").is_some_and(|v| {
-                let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
-                // Sozinha, a palavra pode ser a senha.
-                PROSA.contains(&palavra.to_lowercase().as_str())
-                    && texto
-                        .get(v.end()..)
-                        .unwrap_or_default()
-                        .chars()
-                        .take_while(|c| *c != '\n')
-                        .any(char::is_alphabetic)
-            });
-            let tudo = c.get(0).filter(|_| !prosa)?;
-            let mut por = String::new();
-            c.expand(troca, &mut por);
-            Some(Troca {
-                de: tudo.start(),
-                ate: tudo.end(),
-                por,
-            })
-        })
-        .collect()
+    let mut abertas = Abertas::default();
+    let mut lista: Vec<Troca> = Vec::new();
+    let (mut pos, mut lido) = (0, 0);
+    while let Some((c, fim)) = proximo(re, texto, pos, lido, &mut abertas) {
+        let Some(tudo) = c.get(0).filter(|t| !t.is_empty()) else {
+            break;
+        };
+        // O casamento encurtado pode ter passado por cima do segredo seguinte (`["senha=a","senha=b"]`):
+        // a busca continua de onde a troca acaba.
+        lido = lido.max(tudo.end());
+        pos = fim.max(tudo.start() + 1);
+        let prosa = c.name("valor").is_some_and(|v| {
+            let palavra = v.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
+            // Sozinha, a palavra pode ser a senha.
+            PROSA.contains(&palavra.to_lowercase().as_str())
+                && texto
+                    .get(v.end()..)
+                    .unwrap_or_default()
+                    .chars()
+                    .take_while(|c| *c != '\n')
+                    .any(char::is_alphabetic)
+        });
+        // Só o token tem tamanho e validade; "senha do cofre: 4821 dia 5 muda" é uma senha.
+        let de_token = tudo.as_str().to_ascii_lowercase().starts_with("token");
+        let medida = de_token
+            && c.name("valor")
+                .is_some_and(|v| medida(v.as_str(), texto.get(v.end()..).unwrap_or_default()));
+        if prosa || medida {
+            continue;
+        }
+        // A palavra do shell pode passar do espaço em que o padrão para.
+        let palavra = valor_da_atribuicao(tudo.as_str())
+            .and_then(|p| fim_da_atribuicao(texto, tudo.start() + p, &mut abertas));
+        let ate = fim.max(palavra.unwrap_or(0));
+        // Começou dentro do valor anterior, que foi além do padrão: é parte dele.
+        if let Some(anterior) = lista.last_mut().filter(|a| tudo.start() < a.ate) {
+            anterior.ate = anterior.ate.max(ate);
+            continue;
+        }
+        let mut por = String::new();
+        c.expand(troca, &mut por);
+        lista.push(Troca {
+            de: tudo.start(),
+            ate,
+            por,
+        });
+    }
+    lista
 }
 
 /// Origem de um byte que veio de uma troca, e não do texto original.
@@ -652,6 +776,83 @@ mod testes {
         );
     }
 
+    /// O segundo segredo de um JSON sem espaços não some dentro do casamento do primeiro.
+    #[test]
+    fn dois_segredos_em_json_compacto() {
+        let formas = [
+            "X_PWD=@",
+            "export X_PWD=@",
+            "senha=@",
+            "token: @",
+            "postgres://u:@@h/b",
+            "https://u:@@h/x",
+            "Bearer @",
+            "Authorization: Bearer @",
+            "senha do admin: @",
+            "a senha é @",
+            "--password @",
+            "sshpass -p @ ssh h",
+            "mysql -u ana -p@",
+            "curl -u ana:@ h",
+        ];
+        for a in formas {
+            for b in formas {
+                let (a, b) = (a.replacen('@', "QZ1", 1), b.replacen('@', "QZ2", 1));
+                for texto in [
+                    format!(r#"["{a}","{b}"]"#),
+                    format!(r#"{{"c":"{a}","d":"{b}"}}"#),
+                    format!(r#"[["{a}"],{{"d":"{b}"}}]"#),
+                    format!(r#"["{a}","x","{b}","{a}"]"#),
+                ] {
+                    let saida = mascarar(&texto);
+                    assert!(!saida.contains("QZ"), "{texto} -> {saida}");
+                    assert!(
+                        serde_json::from_str::<Value>(&saida).is_ok(),
+                        "{texto} -> {saida}"
+                    );
+                }
+            }
+        }
+        // Mais longe que a primeira janela de busca, e com letra acentuada no limite dela.
+        for n in [500, 511, 512, 513, 5000] {
+            let meio = "é".repeat(n);
+            let texto = format!(r#"["senha=QZ1","{meio}","senha=QZ2{meio}","senha=QZ3"]"#);
+            let saida = mascarar(&texto);
+            assert!(!saida.contains("QZ"), "{n}: {saida}");
+            assert!(serde_json::from_str::<Value>(&saida).is_ok(), "{n}");
+        }
+    }
+
+    /// Reler depois de cada corte não pode custar o texto inteiro a cada segredo.
+    #[test]
+    fn json_compacto_com_muitos_segredos_termina_no_prazo() {
+        let texto = format!("[{}\"x\"]", r#""senha=QZ1","#.repeat(20_000));
+        let inicio = std::time::Instant::now();
+        let saida = mascarar(&texto);
+        assert!(!saida.contains("QZ"));
+        assert!(serde_json::from_str::<Value>(&saida).is_ok());
+        let durou = inicio.elapsed();
+        assert!(durou.as_secs() < 20, "{durou:?}");
+    }
+
+    /// Número e unidade depois de "senha" são a senha; só o token tem medida.
+    #[test]
+    fn medida_so_vale_para_token() {
+        for nome in [
+            "senha",
+            "Senha",
+            "password",
+            "passphrase",
+            "segredo",
+            "secret",
+        ] {
+            let saida = mascarar(&format!("{nome} do cofre: 4821 dia 5 muda"));
+            assert!(!saida.contains("4821"), "{saida}");
+        }
+        let intacto = "token de atualização: 256 bits";
+        assert_eq!(mascarar(intacto), intacto);
+    }
+
     /// Muitos pares na mesma linha não multiplicam o tempo: o gancho tem prazo.
     #[test]
     fn muitos_pares_terminam_no_prazo() {
@@ -732,6 +933,115 @@ mod testes {
             "<usuario@host> no <ip>"
         );
         assert_eq!(mascarar("Bearer abcdefghijkl"), "Bearer <segredo>");
+    }
+
+    /// Texto comum perto de um comando ou de um nome de segredo: só a senha sai.
+    #[test]
+    fn texto_comum_fica() {
+        for (texto, esperado) in [
+            ("mysql -port 3306", "mysql -port 3306"),
+            (
+                "mysql -port=3306 -pX1 db",
+                "mysql -port=3306 -p<segredo> db",
+            ),
+            (
+                "token de atualização: 256 bits",
+                "token de atualização: 256 bits",
+            ),
+            ("mysql -pX1; ssh -p22 h", "mysql -p<segredo>; ssh -p22 h"),
+            (
+                "mysql -pX1 db && sudo ssh -p22 h",
+                "mysql -p<segredo> db && sudo ssh -p22 h",
+            ),
+            // Continuam escondidos.
+            ("mysql -port", "mysql -p<segredo>"),
+            ("mysql -port3306 db", "mysql -p<segredo> db"),
+            (
+                "token de atualização: 256abc",
+                "token de atualização: <segredo>",
+            ),
+            ("senha do cofre: 256", "senha do cofre: <segredo>"),
+            (
+                "mysql -pX1; mysql -pX2 db",
+                "mysql -p<segredo>; mysql -p<segredo> db",
+            ),
+            (
+                "mysql -e \"select 1; select 2\" -pX1",
+                "mysql -e \"select 1; select 2\" -p<segredo>",
+            ),
+            (
+                "mysql -pX1; ssh h mysql -pX2",
+                "mysql -p<segredo>; ssh h mysql -p<segredo>",
+            ),
+            ("mysql -pX1;X2 db", "mysql -p<segredo> db"),
+            ("mysql -pX1\\; db", "mysql -p<segredo> db"),
+        ] {
+            assert_eq!(mascarar(texto), esperado, "{texto}");
+        }
+    }
+
+    /// O valor sem aspas acaba antes da aspa do JSON, em qualquer regra e nível.
+    #[test]
+    fn json_continua_valido() {
+        for texto in [
+            r#"{"c":"export MYSQL_PWD=Q1"}"#,
+            r#"{"c":"export MYSQL_PWD=Q1","d":1}"#,
+            r#"["export MYSQL_PWD=Q1", {"d":1}]"#,
+            r#"{"c":"export MYSQL_PWD='Q1'"}"#,
+            r#"{"c":"curl -H Authorization: Bearer Q1abcdef"}"#,
+            r#"{"c":"ver Bearer Q1abcdef"}"#,
+            r#"{"c":"postgres://u:Q1@h/db"}"#,
+            r#"{"c":"https://u:Q1@h/db"}"#,
+            r#"{"c":"cli --password Q1"}"#,
+            r#"{"c":"senha do admin: Q1"}"#,
+            r#"{"c":"{\"d\":\"export MYSQL_PWD=Q1\"}"}"#,
+            "{\n  \"c\": \"export MYSQL_PWD=Q1\"\n}",
+        ] {
+            assert!(serde_json::from_str::<Value>(texto).is_ok(), "{texto}");
+            let m = mascarar(texto);
+            assert!(!m.contains("Q1"), "{texto}\n{m}");
+            assert!(serde_json::from_str::<Value>(&m).is_ok(), "{texto}\n{m}");
+        }
+        // Aspa que não fecha nada é da senha.
+        for texto in ["MYSQL_PWD=Q1\"}Q2", "\"MYSQL_PWD=Q1\"Q2 x\""] {
+            let m = mascarar(texto);
+            assert!(!m.contains("Q1") && !m.contains("Q2"), "{texto}\n{m}");
+        }
+    }
+
+    /// O valor da atribuição vai até o fim da palavra do shell, com ou sem aspa solta antes.
+    #[test]
+    fn atribuicao_com_espaco_escapado_ou_aspas_coladas() {
+        for antes in ["", "\"", "don't ", "x\" ", "' | "] {
+            for valor in ["Z1\\ Z2", "Z1'Z2 Z3'", "\"Z1 Z2\"'Z3 Z4'"] {
+                let texto = format!("{antes}export MYSQL_PWD={valor} ls");
+                let m = mascarar(&texto);
+                assert!(!m.contains('Z'), "{texto}\n{m}");
+                assert!(m.ends_with(" ls"), "{texto}\n{m}");
+            }
+        }
+        // Outro nome de segredo dentro do valor não desfaz a troca.
+        let m = mascarar("A_PWD=x'Z1 B_PWD=Z2' ls");
+        assert!(!m.contains('Z'), "{m}");
+        // Aspa que não fecha não leva o resto da linha.
+        assert_eq!(
+            mascarar("MYSQL_PWD=it's no servidor"),
+            "MYSQL_PWD=<segredo> no servidor"
+        );
+    }
+
+    #[test]
+    fn sshpass_com_palavra_de_ligacao_como_senha() {
+        for comando in ["mosh x", "ssh x", "outro -v x", "outro ana@h"] {
+            let m = mascarar(&format!("sshpass -p com {comando}"));
+            assert!(m.starts_with("sshpass -p <segredo>"), "{m}");
+        }
+        for prosa in [
+            "use sshpass -p para passar a senha",
+            "sshpass -p com sua senha",
+        ] {
+            assert_eq!(mascarar(prosa), prosa);
+        }
     }
 
     /// Só as regras, sem a leitura do shell.

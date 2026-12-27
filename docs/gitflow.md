@@ -1,7 +1,7 @@
 # Fluxo de branches (gitflow)
 
 Este repositório segue o gitflow. O remoto é `origin`
-(`github.com/pwlimaverde/roteador-claude`, privado) e a branch padrão é a `dev`.
+(`github.com/pwlimaverde/roteador-claude`, público) e a branch padrão é a `dev`.
 
 ## Branches permanentes
 

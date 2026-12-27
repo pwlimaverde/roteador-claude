@@ -113,7 +113,7 @@ enum Comando {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Estado dos subagentes das sessões abertas: `subagentes [--sessao <id>]`.
+    /// Estado dos subagentes das sessões abertas: `subagentes [--sessao <id> | encerrar <id>...]`.
     Subagentes {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,

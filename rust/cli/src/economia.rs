@@ -224,7 +224,15 @@ fn limite_do_modelo(c: &Caminhos, config: &Value) {
         },
     };
     let modelo = modelo_coordenador(config);
-    if janela_salva(c, modelo).is_some() {
+    if let Some(salvo) = janela_salva(c, modelo) {
+        // Só o valor escrito no `config.json` conta como pedido; o padrão cede em silêncio.
+        if !da_config(config, "compactar_em").is_null() && salvo.as_u64() != Some(alvo) {
+            println!(
+                "economia.compactar_em ({alvo}) não foi aplicado a {modelo}: já vale o limite \
+                 {} do Claude Code. Para trocar, use `/roteador:roteador compactar {alvo}`.",
+                descrever(Some(&salvo))
+            );
+        }
         return;
     }
     match gravar_janela(c, modelo, json!(alvo)) {
@@ -457,7 +465,8 @@ pub fn vale_direto(c: &Caminhos, config: &Value, entrada: &Value, d: &Map<String
 
 /// Aviso sobre os subagentes da tarefa sem fim registrado. O fim pode ter se perdido: o texto diz
 /// o que consta, não que ele está rodando. Fora da resposta direta (`direta` falso), o contexto já
-/// manda usar SendMessage, e o aviso traz só quem não pode recebê-lo agora.
+/// manda usar SendMessage, e o aviso só sai se há quem não possa recebê-lo agora; aí cita também
+/// os livres, porque a linha geral dá lugar a ele.
 pub fn aviso_em_andamento(
     c: &Caminhos,
     sid: &str,
@@ -482,7 +491,7 @@ pub fn aviso_em_andamento(
         .map(|id| format!("`{id}`"))
         .collect();
     let mut linhas = Vec::new();
-    if direta && !livres.is_empty() {
+    if (direta || !parados.is_empty()) && !livres.is_empty() {
         linhas.push(format!(
             "[subagente] Consta como em andamento nesta tarefa: {} (o fim pode não ter sido \
              registrado). Instrução ou trabalho para ele vai por SendMessage com esse agent_id, sem \

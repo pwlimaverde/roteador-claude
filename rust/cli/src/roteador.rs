@@ -2194,7 +2194,7 @@ fn decidir_mensagem(
             contexto_para_claude("skills", &d, ja, config, true)
         )
     } else {
-        // Aqui o aviso só traz quem não pode receber mensagem: a linha geral o contradiria.
+        // Aqui o aviso só sai se alguém não pode receber mensagem: a linha geral o contradiria.
         let continuar = aviso.is_none();
         let aviso = aviso.map(|a| format!("\n{a}")).unwrap_or_default();
         contexto_para_claude(&modo, &d, ja, config, continuar) + &aviso
