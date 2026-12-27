@@ -3,6 +3,30 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
+## [Não lançado]
+
+### Acrescentado
+- `roteador subagentes [--sessao <id>]`: mostra tarefa, situação, último passo e próximo passo de cada
+  subagente das sessões abertas, inclusive os de uma retomada em fork.
+- Andamento periódico: enquanto houver subagente trabalhando, a sessão principal recebe um resumo a
+  cada `andamento_min` (30 min por padrão; `0` desliga). O timer confere a cada 15 min.
+- Um agente por worktree: `Agent` e `SendMessage` são recusados quando outro agente já trabalha no
+  worktree. Basta o pedido citar o caminho; se ele não altera nada ali, a linha
+  `somente leitura: <caminho>` libera. A retomada em fork também espera.
+
+### Corrigido
+- Subagente parado por limite, ou que some sem entregar, volta à sessão principal com o estado
+  parcial. Quando o limite reabre, ela recebe o recado para continuá-lo com SendMessage.
+- Com a sessão original aberta, a retomada a acorda para continuar com os próprios subagentes. O fork
+  só sai se ela não responder em 10 min, e o início dele é avisado na hora.
+- O turno do aviso de início não encerra mais a retomada em fork: quem a conclui é o trabalhador dela.
+- Sessão que morre ao continuar o pedido volta a ser retomada: a fala dela sobre um recado do roteador
+  não conta mais como "alguém já continuou".
+- Com a retomada em fork no ar, a sessão original não recebe ordem de retomar o mesmo subagente, e o
+  `SendMessage` para ele é recusado.
+- Recados respeitam `max_despertares_hora`, junto com os relatórios, e são conferidos na entrega.
+- O relatório da retomada não fica mais parado enquanto a sessão tem subagente em segundo plano.
+
 ## [0.10.0] — não publicada
 
 ### Acrescentado

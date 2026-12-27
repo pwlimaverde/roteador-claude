@@ -48,59 +48,68 @@ fn sinonimo(modelo: &str) -> Option<&'static str> {
         .find(|m| modelo.contains(m))
 }
 
-/// Saída do gancho; `true` quando a chamada foi devolvida e o subagente não vai abrir.
-pub fn antes(c: &Caminhos, config: &Value, entrada: &Value) -> (Option<Value>, bool) {
+/// Chamada de `Agent` da conversa principal, no modo `on`: o pedido e o ID da sessão.
+fn chamada<'a>(c: &Caminhos, config: &Value, entrada: &'a Value) -> Option<(&'a Value, &'a Value)> {
     let pedido = campo(entrada, "tool_input");
-    let sid = campo(entrada, "session_id").as_str();
     let principal = campo(entrada, "agent_id").as_str().unwrap_or("").is_empty();
-    if !principal
-        || !pedido.is_object()
-        || !matches!(campo(entrada, "tool_name").as_str(), Some("Agent" | "Task"))
-        || ler_modo(c, config) != "on"
+    let vale = principal
+        && pedido.is_object()
+        && matches!(campo(entrada, "tool_name").as_str(), Some("Agent" | "Task"))
+        && ler_modo(c, config) == "on";
+    vale.then(|| (pedido, campo(entrada, "session_id")))
+}
+
+fn ligado(config: &Value, chave: &str) -> bool {
+    campo(campo(config, "subagentes"), chave)
+        .as_bool()
+        .unwrap_or(true)
+}
+
+/// Devolve o pedido incompleto, uma vez por tarefa. Com saída, o subagente não vai abrir.
+pub fn devolver(c: &Caminhos, config: &Value, entrada: &Value) -> Option<Value> {
+    let (pedido, sid) = chamada(c, config, entrada)?;
+    let sid = sid.as_str();
+    let sessao = ler_sessao(c, sid).unwrap_or(Value::Null);
+    let tipo = campo(pedido, "subagent_type").as_str().unwrap_or("");
+    let tarefa = campo(&sessao, "tarefa_corrente").as_str().unwrap_or("");
+    let trabalho = matches!(
+        campo(campo(&sessao, "ultima_roteada"), "nivel_final").as_str(),
+        Some("rotina" | "medio" | "dificil")
+    ) && !DE_LEITURA.contains(&tipo);
+    let faltam = faltas(campo(pedido, "prompt").as_str()?);
+    let ja_devolvido = |s: &Value| campo(s, "pedido_devolvido").as_str() == Some(tarefa);
+    if !ligado(config, "conferir_pedido")
+        || !trabalho
+        || tarefa.is_empty()
+        || faltam.is_empty()
+        || ja_devolvido(&sessao)
     {
-        return (None, false);
+        return None;
     }
-    let ajustes = campo(config, "subagentes");
-    let ligado = |chave: &str| campo(ajustes, chave).as_bool().unwrap_or(true);
+    // Só devolve se a marca foi gravada: sem ela, devolveria para sempre.
+    atualizar_sessao(c, sid, |s| {
+        s.insert("pedido_devolvido".into(), json!(tarefa));
+    });
+    ler_sessao(c, sid).filter(ja_devolvido)?;
+    let motivo = format!(
+        "[roteador] O pedido ao subagente não diz {}. Complete e chame de novo; esta \
+         conferência acontece uma vez por tarefa.",
+        faltam.join(", nem ")
+    );
+    Some(json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": motivo,
+    }}))
+}
+
+/// O subagente vai abrir: fixa o modelo, conta a chamada e avisa quando já são muitas.
+pub fn antes(c: &Caminhos, config: &Value, entrada: &Value) -> Option<Value> {
+    let (pedido, sid) = chamada(c, config, entrada)?;
+    let sid = sid.as_str();
     let sessao = ler_sessao(c, sid).unwrap_or(Value::Null);
     let decisao = campo(&sessao, "ultima_roteada");
     let tipo = campo(pedido, "subagent_type").as_str().unwrap_or("");
-
-    let tarefa = campo(&sessao, "tarefa_corrente").as_str().unwrap_or("");
-    let trabalho = matches!(
-        campo(decisao, "nivel_final").as_str(),
-        Some("rotina" | "medio" | "dificil")
-    ) && !DE_LEITURA.contains(&tipo);
-    if let Some(texto) = campo(pedido, "prompt").as_str() {
-        let faltam = faltas(texto);
-        if ligado("conferir_pedido")
-            && trabalho
-            && !tarefa.is_empty()
-            && !faltam.is_empty()
-            && campo(&sessao, "pedido_devolvido").as_str() != Some(tarefa)
-        {
-            // Só devolve se a marca foi gravada: sem ela, devolveria para sempre.
-            atualizar_sessao(c, sid, |s| {
-                s.insert("pedido_devolvido".into(), json!(tarefa));
-            });
-            let marcada = ler_sessao(c, sid)
-                .is_some_and(|s| campo(&s, "pedido_devolvido").as_str() == Some(tarefa));
-            if marcada {
-                let motivo = format!(
-                    "[roteador] O pedido ao subagente não diz {}. Complete e chame de novo; esta \
-                     conferência acontece uma vez por tarefa.",
-                    faltam.join(", nem ")
-                );
-                let saida = json!({"hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": motivo,
-                }});
-                return (Some(saida), true);
-            }
-        }
-    }
-
     let mut esp = json!({"hookEventName": "PreToolUse"});
     // Modelo ou agente escolhido por quem chamou prevalece: a definição de outro agente tem o seu.
     let decidido = tipo.is_empty()
@@ -109,7 +118,7 @@ pub fn antes(c: &Caminhos, config: &Value, entrada: &Value) -> (Option<Value>, b
     // No modo automático do Claude Code, uma entrada alterada pode ser negada.
     let automatico = campo(entrada, "permission_mode").as_str() == Some("auto");
     let livre = campo(pedido, "model").as_str().unwrap_or("").is_empty();
-    if ligado("fixar_modelo") && decidido && livre && !automatico {
+    if ligado(config, "fixar_modelo") && decidido && livre && !automatico {
         if let Some(m) = campo(decisao, "modelo").as_str().and_then(sinonimo) {
             let mut novo = pedido.clone();
             novo["model"] = json!(m);
@@ -122,7 +131,7 @@ pub fn antes(c: &Caminhos, config: &Value, entrada: &Value) -> (Option<Value>, b
         total = s.get("subagentes").and_then(Value::as_u64).unwrap_or(0) + 1;
         s.insert("subagentes".into(), json!(total));
     });
-    let limite = campo(ajustes, "avisar_apos")
+    let limite = campo(campo(config, "subagentes"), "avisar_apos")
         .as_u64()
         .unwrap_or(AVISAR_APOS);
     if limite > 0 && total > 0 && total % limite == 0 {
@@ -132,7 +141,7 @@ pub fn antes(c: &Caminhos, config: &Value, entrada: &Value) -> (Option<Value>, b
         ));
     }
     let util = esp.as_object().is_some_and(|m| m.len() > 1);
-    (util.then(|| json!({ "hookSpecificOutput": esp })), false)
+    util.then(|| json!({ "hookSpecificOutput": esp }))
 }
 
 #[cfg(test)]
