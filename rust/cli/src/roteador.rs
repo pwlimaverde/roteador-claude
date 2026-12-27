@@ -1003,11 +1003,13 @@ fn v<'a>(d: &'a Map<String, Value>, chave: &str) -> &'a Value {
     d.get(chave).unwrap_or(&Value::Null)
 }
 
+/// `continuar`: inclui a linha que manda continuar com o subagente da tarefa.
 fn contexto_para_claude(
     modo: &str,
     d: &Map<String, Value>,
     ja_indicada: bool,
     config: &Value,
+    continuar: bool,
 ) -> String {
     let skill = v(d, "skill")
         .as_str()
@@ -1098,7 +1100,7 @@ fn contexto_para_claude(
                 instrucao_da_skill(config, k, "lê e segue", "invoca")
             ));
         }
-        if verdadeiro(v(d, "retomar")) {
+        if continuar && verdadeiro(v(d, "retomar")) {
             linhas.push(
                 "É continuação: se delegar, prefira SendMessage ao subagente desta tarefa.".into(),
             );
@@ -1129,7 +1131,7 @@ fn contexto_para_claude(
             comando_execucao(config)
         ));
     }
-    if verdadeiro(v(d, "retomar")) {
+    if continuar && verdadeiro(v(d, "retomar")) {
         linhas.push(
             "É continuação: se delegar e já houver subagente desta tarefa, continue com SendMessage em vez de abrir outro."
                 .into(),
@@ -1391,7 +1393,7 @@ fn contexto_de_continuidade(modo: &str, d: &Map<String, Value>, config: &Value) 
     let tarefa = linha_tarefa_retomada(d);
     if modo == "on" {
         let mut partes = vec![
-            contexto_para_claude("on", d, false, config),
+            contexto_para_claude("on", d, false, config, true),
             instrucao_retomada(config),
         ];
         if !tarefa.is_empty() {
@@ -2189,11 +2191,13 @@ fn decidir_mensagem(
         let aviso = aviso.map(|a| format!("{a}\n")).unwrap_or_default();
         format!(
             "{DIRETO}\n{aviso}{}",
-            contexto_para_claude("skills", &d, ja, config)
+            contexto_para_claude("skills", &d, ja, config, true)
         )
     } else {
+        // Aqui o aviso só traz quem não pode receber mensagem: a linha geral o contradiria.
+        let continuar = aviso.is_none();
         let aviso = aviso.map(|a| format!("\n{a}")).unwrap_or_default();
-        contexto_para_claude(&modo, &d, ja, config) + &aviso
+        contexto_para_claude(&modo, &d, ja, config, continuar) + &aviso
     };
     if direta {
         injetado = format!("direto+{injetado}");

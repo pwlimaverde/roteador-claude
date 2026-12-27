@@ -805,3 +805,27 @@ fn com_o_limite_fechado_a_decisao_manda_esperar_o_reset() {
     assert!(texto.contains("SendMessage só depois de"), "{texto}");
     assert!(!texto.contains("Consta como em andamento"), "{texto}");
 }
+
+/// Com o aviso de esperar, a linha geral de continuação sai; sem ele, continua.
+#[test]
+fn aviso_de_esperar_tira_a_linha_geral_de_continuacao() {
+    for no_inicio in [true, false] {
+        let c = Cena::nova();
+        c.p.config(|v| v["regras"]["no_inicio"] = json!(no_inicio));
+        tarefa_com_subagente(&c, limite(900));
+        em_retomada(&c, std::process::id());
+        let texto = perguntar(&c, "rotina");
+        assert!(texto.contains("não mande SendMessage"), "{texto}");
+        assert!(!texto.contains("É continuação"), "{no_inicio}: {texto}");
+        c.mudar(|s| s["retomada_pid"] = json!(pid_morto()));
+        let texto = perguntar(&c, "rotina");
+        assert!(!texto.contains("não mande SendMessage"), "{texto}");
+        let linha = if no_inicio {
+            "prefira SendMessage"
+        } else {
+            "continue com SendMessage em vez de abrir outro."
+        };
+        assert!(texto.contains("É continuação"), "{no_inicio}: {texto}");
+        assert!(texto.contains(linha), "{no_inicio}: {texto}");
+    }
+}
