@@ -5,13 +5,23 @@ plano 49 (uma por fase entregue).
 
 ## [Não lançado]
 
+### Acrescentado
+- `roteador subagentes [--sessao <id>]`: mostra tarefa, situação, último passo e próximo passo de cada
+  subagente das sessões abertas, inclusive os de uma retomada em fork.
+- Andamento periódico: enquanto houver subagente trabalhando, a sessão principal recebe um resumo a
+  cada `andamento_min` (30 min por padrão; `0` desliga). O timer confere a cada 15 min.
+- Um agente por worktree: `Agent` e `SendMessage` são recusados quando outro agente já trabalha no
+  worktree. Basta o pedido citar o caminho; se ele não altera nada ali, a linha
+  `somente leitura: <caminho>` libera. A retomada em fork também espera.
+
 ### Alterado
 - Modo `on`: a sessão principal deixa de ser só coordenadora. Ela responde, confere e faz o que cabe em
   cerca de 10 chamadas de ferramenta, e delega o trabalho grande ou isolável no modelo indicado. O
   pedido ao subagente passa a exigir a evidência de cada fato.
 - Resposta direta: vale em modelo igual ou superior ao do nível (Haiku, Sonnet, Opus), e um subagente
   anterior na tarefa não a impede mais. Se ele consta como em andamento, o texto traz o `agent_id` e
-  manda usar SendMessage em vez de abrir outro.
+  manda usar SendMessage em vez de abrir outro. Se a retomada automática assumiu o trabalho dele, ou
+  se o limite ainda não reabriu, o texto manda esperar, na resposta direta e na delegação.
 - Padrões de `economia`: `modelo_coordenador` `claude-opus-5-6`, `compactar_em` 200000 e
   `direto_ate_tokens` 200000. Um `config.json` já existente não é alterado; veja como atualizar no README.
 - Retomada após limite: o pedido de SendMessage só vale se havia subagente, porque a sessão principal
@@ -22,6 +32,17 @@ plano 49 (uma por fase entregue).
 - `/roteador:roteador on` não grava mais o limite de compactação por cima de um limite geral
   (`autoCompactWindow` no topo do `settings.json`) ou de outra forma do nome do modelo (`[1m]`, data,
   apelido). `/roteador:roteador compactar <n>` continua gravando.
+- Subagente parado por limite, ou que some sem entregar, volta à sessão principal com o estado
+  parcial. Quando o limite reabre, ela recebe o recado para continuá-lo com SendMessage.
+- Com a sessão original aberta, a retomada a acorda para continuar com os próprios subagentes. O fork
+  só sai se ela não responder em 10 min, e o início dele é avisado na hora.
+- O turno do aviso de início não encerra mais a retomada em fork: quem a conclui é o trabalhador dela.
+- Sessão que morre ao continuar o pedido volta a ser retomada: a fala dela sobre um recado do roteador
+  não conta mais como "alguém já continuou".
+- Com a retomada em fork no ar, a sessão original não recebe ordem de retomar o mesmo subagente, e o
+  `SendMessage` para ele é recusado.
+- Recados respeitam `max_despertares_hora`, junto com os relatórios, e são conferidos na entrega.
+- O relatório da retomada não fica mais parado enquanto a sessão tem subagente em segundo plano.
 
 ## [0.10.0] — não publicada
 

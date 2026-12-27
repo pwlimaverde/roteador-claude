@@ -3,6 +3,7 @@
 //! `hook` atende os ganchos do Claude Code; `verificar`, o agendador da continuidade; os
 //! demais comandos são de uso manual ou do agente (`roteador --help`).
 
+mod acompanhamento;
 mod armazem;
 mod atualizar;
 mod avaliar;
@@ -109,6 +110,11 @@ enum Comando {
     },
     /// Verificador da continuidade: `verificar [--seco] [--sessao <sid>]`.
     Verificar {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Estado dos subagentes das sessões abertas: `subagentes [--sessao <id>]`.
+    Subagentes {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -538,14 +544,17 @@ fn comando_hook() -> i32 {
         let (_, saida_c, _) = continuidade::Continuidade::nova(&c).gancho(&entrada);
         (0, juntar_saidas(&[saida_r, saida_c]), None)
     } else if evento == "PreToolUse" {
-        let (saida_d, devolvido) = roteador::carregar_config(&c)
-            .map(|cfg| despacho::antes(&c, &cfg, &entrada))
-            .unwrap_or((None, false));
-        if devolvido {
-            (0, saida_d, None)
+        let cfg = roteador::carregar_config(&c).ok();
+        let devolvido = cfg
+            .as_ref()
+            .and_then(|cfg| despacho::devolver(&c, cfg, &entrada));
+        if devolvido.is_some() {
+            (0, devolvido, None)
         } else {
-            let (codigo, saida_c, aviso) = continuidade::Continuidade::nova(&c).gancho(&entrada);
-            (codigo, juntar_saidas(&[saida_d, saida_c]), aviso)
+            // Só o que vai abrir é contado: a continuidade pode recusar pelo worktree.
+            let (codigo, saida, aviso) = continuidade::Continuidade::nova(&c).gancho(&entrada);
+            let saida = saida.or_else(|| despacho::antes(&c, cfg.as_ref()?, &entrada));
+            (codigo, saida, aviso)
         }
     } else {
         continuidade::Continuidade::nova(&c).gancho(&entrada)
@@ -727,6 +736,7 @@ fn executar(cli: Cli) -> i32 {
         Comando::Verificar { args } => {
             verificador::comando(&caminhos::resolver(), &args, desligado())
         }
+        Comando::Subagentes { args } => acompanhamento::comando(&caminhos::resolver(), &args),
         Comando::Atualizar { args } => {
             atualizar::comando(&caminhos::resolver(), &args, desligado())
         }

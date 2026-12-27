@@ -8,6 +8,7 @@
 
 use crate::armazem::{gravar_json, gravar_json_recuo, ler_json};
 use crate::caminhos::Caminhos;
+use crate::continuidade::Continuidade;
 use crate::{status, tarefas};
 use roteador_nucleo::json::{campo, texto_simples};
 use roteador_nucleo::politica;
@@ -454,25 +455,47 @@ pub fn vale_direto(c: &Caminhos, config: &Value, entrada: &Value, d: &Map<String
         })
 }
 
-/// Aviso que acompanha a resposta direta quando a tarefa tem subagente sem fim registrado. O fim
-/// pode ter se perdido: o texto diz o que consta, não que ele está rodando.
-pub fn aviso_em_andamento(tarefa: Option<&Value>) -> Option<String> {
+/// Aviso sobre os subagentes da tarefa sem fim registrado. O fim pode ter se perdido: o texto diz
+/// o que consta, não que ele está rodando. Fora da resposta direta (`direta` falso), o contexto já
+/// manda usar SendMessage, e o aviso traz só quem não pode recebê-lo agora.
+pub fn aviso_em_andamento(
+    c: &Caminhos,
+    sid: &str,
+    tarefa: Option<&Value>,
+    direta: bool,
+) -> Option<String> {
     let ids: Vec<String> = campo(tarefa?, "subagentes")
         .as_array()?
         .iter()
         .filter(|s| campo(s, "estado").as_str() != Some("completed"))
         .filter_map(|s| campo(s, "agent_id").as_str())
         .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let parados = Continuidade::nova(c).sem_mensagem(sid, &ids);
+    let livres: Vec<String> = ids
+        .iter()
+        .filter(|id| !parados.iter().any(|(p, _)| p == *id))
         .map(|id| format!("`{id}`"))
         .collect();
-    (!ids.is_empty()).then(|| {
-        format!(
+    let mut linhas = Vec::new();
+    if direta && !livres.is_empty() {
+        linhas.push(format!(
             "[subagente] Consta como em andamento nesta tarefa: {} (o fim pode não ter sido \
              registrado). Instrução ou trabalho para ele vai por SendMessage com esse agent_id, sem \
              abrir outro; só abra outro se ele não puder ser retomado.",
-            ids.join(", ")
-        )
-    })
+            livres.join(", ")
+        ));
+    }
+    linhas.extend(
+        parados
+            .iter()
+            .map(|(id, motivo)| format!("[subagente] `{id}`: {motivo}.")),
+    );
+    (!linhas.is_empty()).then(|| linhas.join("\n"))
 }
 
 // ------------------------------------------------------------------ PreCompact
