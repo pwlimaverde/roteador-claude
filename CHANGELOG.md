@@ -3,7 +3,7 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem o
 plano 49 (uma por fase entregue).
 
-## [Não lançado]
+## [0.11.0] — 2026-12-28
 
 ### Acrescentado
 - `roteador subagentes encerrar <id>...`: tira da lista o subagente cujo trabalho outra sessão já concluiu.

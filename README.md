@@ -298,7 +298,7 @@ estado; `troca --reverter [<backup>]` desfaz a troca. A troca em si foi aplicada
 
 ## Estado atual
 
-Versão 0.10.0. Para clonar e continuar em outra máquina:
+Versão 0.11.0. Para clonar e continuar em outra máquina:
 `docs/CLONAR-E-CONTINUAR.md`. Progresso em `docs/checklist.md`, decisões em
 `docs/decisoes.md` e mudanças em `CHANGELOG.md`.
 
