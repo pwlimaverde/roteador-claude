@@ -56,12 +56,12 @@
     "conferir_pedido": true
   },
   "economia": {
-    "modelo_coordenador": "claude-haiku-5-5",
-    "compactar_em": 130000,
+    "modelo_coordenador": "claude-opus-5-6",
+    "compactar_em": 200000,
     "compactar_subagentes_em": 200000,
     "saida_de_comando_max": 12000,
     "compactador": "jev",
-    "direto_ate_tokens": 100000,
+    "direto_ate_tokens": 200000,
     "sessao_nova_acima_de": 100000
   },
   "relatorios": {
@@ -69,6 +69,7 @@
     "lembrete": true
   },
   "retencao": {
+    "tarefa_terminada_horas": 12,
     "tarefa_parada_dias": 14,
     "tarefa_final_dias": 90,
     "sessao_dias": 30,

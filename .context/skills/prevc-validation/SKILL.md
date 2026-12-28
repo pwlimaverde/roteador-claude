@@ -41,7 +41,7 @@ cargo test --workspace
 cargo test -p roteador --test execucao   # um arquivo de integração
 ```
 
-No VPS não rode a suíte: o resultado vale pelo CI (`gh run list --branch <branch>`).
+No VPS nada compila, nem o clippy abaixo: o resultado vale pelo CI (`gh run list --branch <branch>`).
 
 ### 2. Verificar Qualidade
 

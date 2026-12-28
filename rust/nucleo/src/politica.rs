@@ -174,6 +174,19 @@ pub fn nivel_do_modelo(config: &Value, modelo: Option<&str>) -> Option<&'static 
         .find(|n| modelo_do_nivel(config, n).as_str() == Some(modelo))
 }
 
+/// Famílias de modelo, da menor para a maior.
+pub const FAMILIAS: [&str; 3] = ["haiku", "sonnet", "opus"];
+
+/// O modelo em uso (`claude-opus-5-6`) é o pedido (`haiku`) ou um superior? A ordem é a das famílias,
+/// não a de `niveis`: a sessão pode estar em um modelo que nenhum nível usa. Fora das famílias, só
+/// vale o próprio modelo pedido.
+pub fn modelo_atende(em_uso: &str, pedido: &str) -> bool {
+    let ordem = |m: &str| FAMILIAS.iter().position(|f| m.contains(f));
+    !pedido.is_empty()
+        && (em_uso.contains(pedido)
+            || matches!((ordem(em_uso), ordem(pedido)), (Some(u), Some(p)) if u >= p))
+}
+
 /// Sobe `modelo` até o piso de `modelo_minimo` para o especialista da decisão. Só o modelo muda: o
 /// nível segue sendo o da tarefa. Nunca desce, e piso fora de `niveis` é ignorado.
 pub fn aplicar_modelo_minimo(config: &Value, d: &mut Map<String, Value>) {
@@ -564,6 +577,27 @@ mod testes {
             ..Default::default()
         };
         decidir(&config_com_piso(), &r, &e)
+    }
+
+    #[test]
+    fn modelo_em_uso_igual_ou_superior_ao_pedido() {
+        for (em_uso, pedido, atende) in [
+            ("claude-haiku-5-5", "haiku", true),
+            ("claude-sonnet-5-6", "haiku", true),
+            ("claude-opus-5-6", "haiku", true),
+            ("claude-opus-5-6", "claude-sonnet-5-6", true),
+            ("claude-opus-5-1", "claude-opus-5-6", true),
+            ("claude-haiku-5-5", "sonnet", false),
+            ("claude-sonnet-5-6", "opus", false),
+            // Fora das famílias: só o próprio modelo.
+            ("outro-modelo", "outro-modelo", true),
+            ("outro-modelo", "haiku", false),
+            ("claude-opus-5-6", "outro-modelo", false),
+            ("claude-opus-5-6", "", false),
+            ("", "haiku", false),
+        ] {
+            assert_eq!(modelo_atende(em_uso, pedido), atende, "{em_uso} x {pedido}");
+        }
     }
 
     #[test]

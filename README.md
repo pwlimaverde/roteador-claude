@@ -19,7 +19,7 @@ continuidade retoma a sessão no ponto certo.
 | `rust/nucleo/` | Crate pura: política, máscara, tarefas, configuração v2, datas |
 | `rust/cli/` | Binário `roteador`: `hook`, `compactar`, `politica`, `tarefa`, `relatorio`, `modo`, `status-linha`, `mascarar`, `execucao`, `verificar`, `instalar`, `config migrar`, `validar`, `catalogo`, `stubs`, `avaliar`, `mapa`, `gastos`, `porque`, `atualizar`, `versao` |
 | `rust/ferramentas/` | Binário `roteador-ferramentas` (só desenvolvimento): `corpus conferir|gravar`, `medir`, `troca --status|--reverter` |
-| `commands/`, `skills/roteador-uso/` | `/roteador:roteador`, `/roteador:tarefas`, `/roteador:relatorios` e a skill de uso do coordenador |
+| `commands/`, `skills/roteador-uso/` | `/roteador:roteador`, `/roteador:tarefas`, `/roteador:relatorios` e a skill de uso da sessão principal |
 | `modelos/` | `config.json` (esquema v2), `regras.md` (vazio) e `env.exemplo`, copiados pelo `instalar` |
 | `config/roteador.config.json` | Configuração do projeto de origem, lida pelas ferramentas de corpus e medição |
 | `corpus/casos.json` | 109 casos sintéticos de contrato (política e ganchos), com a saída esperada |
@@ -105,19 +105,28 @@ A qualidade depende da `description` de cada skill: diga o que ela faz e quando 
 
 ## Economia de tokens no modo `on`
 
-A sessão coordenadora recebe todos os pedidos e cresce. O roteador cuida disso sozinho:
+A sessão principal responde, confere e faz o que é curto (até cerca de 10 chamadas de ferramenta). Só
+delega trabalho grande ou isolável, no modelo que o roteador indica. O modelo recomendado para ela é o
+Opus 5.6 (`economia.modelo_coordenador`); troque com `/model`, porque o roteador não troca o modelo da
+sessão. Como ela recebe todos os pedidos e cresce, o roteador cuida do tamanho:
 
 | Automático | Controle |
 |---|---|
-| **Compactação por tamanho.** `/roteador:roteador on` grava o limite do Claude Code para o Haiku, no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões desse modelo e não troca um limite já escolhido | `/roteador:roteador compactar 130k` ou `auto` |
+| **Compactação por tamanho.** `/roteador:roteador on` e o `instalar` gravam o limite do Claude Code para o modelo recomendado (200 mil tokens), no mesmo lugar do `/autocompact` (`~/.claude/settings.json`). Vale para todas as sessões e subagentes desse modelo e não troca um limite já escolhido, seja o do modelo ou o geral (`autoCompactWindow` no topo do arquivo) | `/roteador:roteador compactar 200k` ou `auto` |
 | **Compactação sem resumo.** O Jev diz o que ainda importa: saídas de ferramenta, relatórios de subagente e respostas longas dispensadas são encurtadas ou saem; o resto fica palavra por palavra, e o que você escreveu nunca é tocado. Leva menos de 1 s | `/roteador:roteador compactador jev` ou `claude` |
 | **Resumo com as tarefas.** Quando a etapa acima não reduz o bastante (comum em sessão só de coordenação), falha ou você passa instruções ao `/compact`, vale o resumo do Claude Code. Ele mantém as tarefas abertas e os `agent_id` dos subagentes | sempre, exceto em `off` |
-| **Resposta direta.** Pergunta simples, com a sessão pequena e já no modelo do nível, é respondida nela mesma. Mudança de código sempre vai a um subagente | `/roteador:roteador direto 80k`, `on` ou `off` |
-
+| **Resposta direta.** Pergunta simples, com a sessão até 200 mil tokens e em modelo igual ou superior ao do nível (Haiku, Sonnet, Opus), é respondida nela mesma, sem subagente. Em modelo de outra família, só se for o próprio modelo do nível | `/roteador:roteador direto 80k`, `on` ou `off` |
 | **Sessão nova.** Quando o assunto muda e a conversa passa de 100 mil tokens, sugere abrir outra, uma vez por sessão | `economia.sessao_nova_acima_de` |
 
 Os padrões ficam em `economia` no `config.json` (`compactar_em: 0` não mexe no limite). O `/clear`
 continua manual: apagar a conversa sem pedido perderia contexto.
+
+**Quem já usava uma versão anterior:** o `config.json` do projeto não é alterado. Se ele tem os valores
+antigos em `economia` (`claude-haiku-5-5`, 130000 e 100000), eles continuam valendo: troque por
+`claude-opus-5-6`, 200000 e 200000. Sem a seção `economia`, os padrões novos já valem. Nos dois casos,
+rode `/roteador:roteador on` de novo para gravar o limite do Opus. Se já houver um limite geral (a 0.10.0
+grava 200 mil), ele é mantido e vale também para o modelo recomendado, seja qual for: o `on` avisa que o
+`compactar_em` do `config.json` não foi aplicado. Para outro valor, use `/roteador:roteador compactar`.
 
 Cada compactação fica em `.claude/roteador/compactacoes.jsonl` (tamanhos, tempo e, se houve resumo, o
 motivo). Desative o plugin `fast-jev-compaction`, se o tiver: os dois tratariam o mesmo evento.
@@ -194,15 +203,19 @@ FIM
 |---|---|---|
 | `relatorios.pasta` | `null` | Outra pasta, relativa ao projeto (ex.: `docs/relatorios`, para versionar) |
 | `relatorios.lembrete` | `true` | Pedido de relatório ao parar |
+| `retencao.tarefa_terminada_horas` | 12 | Tarefa sem relatório, com todos os subagentes parados e sem execução pendente, vira `concluida` |
 | `retencao.tarefa_parada_dias` | 14 | Tarefa aberta sem atividade vira `abandonada`; uma mensagem com `@T-…` a retoma |
 | `retencao.tarefa_final_dias` | 90 | Tarefa concluída ou abandonada é apagada |
 | `retencao.sessao_dias` | 30 | Estado e cache de sessão |
 | `retencao.brutos_dias` | 30 | Textos integrais dos subagentes |
 
-A limpeza roda no início de uma sessão, no máximo uma vez por dia; `0` desliga cada prazo. Relatórios,
+A limpeza roda no início de uma sessão, no máximo uma vez por dia (o fechamento das tarefas
+terminadas, em todo início); `0` desliga cada prazo. Relatórios,
 tarefas à espera do dono ou de um limite e tarefas com execução pendente nunca são tocados.
 
 ## Instalação
+
+Numa VPS de produção não compile: use o pacote da release (veja "Sem compilar", abaixo).
 
 ```bash
 cd rust && cargo build --release && cd ..
@@ -247,8 +260,8 @@ seguem na versão em que nasceram. Tudo fica em `~/.claude/roteador-plugin/`, o 
 - A atualização executa o `claude` do PATH ou de `~/.local/bin`. Se ele estiver em outro lugar (o
   timer tem um PATH curto), ponha `ROTEADOR_CONTINUIDADE_CLAUDE=/caminho/claude` no mesmo arquivo. O
   `claude_bin` do projeto vale só para a retomada.
-- O repositório é privado: ponha em `ROTEADOR_GITHUB_TOKEN`, no mesmo arquivo, um token com leitura só
-  dele. Sem a variável, vale o `gh auth token`.
+- O repositório é público: baixar não exige token. Se houver `ROTEADOR_GITHUB_TOKEN`, no mesmo arquivo,
+  ou `gh auth token`, ele vai no pedido e precisa ser válido.
 - A chave que assina fica só no segredo `CHAVE_DE_ASSINATURA` do GitHub Actions; a pública vai no
   binário (`rust/cli/src/chave-publica.bin`). Para trocá-la, publique antes uma versão que aceite as
   duas. Quem controla o repositório ou o Actions consegue assinar: a assinatura não protege desse caso.
@@ -258,6 +271,8 @@ Para desenvolver, sem o plugin instalado, aponte a raiz explicitamente com
 precedência quando existe).
 
 ## Verificação
+
+No PC de desenvolvimento. Na VPS de produção, nada compila: faça push e confira o CI.
 
 ```bash
 cd rust
@@ -283,16 +298,17 @@ estado; `troca --reverter [<backup>]` desfaz a troca. A troca em si foi aplicada
 
 ## Estado atual
 
-Versão 0.10.0. Para clonar e continuar em outra máquina:
+Versão 0.11.0. Para clonar e continuar em outra máquina:
 `docs/CLONAR-E-CONTINUAR.md`. Progresso em `docs/checklist.md`, decisões em
 `docs/decisoes.md` e mudanças em `CHANGELOG.md`.
 
 - VPS: o plugin atende as sessões do monorepo desde 2026-12-24. O timer da continuidade usa
   `bin/roteador verificar` (`docs/migracao-vps.md`).
-- Subagentes: `bin/roteador subagentes [--sessao <id>]` mostra o que cada um está fazendo. A sessão
+- Subagentes: `bin/roteador subagentes [--sessao <id>]` mostra o que cada um está fazendo, e
+  `bin/roteador subagentes encerrar <id>...` tira da lista o que outra sessão já concluiu. A sessão
   principal recebe o andamento a cada 30 min (`andamento_min` no `config.json` da continuidade) e é
   avisada quando um deles para por limite.
-- Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).
+- Licença: ainda nenhuma; o repositório é público e a escolha é do dono (D62).
 
 ## Fluxo de trabalho
 
@@ -300,7 +316,7 @@ Versão 0.10.0. Para clonar e continuar em outra máquina:
   `dev` é a integração e a branch padrão; `feature/*` sai da `dev` e volta com `--no-ff`;
   `release/*` e `hotfix/*` voltam para `main` e `dev`.
 - Commits em pt-br (`feat:`, `fix:`, `docs:`, `chore:`), comentários em pt-br.
-- Remoto `origin` em `github.com/pwlimaverde/roteador-claude` (privado). O CI
+- Remoto `origin` em `github.com/pwlimaverde/roteador-claude` (público). O CI
   (`.github/workflows/ci.yml`) roda nos pushes e PRs: formatação, clippy, testes,
   build de release, validação do plugin e binários para Linux (musl) e Windows.
 

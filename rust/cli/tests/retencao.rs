@@ -107,6 +107,116 @@ fn tarefas_paradas_sao_abandonadas_e_as_finais_apagadas() {
     assert_eq!(c.estado("T-20260101-0001").as_deref(), Some("abandonada"));
 }
 
+/// Sem relatório, a tarefa fecha quando os subagentes pararam e nada mais muda; não espera 14 dias
+/// nem a limpeza diária.
+#[test]
+fn tarefa_terminada_sem_relatorio_fecha_sozinha() {
+    let c = Cenario::novo();
+    let (velha, nova) = (ha(1), ha(0));
+    let ids: Vec<String> = (1..=6).map(|i| format!("T-20260101-{i:04}")).collect();
+    let quando = [&velha, &velha, &nova, &velha, &velha, &velha];
+    let itens: Vec<(&str, &str, &str)> = ids
+        .iter()
+        .zip(quando)
+        .map(|(id, q)| {
+            let estado = if id.ends_with('6') {
+                "pausada_limite"
+            } else {
+                "em_andamento"
+            };
+            (id.as_str(), estado, q.as_str())
+        })
+        .collect();
+    let montar = || {
+        c.tarefas(&itens);
+        for (i, subagentes) in [
+            json!([{"agent_id": "a", "estado": "completed"}]),
+            json!([{"agent_id": "a", "estado": "completed"}, {"agent_id": "b", "estado": "async_launched"}]),
+            json!([{"agent_id": "a", "estado": "completed"}]),
+            json!([]),
+            json!([{"agent_id": "a", "estado": "completed"}]),
+            json!([{"agent_id": "a", "estado": "completed"}]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let arq = c.0.estado().join(format!("tarefas/{}.json", ids[i]));
+            let mut t: Value = serde_json::from_str(&fs::read_to_string(&arq).unwrap()).unwrap();
+            t["subagentes"] = subagentes;
+            fs::write(arq, t.to_string()).unwrap();
+        }
+    };
+    let exec = c.0.estado().join("execucao");
+    fs::create_dir_all(&exec).unwrap();
+    let e = json!({"slug": "x", "situacao": "em_andamento", "tarefa_id": ids[4]});
+    fs::write(exec.join("x.json"), e.to_string()).unwrap();
+    // A limpeza do dia já rodou: o fechamento não depende dela.
+    c.iniciar();
+    montar();
+    c.iniciar();
+    let esperado = [
+        "concluida",
+        "em_andamento",
+        "em_andamento",
+        "em_andamento",
+        "em_andamento",
+        "pausada_limite",
+    ];
+    let indice = c.0.json("tarefas/indice.json");
+    for (id, e) in ids.iter().zip(esperado) {
+        assert_eq!(c.estado(id).as_deref(), Some(e), "{id}");
+        assert_eq!(indice["tarefas"][id]["estado"], e, "{id}");
+    }
+    // `0` desliga.
+    montar();
+    c.0.config(|v| v["retencao"]["tarefa_terminada_horas"] = json!(0));
+    c.iniciar();
+    assert_eq!(c.estado(&ids[0]).as_deref(), Some("em_andamento"));
+}
+
+/// O registro diz `completed`, mas a transcrição mostra o subagente retomado: a tarefa não fecha.
+#[test]
+fn tarefa_com_subagente_retomado_nao_fecha() {
+    let c = Cenario::novo();
+    c.iniciar();
+    let velha = ha(1);
+    let id = "T-20260101-0001";
+    let projeto = c.0.base().join("usuario/projects/p");
+    let pasta = projeto.join("s9/subagents");
+    fs::create_dir_all(&pasta).unwrap();
+    fs::write(projeto.join("s9.jsonl"), "").unwrap();
+    let lendo = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Read", "input": {"file_path": "/x"}}]}});
+    let entrega = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {}}]}});
+    let hora = 3600;
+    for (linha, parado_ha, esperado) in [
+        (&lendo, 5, "em_andamento"),
+        // Parou sem entregar.
+        (&lendo, 13 * hora, "em_andamento"),
+        // Entregou de novo há pouco: o prazo conta daí.
+        (&entrega, hora, "em_andamento"),
+        (&entrega, 13 * hora, "concluida"),
+    ] {
+        c.tarefas(&[(id, "em_andamento", &velha)]);
+        let arq = c.0.estado().join(format!("tarefas/{id}.json"));
+        let mut t: Value = serde_json::from_str(&fs::read_to_string(&arq).unwrap()).unwrap();
+        t["subagentes"] = json!([{"agent_id": "a", "estado": "completed"}]);
+        t["sessoes"] = json!(["s9"]);
+        fs::write(arq, t.to_string()).unwrap();
+        let transcricao = pasta.join("agent-a.jsonl");
+        fs::write(&transcricao, format!("{linha}\n")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&transcricao)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(parado_ha))
+            .unwrap();
+        c.iniciar();
+        assert_eq!(c.estado(id).as_deref(), Some(esperado), "{parado_ha}");
+    }
+}
+
 /// A tarefa ligada à execução só pelo slug também fica; execução concluída não segura ninguém.
 #[test]
 fn execucao_segura_a_tarefa_pelo_slug_so_enquanto_pendente() {

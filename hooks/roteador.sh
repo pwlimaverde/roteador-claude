@@ -12,6 +12,6 @@ for bin in "$raiz/bin/roteador" "$raiz/bin/roteador.exe"; do
   fi
 done
 if [ "$1" = SessionStart ]; then
-  printf '%s' '{"systemMessage":"roteador: inativo, porque bin/roteador falta no plugin ou não roda nesta máquina. Gere com `cargo build --release --manifest-path rust/Cargo.toml` e copie para bin/."}'
+  printf '%s' '{"systemMessage":"roteador: inativo, porque bin/roteador falta no plugin ou não roda nesta máquina. Copie para bin/ o binário do pacote da release (gh release download) ou, fora de um servidor de produção, gere com `cargo build --release --manifest-path rust/Cargo.toml`."}'
 fi
 exit 0

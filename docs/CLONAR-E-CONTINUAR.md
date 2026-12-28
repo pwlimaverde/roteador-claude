@@ -10,8 +10,8 @@ git clone --branch dev https://github.com/pwlimaverde/roteador-claude.git
 cd roteador-claude
 ```
 
-O repositório é privado: o `git` precisa estar autenticado no GitHub (por exemplo,
-`gh auth login`). A branch de trabalho é a `dev`; a `main` só recebe `release/*` e
+O repositório é público: clonar não exige login. Para enviar, o `git` precisa estar autenticado no
+GitHub (por exemplo, `gh auth login`). A branch de trabalho é a `dev`; a `main` só recebe `release/*` e
 `hotfix/*` (primeira versão publicada: `v0.5.0`).
 
 Só a `main` e a `dev` estão no remoto. As branches `feature/*` antigas já foram
@@ -75,4 +75,4 @@ Os itens abertos ficam em `docs/checklist.md` (caixas `[ ]` e `[~]`). Hoje, em r
   dos serviços e o PC Windows deixarem de usar o `continuidade.py`;
 - plano 49 atualizado na cópia do monorepo.
 
-Licença: nenhuma enquanto o repositório for privado (decisão do dono, D62).
+Licença: ainda nenhuma; o repositório é público e a escolha é do dono (D62).

@@ -36,10 +36,12 @@ drop-in e rodar `systemctl daemon-reload`.
 ## Trocar o binário
 
 ```bash
-cd rust && systemd-run --scope -p MemoryMax=2G -p CPUQuota=100% nice -n 19 cargo build --release && cd ..
-rust/target/release/roteador-ferramentas corpus conferir   # 100/100
+# Nada compila na VPS: o binário vem do pacote publicado pelo CI.
+d="$(mktemp -d)" && gh release download vX.Y.Z -R pwlimaverde/roteador-claude -D "$d"
+(cd "$d" && sha256sum -c SHA256SUMS && tar xzf roteador-*-x86_64-unknown-linux-musl.tar.gz)
 cp -p bin/roteador bin/roteador.anterior
-cp rust/target/release/roteador bin/.novo && mv -f bin/.novo bin/roteador   # atômico
+install -m 755 "$d"/roteador-*-linux-musl/bin/roteador bin/.novo && mv -f bin/.novo bin/roteador   # atômico
+bin/roteador versao && bin/roteador validar
 ```
 
 Voltar: `cp -p bin/roteador.anterior bin/.novo && mv -f bin/.novo bin/roteador`.
@@ -47,7 +49,7 @@ Voltar: `cp -p bin/roteador.anterior bin/.novo && mv -f bin/.novo bin/roteador`.
 ## Conferir
 
 ```bash
-rust/target/release/roteador-ferramentas troca --status
+roteador-ferramentas troca --status    # ferramenta de desenvolvimento, fora do pacote: gere no PC e copie
 CLAUDE_PROJECT_DIR=<projeto> bin/roteador validar    # avisa se o projeto está sem regras
 ```
 
@@ -55,7 +57,7 @@ CLAUDE_PROJECT_DIR=<projeto> bin/roteador validar    # avisa se o projeto está 
 
 ```bash
 touch ~/.claude/roteador-desligado                                    # na hora, sem reverter nada
-rust/target/release/roteador-ferramentas troca --reverter [<backup>]  # volta aos ganchos manuais
+roteador-ferramentas troca --reverter [<backup>]  # volta aos ganchos manuais
 ```
 
 O `--reverter` confere o sha256 de todas as cópias antes de gravar, recusa arquivo alterado depois

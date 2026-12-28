@@ -1993,6 +1993,17 @@ pub fn podar(estado: &mut Map<String, Value>) {
         lista_mut(estado, "recados")
             .retain(|r| de_iso(campo(r, "em")).is_some_and(|t| momento - t < 86_400));
     }
+    // O subagente some das listas um dia depois da última escrita: guardar por uma semana sobra.
+    if let Some(m) = estado
+        .get_mut("agentes_encerrados")
+        .and_then(Value::as_object_mut)
+    {
+        m.retain(|_, em| de_iso(em).is_some_and(|t| t >= limite_final));
+    }
+    if estado.contains_key("nomes_agentes") {
+        lista_mut(estado, "nomes_agentes")
+            .retain(|n| de_iso(campo(n, "em")).is_some_and(|t| t >= limite_final));
+    }
     let relatorios = lista_mut(estado, "relatorios");
     relatorios.retain(|r| {
         let entregue = verdadeiro(campo(r, "entregue_em"));

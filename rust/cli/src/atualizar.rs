@@ -77,7 +77,7 @@ pub fn maior(a: &str, b: &str) -> bool {
 enum Falha {
     /// Passa sozinha: tenta de novo mais tarde.
     Rede(String),
-    /// GitHub recusou o acesso ao repositório privado.
+    /// GitHub recusou o acesso às releases (token inválido, ou repositório sem acesso).
     Token,
     /// Pacote alterado: descartado sem extrair.
     Assinatura(String),
@@ -571,7 +571,7 @@ impl Origem {
             pedido = pedido.header("authorization", format!("Bearer {t}"));
         }
         let resposta = pedido.call().map_err(|e| match e {
-            // Repositório privado sem acesso responde 404.
+            // 401: token inválido. 404: repositório sem acesso.
             ureq::Error::StatusCode(401 | 404) => Falha::Token,
             outro => Falha::Rede(classificador::codigo_do_erro(&outro)),
         })?;

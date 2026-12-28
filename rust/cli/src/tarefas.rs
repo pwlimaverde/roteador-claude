@@ -428,6 +428,8 @@ pub fn tarefa_do_subagente(pasta: &Path, agent_id: &str, sessao: Option<&str>) -
 /// O que a retenção faz com uma tarefa.
 pub enum Destino {
     Manter,
+    /// `concluida`: o trabalho acabou sem relatório.
+    Concluir,
     /// `abandonada`: sai da lista, mas dá para retomar.
     Abandonar,
     Apagar,
@@ -457,12 +459,15 @@ pub fn limpar(pasta: &Path, decidir: impl Fn(&str, &Value) -> Destino) -> io::Re
         }
         match decidir(&id, &tarefa) {
             Destino::Manter => continue,
-            Destino::Abandonar => {
+            destino @ (Destino::Concluir | Destino::Abandonar) => {
+                let (estado, motivo) = match destino {
+                    Destino::Concluir => ("concluida", "trabalho_terminado"),
+                    _ => ("abandonada", "sem_atividade"),
+                };
                 if let Some(t) = tarefa.as_object_mut() {
                     let de = t.get("estado").cloned().unwrap_or(Value::Null);
-                    let dados = [("de", de), ("motivo", json!("sem_atividade"))];
-                    evento(t, "abandonada", &dados);
-                    t.insert("estado".into(), json!("abandonada"));
+                    evento(t, estado, &[("de", de), ("motivo", json!(motivo))]);
+                    t.insert("estado".into(), json!(estado));
                     // O prazo para apagar conta daqui.
                     t.insert("atualizada_em".into(), json!(escrever_iso(agora())));
                 }

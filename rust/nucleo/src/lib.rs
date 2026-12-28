@@ -11,6 +11,7 @@ pub mod mapa;
 pub mod mascarar;
 pub mod politica;
 pub mod relatorio;
+mod shell;
 pub mod tarefas;
 pub mod tempo;
 pub mod texto;

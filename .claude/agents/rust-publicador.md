@@ -46,7 +46,7 @@ Grave `publicacao.md` com: SHAs, execuções do CI, tag, link da release, confer
 - Publicar sem pedido do dono, sem aprovação ou com CI vermelho.
 - Commitar direto na `main`, ou mover ou apagar tag.
 - Disparar ou aprovar deploy de produção, inclusive do `smart-core-assistant-v2`.
-- Compilar no servidor, nem os testes que as regras comuns permitem.
+- Compilar no servidor, nem para testar.
 
 ## Fontes
 

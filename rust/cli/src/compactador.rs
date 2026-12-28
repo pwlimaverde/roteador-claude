@@ -7,7 +7,7 @@
 //!
 //! A ideia (duas perguntas por chamada, estado reduzido em estágios) vem do plugin
 //! `fast-jev-compaction` 0.3.0 (MIT). Diferenças: textos longos que não são do usuário também entram
-//! (relatórios de subagente, que são quase todo o peso de uma sessão coordenadora), o estado vai
+//! (relatórios de subagente, que são quase todo o peso de uma sessão que delega), o estado vai
 //! mascarado, chamadas a subagentes nunca somem, perguntas ao usuário ficam inteiras e um resultado
 //! ainda grande é recusado. O que o usuário escreveu nunca é tocado.
 
@@ -850,7 +850,7 @@ mod testes {
     }
 
     #[test]
-    fn sessao_coordenadora_encurta_relatorios_e_nao_toca_no_usuario() {
+    fn sessao_que_delega_encurta_relatorios_e_nao_toca_no_usuario() {
         let grande = "detalhe do relatório ".repeat(3000);
         let pedido = format!("meu pedido longo {}", "importante ".repeat(1000));
         let mut m = vec![json!({"role": "user", "text": "oi", "toolUses": []})];
